@@ -2,28 +2,24 @@ mod address;
 mod backend;
 mod cli;
 mod commands;
-mod exec;
 mod gui;
 mod keys;
 mod output;
-mod resolve;
 mod screen;
-mod server;
 mod stdio;
-#[cfg(test)]
-mod testbed;
 
 use clap::Parser;
 
-fn main() -> std::process::ExitCode {
+#[tokio::main]
+async fn main() -> std::process::ExitCode {
     // Before the first byte goes out, and before clap can print a usage error.
+    #[cfg(unix)]
     stdio::end_pipelines_quietly();
     let cli = cli::Cli::parse();
     let json = cli.json;
     let quiet = cli.quiet;
     let ctx = address::Context::from_env();
-    let mut backend = backend::RealBackend::new(cli.machine.clone());
-    match commands::execute(cli, &ctx, &mut backend) {
+    match commands::execute(cli, &ctx).await {
         // `run` stands in for the command it launched, so its exit code is
         // ours. The report rides along anyway: --json must not go silent just
         // because the verb also carries an exit code.
@@ -45,7 +41,7 @@ fn main() -> std::process::ExitCode {
     }
 }
 
-fn emit(report: commands::Report, json: bool, quiet: bool) {
+fn emit(mut report: commands::Report, json: bool, quiet: bool) {
     if quiet {
         return;
     }
@@ -54,13 +50,9 @@ fn emit(report: commands::Report, json: bool, quiet: bool) {
             stdio::line(&report.json.to_string());
         }
     } else if !report.human.is_empty() {
-        stdio::out(ensure_newline(report.human).as_bytes());
+        if !report.human.ends_with('\n') {
+            report.human.push('\n');
+        }
+        stdio::out(report.human.as_bytes());
     }
-}
-
-fn ensure_newline(mut s: String) -> String {
-    if !s.ends_with('\n') {
-        s.push('\n');
-    }
-    s
 }

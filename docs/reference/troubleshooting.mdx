@@ -33,9 +33,7 @@ environment.
 
 `tty7 doctor` says so, and the GUI cannot open panes.
 
-Start it with `tty7 server start`. If you are an agent or a script,
-**do not** — tell the user instead. Starting a server they did not ask for
-changes what their GUI attaches to.
+Open the desktop application or run `tty7-server --daemon`.
 
 For logs:
 
@@ -52,8 +50,7 @@ reports the suppressed count. `crash.log` retains Rust panic backtraces, and
 
 Each log keeps three numbered archives (`.1` is newest). Runtime and stderr
 logs rotate at 4 MiB, panic logs at 256 KiB. New log files are private to the
-user on Unix. Files live under the active config directory (normally
-`~/.config/tty7`). Include the archives when investigating a restart.
+user on Unix. Files live under `~/.tty7/logs` (`~/.tty7/dev/logs` in development mode). Include the archives when investigating a restart.
 
 Set `TTY7_LOG=debug` or `trace` **before launching the app/server** for more
 verbose diagnostics; `TTY7_LOG=off` disables runtime/stderr logging (panic
@@ -197,10 +194,10 @@ Settings lists it under **Not loaded from the themes folder**, with the reason.
 Usually a missing required key: `background`, `foreground`, `accent`, and `ansi`
 (with eight `normal` and eight `bright` entries) are all mandatory.
 
-## My `config.json` edits did nothing
+## My `app.json` edits did nothing
 
 If the file cannot be parsed, tty7 starts on defaults and keeps your original at
-`config.json.corrupt` — check for that file. Otherwise:
+`app.json.corrupt` — check for that file. Otherwise:
 
 - An out-of-range number is **clamped**, not applied literally.
 - An unrecognised enum value falls back to the default with a log line.

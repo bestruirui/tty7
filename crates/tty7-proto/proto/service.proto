@@ -1,0 +1,460 @@
+syntax = "proto3";
+
+package tty7.v1;
+
+import "google/protobuf/empty.proto";
+import "google/rpc/status.proto";
+import "model.proto";
+
+service Tty7Service {
+  rpc GetState(GetStateRequest) returns (State);
+  rpc GetServerInfo(GetServerInfoRequest) returns (ServerInfo);
+  rpc GetServerStats(GetServerStatsRequest) returns (ServerStats);
+  rpc Ping(PingRequest) returns (google.protobuf.Empty);
+  rpc CreateWorkspace(CreateWorkspaceRequest) returns (Workspace);
+  rpc RenameWorkspace(RenameWorkspaceRequest) returns (Workspace);
+  rpc RemoveWorkspace(RemoveWorkspaceRequest) returns (google.protobuf.Empty);
+  rpc SetWorkspaceGroups(SetWorkspaceGroupsRequest) returns (Workspace);
+  rpc CreateTab(CreateTabRequest) returns (Tab);
+  rpc RenameTab(RenameTabRequest) returns (Tab);
+  rpc MoveTab(MoveTabRequest) returns (google.protobuf.Empty);
+  rpc SetTabOrder(SetTabOrderRequest) returns (google.protobuf.Empty);
+  rpc MergeTabs(MergeTabsRequest) returns (Tab);
+  rpc SetTabGroup(SetTabGroupRequest) returns (Tab);
+  rpc CloseTab(CloseTabRequest) returns (google.protobuf.Empty);
+  rpc SpawnPane(SpawnPaneRequest) returns (Pane);
+  rpc SplitPane(SplitPaneRequest) returns (Tab);
+  rpc ClosePane(ClosePaneRequest) returns (google.protobuf.Empty);
+  rpc MovePane(MovePaneRequest) returns (google.protobuf.Empty);
+  rpc SwapPanes(SwapPanesRequest) returns (google.protobuf.Empty);
+  rpc SetSplitRatios(SetSplitRatiosRequest) returns (google.protobuf.Empty);
+  rpc RestorePane(RestorePaneRequest) returns (Pane);
+  rpc GetPaneProcesses(GetPaneProcessesRequest) returns (PaneProcesses);
+  rpc SendInput(SendInputRequest) returns (google.protobuf.Empty);
+  rpc PasteInput(PasteInputRequest) returns (google.protobuf.Empty);
+  rpc ExecuteCommand(ExecuteCommandRequest) returns (stream ExecuteCommandResponse);
+  rpc RunCommand(RunCommandRequest) returns (stream RunCommandResponse);
+  rpc GetConfig(GetConfigRequest) returns (ServerConfig);
+  rpc SetConfig(SetConfigRequest) returns (ServerConfig);
+  rpc SetAppearance(SetAppearanceRequest) returns (google.protobuf.Empty);
+  rpc ListShells(ListShellsRequest) returns (ListShellsResponse);
+  rpc ListInstalledAgents(ListInstalledAgentsRequest) returns (ListInstalledAgentsResponse);
+  rpc ListHooks(ListHooksRequest) returns (ListHooksResponse);
+  rpc SetHook(SetHookRequest) returns (SetHookResponse);
+  rpc RefreshHooks(RefreshHooksRequest) returns (google.protobuf.Empty);
+  rpc ReportAgentEvent(ReportAgentEventRequest) returns (google.protobuf.Empty);
+  rpc SetRemoteAccessEnabled(SetRemoteAccessEnabledRequest) returns (RemoteAccessState);
+  rpc CreatePairing(CreatePairingRequest) returns (PairingInfo);
+  rpc CancelPairing(CancelPairingRequest) returns (google.protobuf.Empty);
+  rpc Pair(PairRequest) returns (google.protobuf.Empty);
+  rpc RevokeDevice(RevokeDeviceRequest) returns (RemoteAccessState);
+  rpc OpenWindow(OpenWindowRequest) returns (OpenWindowResponse);
+  rpc Handoff(HandoffRequest) returns (google.protobuf.Empty);
+  rpc WatchState(WatchStateRequest) returns (stream StateEvent);
+  rpc WatchWindowRequests(WatchWindowRequestsRequest) returns (stream WindowRequest);
+  rpc Terminal(stream TerminalInput) returns (stream TerminalEvent);
+  rpc Upload(stream UploadRequest) returns (stream UploadStarted);
+}
+
+message GetStateRequest {}
+message GetServerInfoRequest {}
+message GetServerStatsRequest {}
+message PingRequest {}
+
+message CreateWorkspaceRequest {
+  optional string name = 1;
+}
+
+message RenameWorkspaceRequest {
+  optional string workspace_id = 1;
+  optional string name = 2;
+}
+
+message RemoveWorkspaceRequest {
+  optional string workspace_id = 1;
+}
+
+message SetWorkspaceGroupsRequest {
+  optional string workspace_id = 1;
+  WorkspaceGroups groups = 2;
+  repeated SetTabGroupRequest assignments = 3;
+}
+
+message SetTabOrderRequest {
+  optional string workspace_id = 1;
+  repeated string tab_ids = 2;
+}
+
+message CreateTabRequest {
+  optional string workspace_id = 1;
+  optional uint32 at = 2;
+  TabSource source = 3;
+  optional string group_id = 4;
+  AutoGroupKey auto_group = 5;
+}
+
+message TabSource {
+  oneof source {
+    PaneStart start = 1;
+    ExistingPane existing = 2;
+  }
+}
+
+message PaneStart {
+  optional string cwd = 1;
+  ShellLaunch shell = 2;
+  TerminalSize size = 3;
+}
+
+message ExistingPane {
+  optional string pane_id = 1;
+  optional string cwd = 2;
+}
+
+message RenameTabRequest {
+  optional string tab_id = 1;
+  optional string name = 2;
+}
+
+message MoveTabRequest {
+  optional string tab_id = 1;
+  optional uint32 to = 2;
+}
+
+message MergeTabsRequest {
+  optional string tab_id = 1;
+  oneof target {
+    string to_pane_id = 2;
+    string to_tab_id = 3;
+  }
+  optional SplitAxis axis = 4;
+  optional bool first = 5;
+}
+
+message SetTabGroupRequest {
+  optional string tab_id = 1;
+  optional string group_id = 2;
+}
+
+message CloseTabRequest {
+  optional string tab_id = 1;
+}
+
+message SpawnPaneRequest {
+  PaneStart start = 1;
+  optional string workspace_id = 2;
+}
+
+message SplitPaneRequest {
+  optional string pane_id = 1;
+  optional SplitAxis axis = 2;
+  optional float ratio = 3;
+  optional bool first = 4;
+  PaneStart start = 5;
+}
+
+message ClosePaneRequest {
+  optional string pane_id = 1;
+}
+
+message MovePaneRequest {
+  optional string pane_id = 1;
+  oneof target {
+    string to_pane_id = 2;
+    string to_tab_id = 5;
+  }
+  optional SplitAxis axis = 3;
+  optional bool first = 4;
+}
+
+message SetSplitRatioRequest {
+  optional string tab_id = 1;
+  repeated LayoutSide path = 2;
+  optional float ratio = 3;
+}
+
+message SetSplitRatiosRequest {
+  repeated SetSplitRatioRequest changes = 1;
+}
+
+message SwapPanesRequest {
+  optional string pane_id = 1;
+  optional string other_pane_id = 2;
+}
+
+message RestorePaneRequest {
+  optional string pane_id = 1;
+  TerminalSize size = 2;
+}
+
+message GetPaneProcessesRequest {
+  optional string pane_id = 1;
+}
+
+message SendInputRequest {
+  optional string pane_id = 1;
+  bytes data = 2;
+}
+
+message PasteInputRequest {
+  optional string pane_id = 1;
+  bytes data = 2;
+}
+
+message ExecuteCommandRequest {
+  optional string pane_id = 1;
+  optional string command = 2;
+}
+
+message ExecuteCommandResponse {
+  oneof event {
+    TerminalSize size = 1;
+    bytes output = 2;
+    ExecuteCommandResult finished = 3;
+  }
+}
+
+message ExecuteCommandResult {
+  bool ran = 1;
+  optional int32 exit_code = 2;
+}
+
+message GetConfigRequest {}
+
+message RunCommandRequest {
+  optional string program = 1;
+  repeated string args = 2;
+  optional string cwd = 3;
+  optional string workspace_id = 4;
+}
+
+message RunCommandResponse {
+  oneof event {
+    bytes stdout = 1;
+    bytes stderr = 2;
+    RunCommandResult finished = 3;
+  }
+}
+
+message RunCommandResult {
+  optional int32 exit_code = 1;
+}
+
+message SetConfigRequest {
+  ServerConfig config = 1;
+}
+
+message SetAppearanceRequest {
+  optional bool dark = 1;
+}
+
+message ListShellsRequest {}
+
+message ListShellsResponse {
+  repeated ShellInfo shells = 1;
+  optional string default_name = 2;
+}
+
+message ListInstalledAgentsRequest {}
+
+message ListInstalledAgentsResponse {
+  repeated AgentKind agents = 1;
+}
+
+message ListHooksRequest {}
+
+message ListHooksResponse {
+  repeated AgentHook hooks = 1;
+}
+
+message SetHookRequest {
+  optional AgentKind agent = 1;
+  optional bool installed = 2;
+}
+
+message SetHookResponse {
+  AgentHook hook = 6;
+  oneof result {
+    google.protobuf.Empty installed = 1;
+    string enable_failed = 2;
+    google.protobuf.Empty removed = 3;
+    google.protobuf.Empty no_config = 4;
+    google.protobuf.Empty no_hooks = 5;
+  }
+}
+
+message RefreshHooksRequest {}
+
+message ReportAgentEventRequest {
+  optional string pane_id = 1;
+  optional uint32 pid = 2;
+  optional AgentKind agent = 3;
+  optional AgentEventKind event = 4;
+  optional string session_id = 5;
+  optional string message = 6;
+  optional string cwd = 7;
+  optional string source = 8;
+  AgentSettings settings = 9;
+}
+
+message SetRemoteAccessEnabledRequest {
+  optional bool enabled = 1;
+}
+
+message CreatePairingRequest {}
+
+message CancelPairingRequest {
+  optional string secret = 1;
+}
+
+message PairRequest {
+  optional string secret = 1;
+  optional string device_name = 2;
+}
+
+message RevokeDeviceRequest {
+  optional string device_id = 1;
+}
+
+message OpenWindowRequest {
+  optional string path = 1;
+  optional string workspace_id = 2;
+}
+
+message OpenWindowResponse {
+  bool delivered = 1;
+}
+
+message HandoffRequest {
+  optional string exe = 1;
+}
+
+message WatchStateRequest {}
+
+message StateEvent {
+  oneof event {
+    State snapshot = 1;
+    StateChanges changes = 2;
+  }
+}
+
+message StateChanges {
+  repeated StateChange changes = 1;
+  uint64 revision = 2;
+}
+
+message StateChange {
+  oneof change {
+    Workspace workspace = 1;
+    Tab tab = 2;
+    Pane pane = 3;
+    string removed_workspace_id = 4;
+    string removed_tab_id = 5;
+    string removed_pane_id = 6;
+    ServerConfig config = 7;
+    RemoteAccessState access = 8;
+  }
+}
+
+message WatchWindowRequestsRequest {}
+
+message WindowRequest {
+  optional string path = 1;
+  optional string workspace_id = 2;
+}
+
+message TerminalInput {
+  oneof payload {
+    TerminalOpen open = 1;
+    bytes input = 2;
+    TerminalSize resize = 3;
+    TerminalLeaseRequest lease = 4;
+  }
+}
+
+message TerminalOpen {
+  oneof target {
+    string pane_id = 1;
+    CreateTabRequest create_tab = 4;
+    SplitPaneRequest split_pane = 5;
+  }
+  optional TerminalMode mode = 2;
+  bool allow_remote_clipboard_write = 3;
+}
+
+enum TerminalMode {
+  TERMINAL_MODE_UNSPECIFIED = 0;
+  TERMINAL_MODE_CONTROL = 1;
+  TERMINAL_MODE_OBSERVE = 2;
+}
+
+message TerminalLeaseRequest {
+  oneof request {
+    TakeTerminalLeaseRequest take = 1;
+    google.protobuf.Empty release = 2;
+    google.protobuf.Empty watch = 3;
+    google.protobuf.Empty take_back = 4;
+  }
+}
+
+message TakeTerminalLeaseRequest {
+  TerminalSize size = 1;
+  optional string by = 2;
+}
+
+message TerminalEvent {
+  oneof event {
+    TerminalSize size = 1;
+    TerminalSnapshot snapshot = 2;
+    bytes output = 3;
+    TerminalImage image = 4;
+    ImageSelector delete_image = 5;
+    ClipboardWrite clipboard_write = 6;
+    PromptState prompt = 7;
+    CommandResult command_finished = 8;
+    TerminalNotification notification = 9;
+    ShellMark shell_mark = 10;
+    TerminalExit exited = 11;
+    TerminalLeaseState lease = 12;
+    google.rpc.Status error = 13;
+    TerminalCreated created = 14;
+  }
+}
+
+message TerminalCreated {
+  Tab tab = 1;
+  Pane pane = 2;
+  uint64 revision = 3;
+}
+
+message TerminalExit {
+  optional int32 exit_code = 1;
+}
+
+message TerminalLeaseState {
+  optional string holder = 1;
+}
+
+message UploadRequest {
+  oneof request {
+    UploadStart start = 1;
+    UploadEntry entry = 2;
+    bytes chunk = 3;
+  }
+}
+
+message UploadStart {
+  optional string name = 1;
+  optional uint64 size = 2;
+  bool directory = 3;
+}
+
+message UploadEntry {
+  repeated string path = 1;
+  optional uint64 size = 2;
+}
+
+message UploadStarted {
+  optional string path = 1;
+}
+

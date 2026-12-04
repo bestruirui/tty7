@@ -38,7 +38,7 @@ jobs:
       - id: version
         run: |
           set -euo pipefail
-          VERSION=$(jq -r .version mobile/src-tauri/tauri.conf.json)
+          VERSION=$(jq -r .version crates/tty7-mobile/src-tauri/tauri.conf.json)
           if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::tauri.conf.json's version must be <major>.<minor>.<patch>, got $VERSION"
             exit 1
@@ -66,7 +66,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: mobile/package-lock.json
+          cache-dependency-path: crates/tty7-mobile/package-lock.json
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -74,7 +74,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: mobile/src-tauri
+          workspaces: .
 
       # The runner has an SDK and some NDK; the NDK is pinned so a runner image
       # update cannot change the toolchain under a release.
@@ -105,12 +105,12 @@ jobs:
             echo "storePassword=$ANDROID_KEYSTORE_PASSWORD"
             echo "keyAlias=$ANDROID_KEY_ALIAS"
             echo "keyPassword=$ANDROID_KEYSTORE_PASSWORD"
-          } > mobile/src-tauri/gen/android/keystore.properties
+          } > crates/tty7-mobile/src-tauri/gen/android/keystore.properties
 
       # arm64 only: every phone of the last several years, with one copy of
       # the native library instead of four.
       - name: Build
-        working-directory: mobile
+        working-directory: crates/tty7-mobile
         run: |
           set -euo pipefail
           npm ci
@@ -119,7 +119,7 @@ jobs:
       - name: Check and name the APK
         run: |
           set -euo pipefail
-          APK=mobile/src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk
+          APK=crates/tty7-mobile/src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk
           APKSIGNER=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner
           # Newer apksigners name the signer by its SDK range ("Signer
           # (minSdkVersion=24, …)") rather than "Signer #1", so only the
@@ -171,7 +171,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: mobile/package-lock.json
+          cache-dependency-path: crates/tty7-mobile/package-lock.json
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -179,7 +179,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: mobile/src-tauri
+          workspaces: .
 
       # An App Store Connect API key signs in for Xcode: it signs the build
       # with a certificate Apple keeps, and uploads it.
@@ -198,7 +198,7 @@ jobs:
       # The build number defaults to the time (scripts/testflight.sh), so it
       # rises from any machine without a counter.
       - name: Build and upload
-        working-directory: mobile
+        working-directory: crates/tty7-mobile
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}

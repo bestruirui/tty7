@@ -244,14 +244,6 @@ when it can see the gap, and `tty7 doctor` reports where every agent's hooks
 stand. Hooks are installed from the GUI's **Settings → Agents**; tell the user
 rather than trying to install them yourself.
 
-Before concluding anything, check whether it is moving. Those same hooks emit
-an OSC 777 line on every tool call, and `capture` **without** `--plain` shows
-them — one of the few times the raw bytes beat the rendered screen:
-
-```bash
-tty7 capture "$PANE" | grep -c 'tool-complete'   # rising = alive and working
-```
-
 Two things that do *not* answer this question: `tty7 procs`, which reports
 nothing running for a pane with a live agent in it, and an empty
 `capture --plain` — a worker mistakenly launched with `-p` paints nothing all

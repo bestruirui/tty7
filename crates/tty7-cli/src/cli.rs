@@ -7,14 +7,13 @@ use clap::{ArgGroup, Args, Parser, Subcommand};
     about = "A terminal workbench, from the command line",
     long_about = "One name, three artifacts: this CLI, the tty7 GUI (tty7-app), and\n\
                   tty7-server.\n\n\
-                  The GUI and this CLI are both clients of the server on each machine —\n\
-                  neither needs the other to be running. This CLI is built for coding\n\
+                  The GUI and this CLI are both clients of the server on each machine.\n\
+                  Remote access reuses the GUI's SSH forwards. This CLI is built for coding\n\
                   agents: every verb is non-interactive, and --json makes the output\n\
                   machine-readable.\n\n\
                   An agent reaches the server through this binary, not through a wire\n\
-                  protocol of its own. Inside a tty7 shell, $TTY7_CONFIG_DIR points at\n\
-                  the server, and $TTY7_PANE / $TTY7_WS let the address-taking verbs run\n\
-                  with no address given."
+                  protocol of its own. Inside a tty7 shell, $TTY7_PANE / $TTY7_WS let\n\
+                  the address-taking verbs run with no address given."
 )]
 pub struct Cli {
     #[arg(
@@ -22,7 +21,7 @@ pub struct Cli {
         long,
         global = true,
         value_name = "MACHINE",
-        help = "Route to that machine over the local server's existing link"
+        help = "Connect to that machine through the GUI's existing SSH forward"
     )]
     pub machine: Option<String>,
 
@@ -51,7 +50,9 @@ pub enum Command {
     #[command(about = "This machine on one screen (= tty7 ws ls)")]
     Ls,
 
-    #[command(about = "Start a pane running a command, stream it, pass through the exit code")]
+    #[command(
+        about = "Run a program on the server, stream stdout and stderr, return its exit code"
+    )]
     Run(RunArgs),
 
     #[command(about = "Create a workspace and its first tab, print the id")]
@@ -78,11 +79,7 @@ pub enum Command {
     )]
     Send(SendArgs),
 
-    // `run` is the other half of this pair, and the split is docker's: `run`
-    // makes a new place for a command, `exec` uses one that already exists.
-    // Not a flag on `run` — that verb execs an argv in a fresh pty, while this
-    // types a line into a shell that is already sitting at its prompt, and
-    // none of `run`'s flags (`--keep`, `--cwd`, `--ws`) mean anything here.
+    // `exec` submits a command line to an existing shell.
     #[command(
         about = "Run a command line in an existing pane's shell, wait for its prompt to \
                  come back, print what the command printed, and exit with its exit code",
@@ -144,12 +141,15 @@ pub enum Command {
     #[command(subcommand, about = "Tabs within a workspace (@N addresses)")]
     Tab(TabCmd),
 
-    #[command(subcommand, about = "Panes: the terminals themselves (%N addresses)")]
+    #[command(
+        subcommand,
+        about = "Panes: the terminals themselves (%UUID addresses)"
+    )]
     Pane(PaneCmd),
 
     #[command(
         subcommand,
-        about = "Machines: this one plus every remote the server has a link to"
+        about = "Machines connected through the GUI's SSH forwards"
     )]
     Machine(MachineCmd),
 
@@ -159,17 +159,13 @@ pub enum Command {
 
 #[derive(Debug, Args)]
 pub struct RunArgs {
-    #[arg(long, help = "Keep the pane after the command exits")]
-    pub keep: bool,
-
     #[arg(long, value_name = "DIR", help = "Working directory for the command")]
     pub cwd: Option<String>,
 
     #[arg(
         long,
         value_name = "WORKSPACE",
-        help = "Sets the pane's TTY7_WS and, with --keep, the workspace the kept pane is \
-                filed into; defaults to $TTY7_WS inside a tty7 shell"
+        help = "Sets the command's TTY7_WS; defaults to $TTY7_WS inside a tty7 shell"
     )]
     pub ws: Option<String>,
 
@@ -336,20 +332,9 @@ pub enum WaitState {
     /// agent whose hooks are not installed. Watch `Free` for those.
     #[value(name = "no-agent")]
     NoAgent,
-    /// The pane is back to its bare shell: the foreground command has exited.
-    /// Costs one extra request per poll, so it is only checked when asked for.
+    /// The pane reports that its shell is ready for input.
     Free,
     Exit,
-    /// Freeness could not be determined for this pane at all — the usual cause
-    /// is a remote or SSH pane whose far shell sends no prompt marks, where
-    /// the local process tree only describes this end of the connection.
-    ///
-    /// Reported, never awaited: `#[value(skip)]` keeps it out of `--until`,
-    /// because "wait until I cannot tell" is not a thing to wait for. It
-    /// exists so `--json` has a `status` to name the one outcome that is
-    /// neither an answer nor a timeout.
-    #[value(skip)]
-    Unknown,
 }
 
 impl WaitState {
@@ -365,7 +350,6 @@ impl WaitState {
             WaitState::NoAgent => "no-agent",
             WaitState::Free => "free",
             WaitState::Exit => "exit",
-            WaitState::Unknown => "unknown",
         }
     }
 }
@@ -381,7 +365,7 @@ pub struct WaitArgs {
     // The default is the two states worth waking for plus the one nobody can
     // wait past: "my peer needs input", "my peer finished", "my peer died".
     // `free` is deliberately not in it — it is the answer for a pane running a
-    // command rather than an agent, and it costs a second request per poll.
+    // command rather than an agent.
     #[arg(
         long,
         value_name = "STATE,…",
@@ -418,15 +402,6 @@ pub struct WaitArgs {
                 has actually run (use this after `send`)"
     )]
     pub changed: bool,
-
-    #[arg(
-        long,
-        value_name = "MS",
-        default_value_t = 500,
-        value_parser = clap::value_parser!(u64).range(50..=3_600_000),
-        help = "Poll every this many milliseconds"
-    )]
-    pub interval: u64,
 }
 
 #[derive(Debug, Args)]
@@ -504,18 +479,6 @@ pub enum WsCmd {
         #[arg(value_name = "WORKSPACE")]
         ws: String,
     },
-
-    #[command(about = "Become the workspace's controlling client")]
-    Attach {
-        #[arg(value_name = "WORKSPACE")]
-        ws: String,
-    },
-
-    #[command(about = "Let go without interrupting anything")]
-    Detach {
-        #[arg(value_name = "WORKSPACE")]
-        ws: String,
-    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -585,8 +548,7 @@ pub enum PaneCmd {
         #[arg(
             long,
             conflicts_with = "ws",
-            help = "Every pane the server runs, including ones no workspace holds \
-                    (an interrupted `run` leaves those behind)"
+            help = "Every running pane, including those outside a workspace"
         )]
         all: bool,
     },
@@ -599,15 +561,10 @@ pub enum PaneCmd {
         #[arg(value_name = "%PANE", help = "Panes to close; defaults to $TTY7_PANE")]
         targets: Vec<String>,
 
-        // `pane ls --all` has been able to *show* the panes an interrupted
-        // `run` leaves behind for a while, and the only way to act on that was
-        // to read ids off the table and close them one at a time. The CLI
-        // creates these; it should be able to clear them.
         #[arg(
             long,
             conflicts_with = "targets",
-            help = "Close every pane no workspace holds — what an interrupted `run` \
-                    leaves behind. Lists them; pass --json for the ids"
+            help = "Close every pane outside a workspace; pass --json for the ids"
         )]
         orphans: bool,
     },
@@ -633,18 +590,6 @@ pub enum MachineCmd {
 
 #[derive(Debug, Subcommand)]
 pub enum ServerCmd {
-    #[command(about = "Start the server on this machine")]
-    Start,
-
-    #[command(about = "Stop the server; sessions end")]
-    Stop,
-
-    #[command(about = "Restart in place; sessions keep running (--hard: stop, then start)")]
-    Restart {
-        #[arg(long, help = "Stop, then start — every session ends")]
-        hard: bool,
-    },
-
     #[command(about = "Version, uptime, panes, links")]
     Status,
 
@@ -727,21 +672,16 @@ mod tests {
 
     #[test]
     fn run_takes_the_command_after_a_double_dash() {
-        let cli = parse(&["tty7", "run", "--", "cargo", "test", "--keep"]);
+        let cli = parse(&["tty7", "run", "--", "cargo", "test", "--release"]);
         let Some(Command::Run(args)) = cli.command else {
             panic!("run did not parse");
         };
-        assert_eq!(args.cmd, vec!["cargo", "test", "--keep"]);
-        assert!(
-            !args.keep,
-            "--keep after -- belongs to the child, not to tty7"
-        );
+        assert_eq!(args.cmd, vec!["cargo", "test", "--release"]);
 
-        let cli = parse(&["tty7", "run", "--keep", "--cwd", "C:\\proj", "--", "make"]);
+        let cli = parse(&["tty7", "run", "--cwd", "C:\\proj", "--", "make"]);
         let Some(Command::Run(args)) = cli.command else {
             panic!("run did not parse");
         };
-        assert!(args.keep);
         assert_eq!(args.cwd.as_deref(), Some("C:\\proj"));
         assert_eq!(args.cmd, vec!["make"]);
     }
@@ -857,14 +797,6 @@ mod tests {
             parse(&["tty7", "ws", "rm", "api"]).command,
             Some(Command::Ws(WsCmd::Rm { ws })) if ws == "api"
         ));
-        assert!(matches!(
-            parse(&["tty7", "ws", "attach", "api"]).command,
-            Some(Command::Ws(WsCmd::Attach { ws })) if ws == "api"
-        ));
-        assert!(matches!(
-            parse(&["tty7", "ws", "detach", "api"]).command,
-            Some(Command::Ws(WsCmd::Detach { ws })) if ws == "api"
-        ));
     }
 
     #[test]
@@ -939,13 +871,7 @@ mod tests {
             parse(&["tty7", "machine", "disconnect", "devbox"]).command,
             Some(Command::Machine(MachineCmd::Disconnect { machine })) if machine == "devbox"
         ));
-        for (verb, want) in [
-            ("start", ServerCmd::Start),
-            ("stop", ServerCmd::Stop),
-            ("restart", ServerCmd::Restart { hard: false }),
-            ("status", ServerCmd::Status),
-            ("logs", ServerCmd::Logs),
-        ] {
+        for (verb, want) in [("status", ServerCmd::Status), ("logs", ServerCmd::Logs)] {
             let cli = parse(&["tty7", "server", verb]);
             let Some(Command::Server(got)) = cli.command else {
                 panic!("server {verb} did not parse");
@@ -956,10 +882,9 @@ mod tests {
                 "server {verb} parsed as the wrong verb"
             );
         }
-        assert!(matches!(
-            parse(&["tty7", "server", "restart", "--hard"]).command,
-            Some(Command::Server(ServerCmd::Restart { hard: true }))
-        ));
+        for verb in ["start", "stop", "restart"] {
+            assert!(Cli::try_parse_from(["tty7", "server", verb]).is_err());
+        }
     }
 
     #[test]
@@ -1025,18 +950,6 @@ mod tests {
             let err = Cli::try_parse_from(&bad).unwrap_err();
             assert_eq!(err.exit_code(), 2, "{bad:?} should be a usage error");
         }
-    }
-
-    #[test]
-    fn usage_errors_exit_with_code_2() {
-        let err = Cli::try_parse_from(["tty7", "ws", "frobnicate"]).unwrap_err();
-        assert_eq!(
-            err.exit_code(),
-            2,
-            "clap's usage-error exit code is the CLI contract"
-        );
-        let err = Cli::try_parse_from(["tty7", "tab", "move", "@7", "not-a-number"]).unwrap_err();
-        assert_eq!(err.exit_code(), 2);
     }
 
     #[test]

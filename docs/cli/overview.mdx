@@ -18,12 +18,12 @@ tty7 doctor
 
 One table that answers everything you need before doing anything else: whether a
 server is reachable, whether its wire dialect matches this binary, and whether
-`TTY7_CONFIG_DIR` / `TTY7_WS` / `TTY7_PANE` are set — that is, whether you are
+`TTY7_WS` / `TTY7_PANE` are set — that is, whether you are
 running *inside* a tty7 pane.
 
 Being inside a pane matters because the address-taking verbs (`split`, `send`,
-`capture`, `procs`, `wait`, `pane close`) default to `$TTY7_PANE`, and
-`run --keep` files its pane into `$TTY7_WS`. Outside one you must name a target,
+`capture`, `procs`, `wait`, `pane close`) default to `$TTY7_PANE`.
+Outside one you must name a target,
 and the error says so rather than guessing.
 
 ## Addresses
@@ -44,16 +44,15 @@ remember.
 ```bash
 tty7 run -- cargo test           # streams to stdout, exits with cargo's code
 tty7 run --cwd /path -- make
-tty7 run --keep -- cargo build   # leaves the pane behind as a new tab
 ```
 
-The closest thing to running the command yourself — the difference is that it
-gets a real PTY (so colour, progress bars, and TUIs behave), and that you can
-watch it happen in the window.
+The command runs on the selected server with ordinary process pipes. Its stdout
+and stderr are streamed separately, and it does not create a tab or pane.
+Cancelling the call terminates the task.
 
 <Note>
-  Everything after `--` belongs to the child: `tty7 run -- cargo test --keep`
-  passes `--keep` to cargo, not to tty7.
+  Everything after `--` belongs to the child: `tty7 run -- cargo test --release`
+  passes `--release` to cargo.
 </Note>
 
 ### Non-blocking: a pane you talk to over time

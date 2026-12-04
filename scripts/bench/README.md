@@ -46,10 +46,9 @@ occlude it** — macOS throttles occluded windows and the FPS numbers collapse
 Every terminal opens a real window whose *shell* is the benchmark script, so
 the measurement includes the full input path the user experiences:
 
-- **tty7**: an isolated `--config-dir` under the work dir whose `config.json`
-  sets `shell` to the script. GUI + daemon are launched fresh and killed
-  (by config-dir-scoped `pkill`) after the run — a daily-driver tty7 and its
-  daemon are never touched.
+- **tty7**: an isolated process environment under the work directory, with
+  server.json selecting the benchmark shell. The GUI and its recorded server
+  process are stopped after each run.
 - **Alacritty**: `--config-file <empty>` (isolates the user's config) plus
   `-o window.dimensions.…` for the grid, `-e` for the script.
 - **Ghostty**: `--config-default-files=false` plus `--window-width/height`

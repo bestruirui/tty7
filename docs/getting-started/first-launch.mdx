@@ -109,12 +109,14 @@ whatever is running.
 
 | | macOS / Linux | Windows |
 |---|---|---|
-| Settings file | `~/.config/tty7/config.json` | `%APPDATA%\tty7\config.json` |
-| Custom themes | `~/.config/tty7/themes/` | `%APPDATA%\tty7\themes\` |
+| Application settings | `~/.tty7/app.json` | `%USERPROFILE%\.tty7\app.json` |
+| Server settings | `~/.tty7/server.json` | `%USERPROFILE%\.tty7\server.json` |
+| Custom themes | `~/.tty7/themes/` | `%USERPROFILE%\.tty7\themes\` |
 
-Everything in the Settings window writes to `config.json`, and you can edit it
-by hand instead — see the [configuration reference](/reference/configuration).
-Set `TTY7_CONFIG_DIR` to move the whole directory somewhere else.
+Application settings and saved SSH hosts use `app.json`, and
+server settings use `server.json` on the current workspace's machine.
+Development mode uses `~/.tty7/dev`.
+See the [configuration reference](/reference/configuration).
 
 ## Next
 

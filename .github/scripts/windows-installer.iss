@@ -114,7 +114,7 @@ Source: "{#StageDir}\server\*"; DestDir: "{app}\server"; Flags: ignoreversion re
 ; AppUserModelID is what lets toast notifications carry the tty7 name and icon
 ; instead of the notify-rust PowerShell fallback: Windows only honors an
 ; unpackaged app's toast identity when a shortcut stamps it. Must match
-; `core::aumid::AUMID` (src/core/aumid.rs), which at startup stamps the
+; `core::aumid::AUMID` (crates/tty7-app/src/core/aumid.rs), which at startup stamps the
 ; per-user shortcut below if some older installer left it unstamped, and
 ; writes one from scratch for the portable zip. It deliberately leaves an
 ; all-users install alone — it cannot write {commonprograms} unelevated, and a
@@ -144,17 +144,8 @@ Filename: "{app}\tty7-app.exe"; Parameters: "--register-explorer-menu"; Tasks: e
 Filename: "{app}\tty7-app.exe"; Description: "{cm:LaunchProgram,tty7}"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
-; Stop the daemon before the uninstaller deletes tty7-server.exe — the running daemon
-; is the locked image of that file, so removing it fails otherwise. Naming {app}
-; widens the stop the same way PrepareToInstall's does: ConPTY hosts orphaned by
-; a daemon that never got to shut down keep the installed images open, and their
-; DeleteFile fails an uninstall exactly as it fails an upgrade. (The stop excludes
-; the calling process itself, so the binary running this step is safe.) This runs
-; at the start of uninstallation, before any files are removed. The installed
-; binary is this version, which understands the flags; runhidden suppresses any
-; flash and the call returns without opening a window. RunOnceId keys the entry
-; so a repeated uninstall doesn't run it twice.
-Filename: "{app}\tty7-server.exe"; Parameters: "--stop --update-install-dir ""{app}"""; Flags: runhidden waituntilterminated; RunOnceId: "StopDaemon"
+; Stop the server before removing the installed executable.
+Filename: "{app}\tty7-server.exe"; Parameters: "--stop"; Flags: runhidden waituntilterminated; RunOnceId: "StopDaemon"
 ; Unconditional, and deliberately not gated on the task: an install that had the
 ; menu registered and was later upgraded without the box ticked still holds the
 ; keys, and verbs pointing at a deleted exe are worse than a no-op. Removing keys
@@ -162,24 +153,14 @@ Filename: "{app}\tty7-server.exe"; Parameters: "--stop --update-install-dir ""{a
 Filename: "{app}\tty7-app.exe"; Parameters: "--unregister-explorer-menu"; Flags: runhidden waituntilterminated; RunOnceId: "UnregisterExplorerMenu"
 
 [Code]
-(* Gracefully stop the persistent daemon before we overwrite tty7-server.exe.
-  Extract the new server to {tmp}, since an installed build that runs its daemon
-  inside the GUI has no server executable to invoke. It connects to the running
-  daemon, hangs up every shell, waits for it to exit (releasing the file lock), then returns
-  without opening a window. Naming {app} widens the stop into "make this directory
-  replaceable": ConPTY hosts (OpenConsole.exe) orphaned by a daemon that never got
-  to shut down keep the installed images open — invisible to the daemon stop, fatal
-  to the DeleteFile below — so anything still running from {app} is terminated and
-  the call waits until the images there actually open for writing. Best effort: any
-  failure falls through to the Restart Manager backstop, and a fresh install simply
-  has nothing to stop. *)
+(* Stop the server before replacing its executable. *)
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ResultCode: Integer;
 begin
   ExtractTemporaryFile('tty7-server.exe');
   Exec(ExpandConstant('{tmp}\tty7-server.exe'),
-       '--stop --update-install-dir "' + ExpandConstant('{app}') + '"', '',
+       '--stop', '',
        SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Result := '';
 end;

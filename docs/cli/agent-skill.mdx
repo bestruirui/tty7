@@ -66,11 +66,8 @@ its job, and exits. A pane is right when:
 - **Never `send` into a pane you did not open.** Keystrokes land in the middle
   of whatever is happening there. Check `tty7 agents` first.
 - **Never close a pane, tab, or workspace you did not create.**
-- **Never `server stop` or `server restart`.** Every pane on the machine dies
-  with the server, including yours.
-- **Never `tty7 server start` on your own initiative** when `doctor` says the
-  server is unreachable — starting one the user did not ask for changes what
-  their GUI attaches to. Tell them instead.
+
+
 - **Clean up what you did create.** `tty7 pane close %83` when the scratch pane
   is done with.
 

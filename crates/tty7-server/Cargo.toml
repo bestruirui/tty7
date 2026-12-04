@@ -11,23 +11,39 @@ publish = false
 name = "tty7-server"
 path = "src/main.rs"
 
-# This binary keeps the session services independent of gpui: they live in
-# tty7-core, with tty7-gateway providing the in-process mobile service.
 [dependencies]
-tty7-core = { path = "../tty7-core" }
-tty7-gateway = { path = "../tty7-gateway" }
+tty7-common = { path = "../tty7-common", features = ["download"] }
+tty7-transport = { path = "../tty7-transport", features = ["tcp", "iroh"] }
+tty7-proto = { path = "../tty7-proto" }
+anyhow.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "process", "fs", "macros", "sync", "time", "signal"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+gix = { version = "0.91", default-features = false, features = ["status", "sha1"] }
+toml_edit = "0.25"
+portable-pty = "0.9"
+memchr = "2"
+base64 = "0.22"
+vte = { version = "0.15", default-features = false, features = ["std"] }
+tonic = "0.14"
+tokio-stream = { version = "0.1", features = ["net", "sync"] }
+pbjson-types = "0.9"
+hostname = "0.4.2"
+listeners = "0.6.1"
+sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
 
-[features]
-# Desktop servers retain Kerberos; portable remote builds opt out where system
-# GSSAPI libraries cannot be shipped.
-default = ["gssapi"]
-gssapi = ["tty7-core/gssapi"]
 
-# The end-to-end proof (`tests/stdio_conformance.rs`) runs `tty7-core`'s shared
-# `Host` conformance suite against a *real* `tty7-server --stdio` child process.
-# It has to live in this crate because that is the crate that owns the binary —
-# `CARGO_BIN_EXE_tty7-server` only exists for its own tests.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Registry", "Win32_System_Threading"] }
+
+
 [dev-dependencies]
+tty7-client = { path = "../tty7-client", features = ["tcp"] }
 # Sandboxes for the suite: an empty directory per case, removed on drop. The
 # server is on this machine, so a local temp dir is a path in its namespace.
 tempfile = "3"

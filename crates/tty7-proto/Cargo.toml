@@ -1,0 +1,23 @@
+[package]
+name = "tty7-proto"
+version.workspace = true
+edition.workspace = true
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+serde.workspace = true
+prost = "0.14"
+tonic = "0.14"
+tonic-prost = "0.14"
+pbjson = "0.9"
+pbjson-types = "0.9"
+
+[build-dependencies]
+prost = "0.14"
+protox = "0.10"
+tonic-prost-build = "0.14"
+pbjson-build = "0.9"
+
+[lints]
+workspace = true

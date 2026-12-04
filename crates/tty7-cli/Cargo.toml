@@ -1,12 +1,12 @@
 # The thin console CLI: the `tty7` on the user's PATH.
-# A control/pane-protocol client of tty7-server — the GUI is never required.
+# A gRPC client of tty7-server.
 # Kept apart from the GUI binary on purpose (subsystem, upgrade file locks,
 # millisecond cold start).
 [package]
 name = "tty7-cli"
 version.workspace = true
 edition.workspace = true
-description = "tty7's command line: a thin client for the tty7 server — workspaces, tabs, panes, agents, no GUI required"
+description = "tty7's command line: a thin client for the tty7 server — workspaces, tabs, panes, agents"
 repository = "https://github.com/bestruirui/tty7"
 license = "Apache-2.0"
 publish = false
@@ -16,13 +16,15 @@ name = "tty7"
 path = "src/main.rs"
 
 [dependencies]
-# Protocol types only (ControlRequest/ReplyOk, the machine tree, PaneProcs).
-# Default features: no gssapi, no remote-install — the CLI is a client of a
-# server that already exists, it never links krb5 or an HTTP fetcher.
-tty7-core = { path = "../tty7-core" }
+tty7-client = { path = "../tty7-client", features = ["tcp"] }
+tty7-common = { path = "../tty7-common" }
+# The CLI reuses GUI SSH forwards and does not enable SSH or download support.
 
 anyhow.workspace = true
 serde_json.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process", "fs", "signal"] }
+tonic = "0.14"
+uuid = "1"
 
 # The command grammar. Not in [workspace.dependencies] because this is its only
 # user, same as the GUI package's own single-user pins (regex, memchr, …).
@@ -44,18 +46,12 @@ alacritty_terminal.workspace = true
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-[dev-dependencies]
-tempfile = "3"
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Console"] }
 
-# The e2e harness puts its throwaway daemon in a Job Object wired to
-# KILL_ON_JOB_CLOSE, so a hard-killed test run cannot leak servers.
-[target.'cfg(windows)'.dev-dependencies]
-windows-sys = { version = "0.59", features = [
-    "Win32_Foundation",
-    "Win32_Security",
-    "Win32_System_Console",
-    "Win32_System_JobObjects",
-] }
+[dev-dependencies]
+tty7-server = { path = "../tty7-server", default-features = false }
+tempfile = "3"
 
 # The end-to-end suite drives the compiled tty7.exe against a real isolated
 # server; its own main doubles as that server process, so no libtest harness.

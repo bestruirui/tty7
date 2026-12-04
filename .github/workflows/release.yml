@@ -68,8 +68,7 @@ jobs:
           sudo apt-get install -y pkg-config cmake clang libxkbcommon-dev \
             libxkbcommon-x11-dev libfontconfig1-dev libfreetype6-dev \
             libwayland-dev libx11-dev libxcb1-dev libzstd-dev libssl-dev \
-            libkrb5-dev libfuse2 file imagemagick
-          echo "LIBGSSAPI_IMPL=mit" >> "$GITHUB_ENV"
+            libfuse2 file imagemagick
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -93,7 +92,7 @@ jobs:
         shell: bash
         run: |
           cargo build --release --locked --target "${{ matrix.target }}"
-          cargo build --release --locked --features updater \
+          cargo build --release --locked --features tty7-app/updater \
             --bin tty7-updater --target "${{ matrix.target }}"
 
       # ---- Packaging: one step per OS ----------------------------------------
@@ -177,7 +176,7 @@ jobs:
       # Hand the artifacts to the assemble job rather than uploading them to the
       # release here. Four parallel jobs each publishing their own slice would
       # make the release "latest" the moment the *first* platform finished — the
-      # in-app update check (src/core/update.rs) reads /releases/latest, so users
+      # in-app update check (crates/tty7-app/src/core/update.rs) reads /releases/latest, so users
       # would be prompted to download a release that was still missing most of
       # its assets. Same glob list as before: the bundle scripts leave
       # intermediates in dist/ (tty7.app, entitlements.plist, the Windows staging
@@ -246,9 +245,7 @@ jobs:
           workspaces: tty7
           key: ${{ matrix.target }}
 
-      # `--locked` ships the dependency set recorded by the tag. Build only
-      # tty7-server and disable its desktop GSSAPI default: its system krb5
-      # cannot link under musl.
+      # `--locked` ships the dependency set recorded by the tag.
       - name: Build static tty7-server
         working-directory: tty7
         run: cargo zigbuild --release --locked -p tty7-server --no-default-features --target ${{ matrix.target }}

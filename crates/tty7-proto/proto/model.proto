@@ -1,0 +1,438 @@
+syntax = "proto3";
+
+package tty7.v1;
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/empty.proto";
+import "google/protobuf/timestamp.proto";
+
+message State {
+  repeated Workspace workspaces = 1;
+  repeated Tab tabs = 2;
+  repeated Pane panes = 3;
+  ServerConfig config = 4;
+  RemoteAccessState access = 5;
+  uint64 revision = 6;
+}
+
+message Workspace {
+  optional string id = 1;
+  optional string name = 2;
+  repeated string tab_ids = 3;
+  WorkspaceGroups groups = 4;
+}
+
+message Tab {
+  optional string id = 1;
+  optional string name = 2;
+  optional string group_id = 3;
+  AutoGroupKey auto_group = 4;
+  PaneLayout layout = 5;
+}
+
+message PaneLayout {
+  oneof node {
+    string pane_id = 1;
+    Split split = 2;
+  }
+
+  message Split {
+    optional SplitAxis axis = 1;
+    optional float ratio = 2;
+    PaneLayout a = 3;
+    PaneLayout b = 4;
+  }
+}
+
+enum SplitAxis {
+  SPLIT_AXIS_UNSPECIFIED = 0;
+  SPLIT_AXIS_HORIZONTAL = 1;
+  SPLIT_AXIS_VERTICAL = 2;
+}
+
+enum LayoutSide {
+  LAYOUT_SIDE_UNSPECIFIED = 0;
+  LAYOUT_SIDE_A = 1;
+  LAYOUT_SIDE_B = 2;
+}
+
+message WorkspaceGroups {
+  repeated TabGroup pinned = 1;
+  bool auto_grouping = 2;
+  repeated AutoGroupKey auto_collapsed = 3;
+  bool ungrouped_collapsed = 4;
+}
+
+message TabGroup {
+  optional string id = 1;
+  optional string name = 2;
+  optional string folder = 3;
+  bool collapsed = 4;
+}
+
+message AutoGroupKey {
+  oneof source {
+    string ssh_host = 1;
+    string repo = 2;
+    string cwd = 3;
+  }
+}
+
+message Pane {
+  optional string id = 1;
+  optional string cwd = 2;
+  ShellLaunch shell = 3;
+  optional string terminal_title = 4;
+  optional bool busy = 5;
+  RemoteSession remote = 6;
+  GitState git = 7;
+  AgentState agent = 8;
+}
+
+message ShellLaunch {
+  optional string program = 1;
+  repeated string args = 2;
+  bool args_are_tty7_defaults = 3;
+}
+
+message TerminalSize {
+  optional uint32 cols = 1;
+  optional uint32 rows = 2;
+  uint32 cell_w = 3;
+  uint32 cell_h = 4;
+}
+
+message RemoteSession {
+  optional RemoteKind kind = 1;
+  repeated string argv = 2;
+  optional string target = 3;
+}
+
+enum RemoteKind {
+  REMOTE_KIND_UNSPECIFIED = 0;
+  REMOTE_KIND_SSH = 1;
+  REMOTE_KIND_WSL = 2;
+}
+
+message PaneProcesses {
+  repeated ProcessInfo processes = 1;
+  repeated ListeningPort ports = 2;
+  PortScanStatus port_scan = 3;
+}
+
+message ProcessInfo {
+  optional uint32 pid = 1;
+  optional string name = 2;
+  uint32 depth = 3;
+  bool foreground = 4;
+  optional uint64 rss = 5;
+  google.protobuf.Duration cpu_time = 6;
+  optional uint64 started = 7;
+}
+
+message ListeningPort {
+  optional uint32 port = 1;
+  optional uint32 pid = 2;
+  optional string name = 3;
+  optional string addr = 4;
+}
+
+message PortScanStatus {
+  oneof status {
+    google.protobuf.Empty complete = 1;
+    google.protobuf.Empty restricted = 2;
+    Unavailable unavailable = 3;
+  }
+
+  message Unavailable {
+    optional string reason = 1;
+  }
+}
+
+message GitState {
+  optional string worktree_root = 1;
+  optional string repo_root = 2;
+  optional string branch = 3;
+  GitLineChanges line_changes = 4;
+}
+
+message GitLineChanges {
+  uint32 added = 1;
+  uint32 removed = 2;
+}
+
+message AgentState {
+  optional AgentKind kind = 1;
+  optional AgentStatus status = 2;
+  optional string message = 3;
+  optional string session_id = 4;
+  repeated string launch_argv = 5;
+  bool hook_reported = 6;
+  uint64 tool_completions = 7;
+  uint64 completed_turns = 8;
+  AgentSettings settings = 9;
+  google.protobuf.Timestamp status_since = 10;
+}
+
+enum AgentKind {
+  AGENT_KIND_UNSPECIFIED = 0;
+  AGENT_KIND_CLAUDE = 1;
+  AGENT_KIND_CODEX = 2;
+  AGENT_KIND_GEMINI = 3;
+  AGENT_KIND_AIDER = 4;
+  AGENT_KIND_AMP = 5;
+  AGENT_KIND_OPEN_CODE = 6;
+  AGENT_KIND_COPILOT = 7;
+  AGENT_KIND_CURSOR = 8;
+  AGENT_KIND_GOOSE = 9;
+  AGENT_KIND_DROID = 10;
+  AGENT_KIND_PI = 11;
+  AGENT_KIND_AUGGIE = 12;
+  AGENT_KIND_HERMES = 13;
+  AGENT_KIND_VIBE = 14;
+  AGENT_KIND_ANTIGRAVITY = 15;
+  AGENT_KIND_GROK = 16;
+  AGENT_KIND_QWEN = 17;
+  AGENT_KIND_OH_MY_PI = 18;
+  AGENT_KIND_KIMI = 19;
+  AGENT_KIND_TRAE_CODE = 20;
+  AGENT_KIND_QODER_CLI = 21;
+  AGENT_KIND_CRUSH = 22;
+  AGENT_KIND_CODE_BUDDY = 23;
+  AGENT_KIND_EMPRYO = 24;
+  AGENT_KIND_PRIME_AGENT = 25;
+  AGENT_KIND_QODER_CLI_CN = 26;
+  AGENT_KIND_MUSE = 27;
+  AGENT_KIND_JCODE = 28;
+}
+
+enum AgentStatus {
+  AGENT_STATUS_UNSPECIFIED = 0;
+  AGENT_STATUS_IDLE = 1;
+  AGENT_STATUS_WORKING = 2;
+  AGENT_STATUS_WAITING = 3;
+  AGENT_STATUS_DONE = 4;
+}
+
+message AgentSettings {
+  optional string permission_mode = 1;
+  optional string model = 2;
+  optional string effort = 3;
+}
+
+message AgentHook {
+  optional AgentKind agent = 1;
+  optional HookStatus status = 2;
+  optional string target = 3;
+}
+
+enum HookStatus {
+  HOOK_STATUS_UNSPECIFIED = 0;
+  HOOK_STATUS_NOT_INSTALLED = 1;
+  HOOK_STATUS_INSTALLED = 2;
+  HOOK_STATUS_OUTDATED = 3;
+}
+
+enum AgentEventKind {
+  AGENT_EVENT_KIND_UNSPECIFIED = 0;
+  AGENT_EVENT_KIND_SESSION_START = 1;
+  AGENT_EVENT_KIND_PROMPT_SUBMIT = 2;
+  AGENT_EVENT_KIND_PERMISSION_REQUEST = 3;
+  AGENT_EVENT_KIND_QUESTION_ASKED = 4;
+  AGENT_EVENT_KIND_TOOL_COMPLETE = 5;
+  AGENT_EVENT_KIND_NOTIFICATION = 6;
+  AGENT_EVENT_KIND_STOP = 7;
+  AGENT_EVENT_KIND_SESSION_END = 8;
+}
+
+message ServerConfig {
+  ShellConfig shell = 1;
+  repeated CustomShell custom_shells = 2;
+  WorkingDirectory working_directory = 3;
+  map<string, string> env = 4;
+  map<string, string> agent_commands = 5;
+  map<string, string> agent_launch = 6;
+  optional string http_proxy = 7;
+  optional bool restore_session = 8;
+  optional bool restore_agent_sessions = 9;
+}
+
+message ShellConfig {
+  optional string program = 1;
+  repeated string args = 2;
+}
+
+message CustomShell {
+  optional string label = 1;
+  optional string program = 2;
+  repeated string args = 3;
+}
+
+message WorkingDirectory {
+  optional WorkingDirectoryStrategy strategy = 1;
+  string path = 2;
+}
+
+enum WorkingDirectoryStrategy {
+  WORKING_DIRECTORY_STRATEGY_UNSPECIFIED = 0;
+  WORKING_DIRECTORY_STRATEGY_INHERIT = 1;
+  WORKING_DIRECTORY_STRATEGY_HOME = 2;
+  WORKING_DIRECTORY_STRATEGY_CUSTOM = 3;
+}
+
+message ShellInfo {
+  optional string label = 1;
+  optional string program = 2;
+  repeated string args = 3;
+  bool args_are_tty7_defaults = 4;
+  bool user_authored = 5;
+}
+
+message ServerInfo {
+  optional string instance = 1;
+  optional string build = 2;
+  optional uint32 api_version = 3;
+  repeated string features = 4;
+  optional string home = 5;
+  optional string separator = 6;
+}
+
+message ServerStats {
+  optional uint32 pid = 1;
+  google.protobuf.Duration uptime = 2;
+  uint64 pane_count = 3;
+  optional string socket = 4;
+}
+
+message RemoteAccessState {
+  bool enabled = 1;
+  RemoteAccessStatus status = 2;
+  repeated PairedDevice devices = 3;
+  optional string pairing = 4;
+}
+
+message RemoteAccessStatus {
+  oneof status {
+    Running running = 1;
+    google.protobuf.Empty stopped = 2;
+    Failed failed = 3;
+  }
+
+  message Running {
+    optional string id = 1;
+    google.protobuf.Timestamp since = 2;
+  }
+
+  message Failed {
+    optional string error = 1;
+  }
+}
+
+message PairedDevice {
+  optional string id = 1;
+  optional string name = 2;
+  google.protobuf.Timestamp paired_at = 3;
+}
+
+message PairingInfo {
+  optional string host_id = 1;
+  optional string host_name = 2;
+  optional string relay = 3;
+  repeated string addrs = 4;
+  optional string secret = 5;
+  optional string machine = 6;
+}
+
+message PairedHost {
+  optional string id = 1;
+  optional string name = 2;
+  optional string relay = 3;
+  repeated string addrs = 4;
+  optional string machine = 5;
+  google.protobuf.Timestamp paired_at = 6;
+}
+
+message LinkState {
+  LinkPath path = 1;
+  google.protobuf.Duration rtt = 2;
+}
+
+enum LinkPath {
+  LINK_PATH_UNSPECIFIED = 0;
+  LINK_PATH_DIRECT = 1;
+  LINK_PATH_RELAY = 2;
+  LINK_PATH_CONNECTING = 3;
+}
+
+message PromptState {
+  bool active = 1;
+  bool at_prompt = 2;
+  optional int32 last_exit = 3;
+  bool vi_mode = 4;
+}
+
+message CommandResult {
+  string command = 1;
+  google.protobuf.Duration elapsed = 2;
+  optional int32 exit_code = 3;
+  optional AgentKind agent = 4;
+}
+
+message TerminalNotification {
+  optional string title = 1;
+  optional string body = 2;
+}
+
+message TerminalSnapshot {
+  repeated TerminalReplayEvent events = 1;
+}
+
+message TerminalReplayEvent {
+  oneof event {
+    TerminalSize size = 1;
+    bytes output = 2;
+    TerminalImage image = 3;
+    ImageSelector delete_image = 4;
+    ShellMark shell_mark = 5;
+  }
+}
+
+enum ShellMark {
+  SHELL_MARK_UNSPECIFIED = 0;
+  SHELL_MARK_PROMPT_START = 1;
+  SHELL_MARK_PROMPT_END = 2;
+  SHELL_MARK_COMMAND_START = 3;
+  SHELL_MARK_COMMAND_END = 4;
+}
+
+message TerminalImage {
+  uint32 id = 1;
+  uint32 number = 2;
+  uint32 placement = 3;
+  optional uint32 width = 4;
+  optional uint32 height = 5;
+  uint32 cols = 6;
+  uint32 rows = 7;
+  bytes data = 8;
+  optional ImageFormat format = 9;
+  bool compressed = 10;
+}
+
+enum ImageFormat {
+  IMAGE_FORMAT_UNSPECIFIED = 0;
+  IMAGE_FORMAT_RGB = 1;
+  IMAGE_FORMAT_RGBA = 2;
+  IMAGE_FORMAT_PNG = 3;
+}
+
+message ImageSelector {
+  optional uint32 target = 1;
+  uint32 id = 2;
+  uint32 placement = 3;
+}
+
+message ClipboardWrite {
+  optional string mime = 1;
+  bytes data = 2;
+  optional string id = 3;
+}

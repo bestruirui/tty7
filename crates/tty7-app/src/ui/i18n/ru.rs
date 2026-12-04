@@ -1,0 +1,1554 @@
+use super::L10nKey;
+
+pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
+    Some(match key {
+        L10nKey::SettingsNoMatchesShort => "Нет совпадений",
+        L10nKey::SettingsModifiedTitle => "Изменено",
+        L10nKey::SettingsMatchCount => "Совпадений: {count}",
+        L10nKey::SettingsNothingModified => "Настройки по умолчанию не изменены",
+        L10nKey::SettingsKeyThen => "затем",
+        L10nKey::SettingsStartupRestore => "Запуск и восстановление",
+        L10nKey::SettingsSettingsFile => "Файл конфигурации",
+        L10nKey::SettingsReveal => "Показать в папке",
+        L10nKey::SettingsThemeModeSystem => "Системная",
+        L10nKey::SettingsThemeModeSystemDesc => {
+            "Следовать системной теме, переключаясь между светлой и тёмной."
+        }
+        L10nKey::SettingsThemeModeLightDesc => "Всегда использовать светлую тему.",
+        L10nKey::SettingsThemeModeDarkDesc => "Всегда использовать тёмную тему.",
+        L10nKey::SettingsThemeSlotLightDesc => "Используется при светлой системной теме.",
+        L10nKey::SettingsThemeSlotDarkDesc => "Используется при тёмной системной теме.",
+        L10nKey::SettingsThemeSlotDesc => "Тема терминала и интерфейса.",
+        L10nKey::SettingsLightThemeLabel => "Светлая тема",
+        L10nKey::SettingsDarkThemeLabel => "Тёмная тема",
+        L10nKey::SettingsNoThemesMatch => "Темы не найдены",
+        L10nKey::SettingsRestoreChanged => "Сбросить {count} изменений",
+        L10nKey::SettingsShortcutsHint => {
+            "Нажмите на сочетание и введите новые клавиши. Чтобы задать последовательность, сразу нажмите второе сочетание. Esc отменяет, ⌫ очищает."
+        }
+        L10nKey::SettingsShortcutsHintTmux => {
+            "Профиль tmux: команды панелей и вкладок вызываются через префикс. Нажмите на сочетание, чтобы изменить его. Esc отменяет, ⌫ очищает."
+        }
+        L10nKey::SettingsShortcutConflict => {
+            "{keys} уже назначено команде «{action}». При замене сочетание будет снято с неё."
+        }
+        L10nKey::SettingsReplace => "Заменить",
+        L10nKey::SettingsNoActionsMatch => "Нет команд по запросу «{query}»",
+        L10nKey::SettingsSearchShortcuts => "Поиск команд и клавиш",
+        L10nKey::SettingsHostsDesc => "Недавние хосты. Поиск находит любой сохранённый хост.",
+        L10nKey::SettingsAddHost => "Добавить хост",
+        L10nKey::SettingsNoHostsMatch => "Нет хостов по запросу «{query}»",
+        L10nKey::SettingsHostsFromFiles => "Хостов: {count}, источников: {files}",
+        L10nKey::SettingsMoreHosts => "Ещё хостов: {count}",
+        L10nKey::SettingsShowRecentOnly => "Только недавние",
+        L10nKey::SettingsShowAll => "Показать все",
+        L10nKey::SettingsUnsaved => "Не сохранено",
+        L10nKey::SettingsNever => "Никогда",
+        L10nKey::SettingsConnectInNewTab => "Подключиться в новой вкладке",
+        L10nKey::SettingsCopied => "Скопировано",
+        L10nKey::SettingsNavMobile => "Телефон",
+        L10nKey::SettingsMobileAccess => "Разрешить доступ с телефона",
+        L10nKey::SettingsMobileAccessDesc => {
+            "Подключённые телефоны видят панели этого компьютера и могут вводить в них текст, даже если все окна закрыты. Соединения защищены сквозным шифрованием."
+        }
+        L10nKey::SettingsMobileStatusStarting => "Запуск…",
+        L10nKey::SettingsMobileStatusFailed => "Не работает: {error}",
+        L10nKey::SettingsMobileStartFailed => "Не удалось включить доступ с телефона: {error}",
+        L10nKey::SettingsMobileNoAnswer => {
+            "сервер tty7 не включил доступ. Перезапустите сервер в разделе «Настройки → О программе» и повторите попытку."
+        }
+        L10nKey::SettingsMobilePair => "Подключить телефон",
+        L10nKey::SettingsMobileShowCode => "Показать код",
+        L10nKey::SettingsMobilePairDesc => {
+            "Показывает одноразовый код для приложения tty7 на телефоне."
+        }
+        L10nKey::SettingsMobilePairNeedsAccess => "Сначала включите доступ с телефона.",
+        L10nKey::SettingsMobilePairScan => {
+            "Отсканируйте код в приложении tty7 на телефоне или скопируйте его и вставьте там."
+        }
+        L10nKey::SettingsMobilePairValid => "Действует ещё {time}. Подходит для одного телефона.",
+        L10nKey::SettingsMobileNewCode => "Новый код",
+        L10nKey::SettingsMobilePairExpired => {
+            "Срок действия кода истёк. Создайте новый код для подключения."
+        }
+        L10nKey::SettingsMobilePairTried => {
+            "Код уже вводили, и он больше не действует: возможно, его ввели с ошибкой или прервалась связь. Создайте новый код для подключения."
+        }
+        L10nKey::SettingsMobilePairReplaced => {
+            "Этот код заменён более новым. Создайте новый код для подключения."
+        }
+        L10nKey::SettingsMobileCopyCode => "Копировать код",
+        L10nKey::SettingsMobilePaired => "Подключено к {name}.",
+        L10nKey::SettingsMobilePhones => "Подключённые телефоны",
+        L10nKey::SettingsMobileNoPhones => "Телефоны ещё не подключены.",
+        L10nKey::SettingsMobileUnpair => "Отключить",
+        L10nKey::SettingsSearchMobileKeywords => {
+            "телефон мобильный айфон андроид айпад подключение код удалённый доступ phone mobile iphone android ipad pair qr code remote access"
+        }
+        L10nKey::SettingsCopySshCommand => "Копировать команду ssh",
+        L10nKey::SettingsStoredInTty7 => "Сохранён в настройках tty7",
+        L10nKey::SettingsClickAgainToRemove => "Нажмите ещё раз, чтобы удалить",
+        L10nKey::SettingsRemoveHost => "Удалить хост",
+        L10nKey::SettingsEditHost => "Изменить",
+        L10nKey::SettingsLive => "Подключён",
+        L10nKey::SettingsPressKeysShort => "Нажмите клавиши…",
+        L10nKey::SettingsSearchAgents => "Поиск агентов",
+        L10nKey::SettingsConnectedMachines => "Подключены",
+        L10nKey::SettingsInstalledCount => "Установлено: {count}",
+        L10nKey::SettingsMachine => "Компьютер",
+        L10nKey::SettingsMachineLocalDesc => {
+            "Хуки устанавливаются на каждом компьютере отдельно. Удалённые компьютеры видны здесь, пока подключены."
+        }
+        L10nKey::SettingsMachineRemoteDesc => "Установка через текущее соединение с {name}.",
+        L10nKey::SettingsAgentsInstalledSummary => "Установлено {count} из {total}",
+        L10nKey::SettingsNoAgentsInstalled => "На этом компьютере ещё нет хуков агентов.",
+        L10nKey::SettingsNoAgentsMatch => "Нет агентов по запросу «{query}»",
+        L10nKey::SettingsMoreAgents => "Ещё доступно агентов: {count}",
+        L10nKey::SettingsShowInstalledOnly => "Только установленные",
+        L10nKey::SettingsWorking => "Выполняется…",
+        L10nKey::SettingsUpdateAvailable => "Доступно обновление",
+        L10nKey::SettingsRevealHookFile => "Показать файл хука",
+        L10nKey::SettingsSaveError => "Не удалось сохранить изменения: {error}",
+        L10nKey::SettingsRetrySave => "Повторить сохранение",
+        L10nKey::SettingsNavGeneral => "Общие",
+        L10nKey::SettingsEditShortcuts => "Изменить сочетания…",
+        L10nKey::SettingsModifiedOnly => "Только изменённые",
+        L10nKey::SettingsModified => "Изменено",
+        L10nKey::SettingsSearchResults => "Результаты поиска",
+        L10nKey::SettingsOpenSetting => "Открыть настройку",
+        L10nKey::SettingsNoModified => "Нет изменённых настроек по этому фильтру.",
+        L10nKey::SettingsTerminalFontGroup => "Текст терминала",
+        L10nKey::SettingsInterfaceFontGroup => "Текст интерфейса",
+        L10nKey::SettingsUnsavedTitle => "Сохранить изменения перед выходом?",
+        L10nKey::SettingsUnsavedBody => {
+            "Сохранить изменения, отменить их или продолжить редактирование."
+        }
+        L10nKey::SettingsSaveChanges => "Сохранить",
+        L10nKey::SettingsThemeDraft => "Изменения темы показываются до сохранения.",
+        L10nKey::SearchTabs => "Поиск вкладок…",
+        L10nKey::SearchSettings => "Поиск настроек…",
+        L10nKey::FilterHosts => "Фильтр хостов…",
+        L10nKey::SearchTheme => "Поиск…",
+        L10nKey::Search => "Поиск",
+        L10nKey::SearchWorkspacesAndMachines => "Поиск рабочих областей, вкладок и компьютеров…",
+        L10nKey::SearchFind => "Найти…",
+        L10nKey::SearchMatchCase => "С учётом регистра",
+        L10nKey::SearchUseRegex => "Регулярное выражение",
+        L10nKey::HomeNewTab => "Новая вкладка",
+        L10nKey::HomeReopenClosedTab => "Снова открыть закрытую вкладку",
+        L10nKey::HomeSwitchWorkspace => "Сменить рабочую область…",
+        L10nKey::HomeSplitRight => "Разделить вправо",
+        L10nKey::HomeSplitDown => "Разделить вниз",
+        L10nKey::HomeSettings => "Настройки…",
+        L10nKey::Reconnect => "Переподключиться",
+        L10nKey::None => "Нет.",
+        L10nKey::TryAgain => "Повторить",
+        L10nKey::Delete => "Удалить",
+        L10nKey::Dismiss => "Закрыть",
+        L10nKey::StoredPasswordRejected => "Сохранённый пароль отклонён. Введите новый.",
+        L10nKey::StoredPassphraseRejected => {
+            "Сохранённая парольная фраза не подошла к ключу. Введите правильную."
+        }
+        L10nKey::Trust => "Доверять",
+        L10nKey::Abort => "Прервать",
+        L10nKey::HostKeyOverrideMessage => {
+            "Введите \"yes\", чтобы принять новый ключ, или нажмите Esc для отмены."
+        }
+        L10nKey::Override => "Принять",
+        L10nKey::RememberKeychain => "Запомнить (связка ключей)",
+        L10nKey::Cancel => "Отмена",
+        L10nKey::Close => "Закрыть",
+        L10nKey::QuitStopServerTitle => "Выйти и остановить сервер tty7?",
+        L10nKey::QuitStopServerBody => {
+            "Выход остановит локальный сервер и его оболочки. Остановка удалённых серверов завершит все терминалы подключённых учётных записей SSH, включая сеансы других клиентов. Закрытие окна оставит tty7 в трее, а терминалы продолжат работать."
+        }
+        L10nKey::QuitAndStop => "Выйти на этом компьютере",
+        L10nKey::QuitAndStopRemote => "Выйти и остановить удалённые серверы",
+        L10nKey::QuitRemoteFailed => "Не удалось остановить удалённые серверы",
+        L10nKey::CloseSshConnectionTitle => "Закрыть это SSH-соединение?",
+        L10nKey::CloseSshConnectionBody => "Соединение активно. Закрытие завершит его.",
+        L10nKey::ClosePaneBusyTitle => "Закрыть эту панель?",
+        L10nKey::CloseTabBusyTitle => "Закрыть эту вкладку?",
+        L10nKey::CloseBusyCommandBody => "{what} ещё работает. Закрытие завершит процесс.",
+        L10nKey::CloseBusyUnnamedBody => "Выполняется команда. При закрытии она будет завершена.",
+        L10nKey::CloseBusyAgentBody => "{agent} ещё работает. Закрытие прервёт его ответ.",
+        L10nKey::CloseIdleBody => "Оболочка тоже завершится.",
+        L10nKey::CloseTabsTitle => "Закрыть {count} вкладок?",
+        L10nKey::CloseTabsBody => "Оболочки в них тоже завершатся.",
+        L10nKey::Keep => "Оставить",
+        L10nKey::SettingsNavAppearance => "Внешний вид",
+        L10nKey::SettingsNavTerminal => "Терминал",
+        L10nKey::SettingsNavInput => "Клавиатура и мышь",
+        L10nKey::SettingsNavSsh => "SSH",
+        L10nKey::SettingsNavAgents => "Интеграции",
+        L10nKey::SettingsNavKeybindings => "Сочетания клавиш",
+        L10nKey::SettingsNavAbout => "О программе",
+        L10nKey::SettingsWindowTitle => "Настройки",
+        L10nKey::Reset => "Сбросить",
+        L10nKey::Save => "Сохранить",
+        L10nKey::Connect => "Подключиться",
+        L10nKey::Download => "Скачать",
+        L10nKey::Link => "Связать",
+        L10nKey::SettingsThemeIntroTitle => "Тема",
+        L10nKey::SettingsFontSize => "Размер шрифта терминала",
+        L10nKey::SettingsFontSizeDesc => "Размер текста терминала в пунктах.",
+        L10nKey::SettingsUiFontSize => "Размер шрифта интерфейса",
+        L10nKey::SettingsUiFontSizeDesc => "Размер текста вкладок, панелей и настроек.",
+        L10nKey::SettingsUiFontFamily => "Шрифт интерфейса",
+        L10nKey::SettingsUiFontFamilyDesc => "Для вкладок, боковых панелей, диалогов и настроек.",
+        L10nKey::SettingsLineHeight => "Высота строки",
+        L10nKey::SettingsLineHeightDesc => "Межстрочный интервал относительно размера шрифта.",
+        L10nKey::SettingsFontFamily => "Шрифт терминала",
+        L10nKey::SettingsFontFamilyDesc => "Выбор из установленных в системе шрифтов.",
+        L10nKey::SettingsBoldFont => "Полужирный шрифт",
+        L10nKey::SettingsBoldFontDesc => {
+            "Полужирное начертание. По умолчанию берётся из основного шрифта."
+        }
+        L10nKey::SettingsItalicFont => "Курсивный шрифт",
+        L10nKey::SettingsItalicFontDesc => {
+            "Курсивное начертание. По умолчанию берётся из основного шрифта."
+        }
+        L10nKey::SettingsFontLigatures => "Лигатуры",
+        L10nKey::SettingsFontLigaturesDesc => "Лигатуры для программирования в тексте терминала.",
+        L10nKey::SettingsFontThicken => "Утолщение штрихов",
+        L10nKey::SettingsFontThickenDesc => "Слегка утолщать текст. Требуется перезапуск.",
+        L10nKey::SettingsCursor => "Курсор",
+        L10nKey::SettingsCursorShape => "Форма курсора",
+        L10nKey::SettingsCursorShapeDesc => "Вид курсора терминала.",
+        L10nKey::SettingsPromptCursorShape => "Курсор в приглашении",
+        L10nKey::SettingsPromptCursorShapeDesc => "Курсор в приглашении оболочки.",
+        L10nKey::SettingsCursorBlink => "Мигание курсора",
+        L10nKey::SettingsCursorBlinkDesc => "Мигать курсором, когда терминал в фокусе.",
+        L10nKey::SettingsLanguage => "Язык",
+        L10nKey::SettingsLanguageDesc => "Язык интерфейса tty7.",
+        L10nKey::SettingsLanguageEnglish => "English",
+        L10nKey::SettingsLanguageChinese => "简体中文",
+        L10nKey::SettingsLanguageJapanese => "日本語",
+        L10nKey::SettingsLanguageRussian => "Русский",
+        L10nKey::SettingsSearchLanguageKeywords => {
+            "язык локаль русский английский китайский японский language locale english chinese"
+        }
+        L10nKey::SettingsTransparency => "Прозрачность",
+        L10nKey::SettingsOpacity => "Непрозрачность",
+        L10nKey::SettingsOpacityDesc => "При значении ниже 100 % виден рабочий стол.",
+        L10nKey::SettingsBlur => "Размытие",
+        L10nKey::SettingsBlurDesc => {
+            if cfg!(target_os = "macos") {
+                "Размывать фон прозрачного окна."
+            } else {
+                "Размывать фон прозрачного окна. Нужна поддержка композитора: KDE Plasma её предоставляет, GNOME и обычный X11 оставляют окно прозрачным."
+            }
+        }
+        L10nKey::SettingsBlurAutoDesc => {
+            "Размывать фон прозрачного окна. Только для материала «Авто»."
+        }
+        L10nKey::SettingsBackdrop => "Материал фона",
+        L10nKey::SettingsBackdropDesc => "Системный фон прозрачного окна.",
+        L10nKey::SettingsSearchBackdropKeywords => {
+            "материал фон слюда акрил размытие окно material backdrop mica acrylic blur frosted window background"
+        }
+        L10nKey::SettingsBackdropAuto => "Авто",
+        L10nKey::SettingsBackdropBlur => "Размытие",
+        L10nKey::SettingsBackdropMica => "Mica",
+        L10nKey::SettingsBackdropMicaAlt => "Mica Alt",
+        L10nKey::SettingsBackdropAcrylic => "Acrylic",
+        L10nKey::SettingsBackdropOff => "Выкл.",
+        L10nKey::FollowTheme => "Как в теме",
+        L10nKey::SettingsDimInactivePanes => "Затемнять неактивные панели",
+        L10nKey::SettingsDimInactivePanesDesc => "Приглушать неактивные панели, выделяя текущую.",
+        L10nKey::SettingsAutoHideTitlebarButtons => "Кнопки заголовка при наведении",
+        L10nKey::SettingsAutoHideTitlebarButtonsDesc => {
+            "Показывать кнопки новой вкладки и боковой панели лишь при наведении на заголовок."
+        }
+        L10nKey::SettingsShowContentTitle => "Показывать заголовок области содержимого",
+        L10nKey::SettingsShowContentTitleDesc => {
+            "Показывать заголовок текущей вкладки над областью содержимого."
+        }
+        L10nKey::SettingsOpenThemesFolder => "Открыть папку тем",
+        L10nKey::SettingsChangeThemeImage => "Изменить…",
+        L10nKey::SettingsChooseThemeImage => "Выбрать…",
+        L10nKey::SettingsRemoveThemeImage => "Удалить",
+        L10nKey::SettingsImageOpacity => "Непрозрачность изображения",
+        L10nKey::SettingsImageOpacityDesc => "Насколько заметно изображение поверх цвета фона.",
+        L10nKey::SettingsEditTheme => "Изменить тему",
+        L10nKey::SettingsEditThemeIntro => {
+            "Редактируется копия. Изменения сразу видны и сохраняются в её файл."
+        }
+        L10nKey::SettingsBackgroundImage => "Фоновое изображение",
+        L10nKey::SettingsBackgroundImageDesc => "Поверх цвета фона, под текстом.",
+        L10nKey::SettingsAnsiColors => "Цвета ANSI",
+        L10nKey::SettingsCustomThemes => "Свои темы",
+        L10nKey::SettingsThemesRejected => "Не загружены из папки тем",
+        L10nKey::ThemeDuplicateFailed => "Не удалось создать копию темы",
+        L10nKey::ThemeSaveFailed => "Не удалось сохранить тему",
+        L10nKey::OpenInFileManagerFailed => "Не удалось открыть {path}",
+        L10nKey::ExplorerMenuOpenIn => "Открыть в tty7",
+        L10nKey::ExplorerMenuOpenHere => "Открыть tty7 здесь",
+        L10nKey::SettingsDuplicateToEdit => "Создать копию",
+        L10nKey::SettingsHosts => "Хосты",
+        L10nKey::SettingsNothingMatches => "Нет совпадений для {query}.",
+        L10nKey::SettingsInTty7 => "Настройки tty7",
+        L10nKey::SettingsImportFromSshConfig => "Импорт из ~/.ssh/config",
+        L10nKey::SettingsNoHostsYet => "Хостов ещё нет",
+        L10nKey::SettingsImportUnreadable => {
+            "Не удалось прочитать {path}. Ничего не импортировано."
+        }
+        L10nKey::SettingsImportNoHosts => {
+            "В {path} нет хостов для импорта, только шаблоны или правила Match."
+        }
+        L10nKey::SettingsImportSummary => {
+            "Добавлено хостов: {count}. Обновлено: {updated}, уже актуальны: {unchanged}"
+        }
+        L10nKey::SettingsImportIgnored => {
+            "В tty7 нет настроек для {count} параметров. Они оставлены в файле: {options}"
+        }
+        L10nKey::SettingsImportMoreOptions => "ещё +{count}",
+        L10nKey::SettingsCouldntForgetPassword => {
+            "Не удалось забыть пароль для {endpoint}: {error}"
+        }
+        L10nKey::SettingsSecurity => "Безопасность",
+        L10nKey::SettingsSecurityIntro => {
+            "Для каждого хоста эти настройки можно изменить в разделе «Дополнительно»."
+        }
+        L10nKey::SettingsVerifyHostKeys => "Проверять ключи хостов",
+        L10nKey::SettingsVerifyHostKeysDesc => {
+            "Сверять ключи серверов с known_hosts. Без проверки подмена сервера останется незамеченной."
+        }
+        L10nKey::WarnBeforeClosing => "Предупреждать перед закрытием",
+        L10nKey::SettingsWarnBeforeClosingDesc => {
+            "Запрашивать подтверждение при закрытии вкладки с активным SSH-сеансом."
+        }
+        L10nKey::SettingsNewHost => "Новый хост",
+        L10nKey::SettingsKeepEditing => "Продолжить редактирование",
+        L10nKey::SettingsHostRequired => "Укажите хост, иначе профиль не сохранится.",
+        L10nKey::SettingsPortInvalid => {
+            "Порт должен быть от 1 до 65535. Если поле пустое, используется 22."
+        }
+        L10nKey::SettingsNameHint => "Необязательное имя",
+        L10nKey::SettingsHostHint => "имя хоста или IP",
+        L10nKey::SettingsUserHint => "определяется при подключении",
+        L10nKey::SettingsPassword => "Пароль",
+        L10nKey::SettingsPasswordHint => "Запрашивать при входе",
+        L10nKey::SettingsKeyPassphrase => "Парольная фраза ключа",
+        L10nKey::SettingsPassphraseNeedsKey => {
+            "Сначала укажите файл ключа: парольная фраза хранится вместе с ключом, который она открывает."
+        }
+        L10nKey::SettingsCouldntSavePassword => {
+            "Не удалось сохранить пароль для {endpoint}: {error}"
+        }
+        L10nKey::SettingsCouldntSavePassphrase => {
+            "Не удалось сохранить парольную фразу для {key}: {error}"
+        }
+        L10nKey::SettingsJumpHostUnknown => {
+            "Профиля хоста {jump_name} нет, поэтому профиль не сохранится."
+        }
+        L10nKey::SettingsJumpHostSelf => {
+            "Хост не может быть промежуточным для самого себя, поэтому профиль не сохранится."
+        }
+        L10nKey::SettingsFwdNeedsBoth => {
+            "Укажите порт прослушивания и хост:порт назначения, иначе правило не сохранится."
+        }
+        L10nKey::SettingsFwdNeedsListen => {
+            "Укажите порт прослушивания, иначе правило не сохранится."
+        }
+        L10nKey::SettingsProxyPortInvalid => {
+            "Порт от 1 до 65535. Без порта используется значение по умолчанию."
+        }
+        L10nKey::SettingsDefault => "По умолчанию",
+        L10nKey::SettingsShell => "Оболочка",
+        L10nKey::SettingsShellIntro => {
+            "Программа для новых терминалов. Если поле пустое, используется {default}."
+        }
+        L10nKey::SettingsProgram => "Программа оболочки",
+        L10nKey::SettingsProgramDesc => "Имя в PATH или полный путь, например zsh, fish.",
+        L10nKey::SettingsArguments => "Аргументы оболочки",
+        L10nKey::SettingsArgumentsDesc => "Как в командной строке, например -l или -c \"echo hi\".",
+        L10nKey::SettingsArgumentsInvalid => "Непарные кавычки. Значение не сохранено.",
+        L10nKey::SettingsStartIn => "Начальная папка",
+        L10nKey::SettingsStartInDesc => "Папка запуска, домашняя папка или заданный путь.",
+        L10nKey::SettingsCustomPath => "Свой путь",
+        L10nKey::SettingsCustomPathDesc => "Папка для запуска новых оболочек.",
+        L10nKey::SettingsWdInherit => "Наследовать",
+        L10nKey::SettingsWdHome => "Домашняя",
+        L10nKey::SettingsWdCustom => "Другая",
+        L10nKey::SettingsWdPathInvalid => "Папка не существует. Значение не сохранено.",
+        L10nKey::SettingsShellFooter => {
+            "Только для оболочек без наследуемой папки, например первой вкладки окна. Новые вкладки и разделённые панели берут папку активной панели."
+        }
+        L10nKey::SettingsScrolling => "Прокрутка",
+        L10nKey::SettingsScrollback => "Буфер прокрутки",
+        L10nKey::SettingsScrollbackDesc => {
+            "Число строк истории в каждой панели. Для новых панелей."
+        }
+        L10nKey::SettingsScrollSpeed => "Скорость прокрутки",
+        L10nKey::SettingsScrollSpeedDesc => "Множитель скорости прокрутки колёсиком мыши.",
+        L10nKey::SettingsSmoothScroll => "Плавная прокрутка",
+        L10nKey::SettingsSmoothScrollDesc => {
+            "Плавно прокручивать на каждый шаг колёсика. На тачпад не влияет."
+        }
+        L10nKey::SettingsMouse => "Мышь",
+        L10nKey::SettingsFocusFollowsMouse => "Фокус вслед за мышью",
+        L10nKey::SettingsFocusFollowsMouseDesc => "Наведение на панель переводит фокус без щелчка.",
+        L10nKey::SettingsHideMouseWhileTyping => "Скрывать указатель при вводе",
+        L10nKey::SettingsHideMouseWhileTypingDesc => {
+            "Скрывать указатель при вводе. Движение мыши возвращает его."
+        }
+        L10nKey::SettingsMouseZoom => "Масштаб колёсиком",
+        L10nKey::SettingsMouseZoomDesc => {
+            "Удерживайте клавишу и прокручивайте колёсико, чтобы менять размер шрифта терминала."
+        }
+        L10nKey::SettingsMouseZoomOff => "Выкл.",
+        L10nKey::SettingsReportMouseToApps => "Передавать мышь приложениям",
+        L10nKey::SettingsMouseRightClick => "Правая кнопка мыши",
+        L10nKey::SettingsMouseRightClickDesc => {
+            "Меню открывает контекстное меню. Копирование/вставка копирует и снимает выделение, а без выделения вставляет. Удерживайте Shift, если мышь обрабатывает приложение."
+        }
+        L10nKey::SettingsMouseRightClickMenu => "Меню",
+        L10nKey::SettingsMouseRightClickCopyPaste => "Копирование/вставка",
+        L10nKey::SettingsReportMouseToAppsDesc => {
+            "Передавать щелчки vim, tmux и другим приложениям. Shift оставляет их в tty7."
+        }
+        L10nKey::SettingsBell => "Сигнал",
+        L10nKey::SettingsTerminalBell => "Сигнал терминала",
+        L10nKey::SettingsTerminalBellDesc => "Как показывать сигнал (^G).",
+        L10nKey::SettingsLinks => "Ссылки",
+        L10nKey::DetectUrls => "Распознавать URL",
+        L10nKey::SettingsDetectUrlsDesc => {
+            "Подчёркивать ссылки при наведении. {modifier}+щелчок открывает их."
+        }
+        L10nKey::ForwardSshLoopbackLinks => "Проброс удалённых портов",
+        L10nKey::SettingsForwardSshLoopbackLinksDesc => {
+            "Открывать здесь localhost-ссылки удалённой панели."
+        }
+        L10nKey::SettingsBellModeOff => "Выкл.",
+        L10nKey::SettingsBellModeVisual => "Визуальный",
+        L10nKey::SettingsBellModeAudible => "Звуковой",
+        L10nKey::SettingsBellModeBoth => "Оба",
+        L10nKey::SettingsSelectionClipboard => "Выделение и буфер обмена",
+        L10nKey::SettingsSmartSelection => "Умное выделение",
+        L10nKey::SettingsSmartSelectionDesc => {
+            "Двойной щелчок выделяет URL, путь или пару скобок целиком."
+        }
+        L10nKey::SettingsCopyOnSelect => "Копировать при выделении",
+        L10nKey::SettingsCopyOnSelectDesc => {
+            if cfg!(target_os = "macos") {
+                "Выделение мышью сразу копирует текст в буфер обмена. ⌘C не требуется."
+            } else {
+                "Выделение мышью сразу копирует текст в буфер обмена. Ctrl+Shift+C не требуется."
+            }
+        }
+        L10nKey::SettingsTrimTrailingSpaces => "Убирать пробелы в конце строк",
+        L10nKey::SettingsTrimTrailingSpacesDesc => {
+            "Убирать конечные пробелы из каждой копируемой строки."
+        }
+        L10nKey::SettingsKeyboard => "Клавиатура",
+        L10nKey::SettingsOptionAsMeta => "Option (⌥) как Meta",
+        L10nKey::SettingsOptionAsMetaDesc => {
+            "⌥+клавиша передаёт Meta, например ⌥B перемещает на слово назад."
+        }
+        L10nKey::SettingsAgentsIntro => "Хуки агентов",
+        L10nKey::SettingsAgentsIntroDesc => {
+            "Хуки показывают состояние агента во вкладках: работает, ждёт, закончил."
+        }
+        L10nKey::SettingsReadingAgentConfig => "Чтение настроек агентов на этом компьютере…",
+        L10nKey::SettingsStatusInstalled => "Установлен",
+        L10nKey::SettingsInstall => "Установить",
+        L10nKey::SettingsReinstall => "Переустановить",
+        L10nKey::SettingsUpdate => "Обновить",
+        L10nKey::SettingsUninstall => "Удалить",
+        L10nKey::SettingsOfflineMachines => {
+            "Другие сохранённые компьютеры ({count}) не подключены. Откройте рабочую область на нужном компьютере, чтобы установить там хуки."
+        }
+        L10nKey::SettingsSyncWithSystem => "Внешний вид",
+        L10nKey::SettingsSyncWithSystemDesc => "Разные темы для светлого и тёмного режима системы.",
+        L10nKey::SettingsLegiblePalette => "Читаемые яркие цвета",
+        L10nKey::SettingsLegiblePaletteDesc => "Исправлять плохо читаемые яркие цвета ANSI.",
+        L10nKey::SettingsSearchLegiblePaletteKeywords => {
+            "читаемость контраст яркая палитра параметр legible contrast bright palette psreadline parameter readable"
+        }
+        L10nKey::SettingsCustom => "Своя",
+        L10nKey::SettingsCustomValue => "Своё ({value})",
+        L10nKey::SettingsDark => "Тёмная",
+        L10nKey::SettingsLight => "Светлая",
+        L10nKey::SettingsStartupWindow => "Окно при запуске",
+        L10nKey::SettingsStartupWindowDesc => "Состояние окна при запуске tty7.",
+        L10nKey::SettingsRememberWindowSize => "Запоминать размер и положение окна",
+        L10nKey::SettingsRememberWindowSizeDesc => {
+            "Открывать окно там, где оно было при последнем выходе из tty7."
+        }
+        L10nKey::SettingsRestoreLastLayout => "Восстанавливать расположение",
+        L10nKey::SettingsRestoreLastLayoutDesc => {
+            "Открывать вкладки, панели и папки прошлого сеанса."
+        }
+        L10nKey::SettingsShowTrayIcon => "Значок в трее",
+        L10nKey::SettingsShowTrayIconDesc => {
+            "Уведомляет, когда агент ждёт ввода, и переходит к его панели."
+        }
+        L10nKey::SettingsTabs => "Вкладки",
+        L10nKey::SettingsNewTabPosition => "Место новой вкладки",
+        L10nKey::SettingsNewTabPositionDesc => "Куда вставлять новую вкладку.",
+        L10nKey::SettingsConfirmClose => "Подтверждать закрытие",
+        L10nKey::SettingsConfirmCloseDesc => {
+            "Спрашивать перед закрытием вкладки или панели. Для SSH-хостов с предупреждением о закрытии подтверждение запрашивается всегда."
+        }
+        L10nKey::ConfirmCloseNever => "Никогда",
+        L10nKey::ConfirmCloseWhenBusy => "Если что-то запущено",
+        L10nKey::ConfirmCloseAlways => "Всегда",
+        L10nKey::SettingsSidebarGrouping => "Автогруппировка",
+        L10nKey::SettingsSidebarGroupingDesc => {
+            "Группировать незакреплённые вкладки по репозиторию Git, SSH-вкладки по хосту."
+        }
+        L10nKey::SettingsNotifications => "Уведомления",
+        L10nKey::SettingsWindow => "Запуск и восстановление",
+        L10nKey::SettingsNotifyOnCommandFinish => "Уведомлять о завершении команды",
+        L10nKey::SettingsNotifyOnCommandFinishDesc => {
+            "Уведомлять о завершении долгой команды на переднем плане."
+        }
+        L10nKey::SettingsNotifyThreshold => "Минимальное время команды",
+        L10nKey::SettingsNotifyThresholdDesc => {
+            "Уведомлять, только если команда работала не меньше указанного времени."
+        }
+        L10nKey::NotifyModeNever => "Никогда",
+        L10nKey::NotifyModeUnfocused => "Когда окно неактивно",
+        L10nKey::NotifyModeAlways => "Всегда",
+        L10nKey::ProgramNotesDropped => "Другие уведомления этой панели не показаны",
+        L10nKey::SettingsStartupNormal => "Обычное",
+        L10nKey::SettingsStartupMaximized => "Развёрнутое",
+        L10nKey::SettingsStartupFullscreen => "На весь экран",
+        L10nKey::SettingsAfterCurrent => "После текущей",
+        L10nKey::SettingsAtEnd => "В конце",
+        L10nKey::SettingsPrefix => "Префикс",
+        L10nKey::SettingsKeybindingsIntroDesc => {
+            "Нажмите на сочетание и введите новые клавиши. Для последовательности вроде Ctrl-B X нажимайте клавиши подряд. Esc отменяет, Backspace очищает."
+        }
+        L10nKey::KeybindGoToTab => "Перейти к вкладке {n}",
+        L10nKey::KeybindGoToWorkspace => "Перейти к рабочей области {n}",
+        L10nKey::SettingsAboutDesc1 => {
+            "Терминал для длительной работы. Сеансы живут после закрытия окна, удалённые хосты доступны как локальные, а состояние агентов видно прямо на боковой панели."
+        }
+        L10nKey::SettingsDefaultTerminal => "Терминал по умолчанию",
+        L10nKey::SettingsDefaultTerminalDesc => {
+            "Открывать исполняемые файлы Unix, SSH-ссылки и man-страницы в tty7."
+        }
+        L10nKey::SettingsDefaultTerminalSet => "Сделать терминалом по умолчанию",
+        L10nKey::SettingsDefaultTerminalSetSuccess => {
+            "tty7 теперь открывает поддерживаемые файлы и ссылки терминала."
+        }
+        L10nKey::SettingsDefaultTerminalSetFailed => {
+            "Не удалось назначить tty7 терминалом по умолчанию: {error}"
+        }
+        L10nKey::SettingsVersion => "Версия",
+        L10nKey::SettingsUpdates => "Обновления",
+        L10nKey::SettingsUpdateAndRelaunch => "Обновить и перезапустить",
+        L10nKey::SettingsUpdateViewRelease => "Что нового",
+        L10nKey::SettingsUpdateChecking => "Проверка обновлений…",
+        L10nKey::SettingsUpdateUpToDate => "Установлена последняя версия.",
+        L10nKey::SettingsUpdateDownloadingPercent => "Загрузка обновления… {percent}% из {size}",
+        L10nKey::SettingsUpdateDownloadingBytes => "Загрузка обновления… {received}",
+        L10nKey::SettingsUpdateVerifying => "Проверка загруженного обновления…",
+        L10nKey::SettingsUpdateInstalling => "Перезапуск с обновлением…",
+        L10nKey::SettingsUpdateCheckNow => "Проверить",
+        L10nKey::SettingsUpdateCancel => "Отменить загрузку",
+        L10nKey::SettingsUpdateRetry => "Повторить",
+        L10nKey::SettingsUpdateDismiss => "Закрыть",
+        L10nKey::SettingsUpdateDownloadManually => "Скачать вручную",
+        L10nKey::SettingsUpdateFailedTitle => "Не удалось обновить до {version}.",
+        L10nKey::SettingsUpdateReady => "Версия {version} скачана и готова к установке.",
+        L10nKey::SettingsUpdateReadyNextLaunch => "Она установится при следующем запуске tty7.",
+        L10nKey::SettingsUpdateInstallNow => "Установить и перезапустить",
+        L10nKey::SettingsUpdateDiscard => "Удалить загрузку",
+        L10nKey::SettingsAutoDownload => "Скачивать обновления в фоне",
+        L10nKey::SettingsAutoDownloadDesc => {
+            "Скачивать обновления в фоне, чтобы для установки хватило перезапуска. Установка всегда требует подтверждения."
+        }
+        L10nKey::SettingsUpdateChannel => "Канал обновлений",
+        L10nKey::SettingsUpdateChannelDesc => {
+            "Ночной канал собирается каждую ночь из свежего кода, без тестирования."
+        }
+        L10nKey::SettingsUpdateChannelStable => "Стабильный",
+        L10nKey::SettingsUpdateChannelNightly => "Ночной",
+        L10nKey::SettingsDaemonStale => "Сервер tty7 ещё работает на версии {build}.",
+        L10nKey::SettingsDaemonStaleDesc => {
+            "tty7 обновлён, но панели используют старый сервер. Перезапуск загрузит новую версию и завершит все процессы в панелях."
+        }
+        L10nKey::UpdateDialogTitle => "Доступно обновление",
+        L10nKey::UpdateDialogDetail => {
+            "Доступна версия tty7 {version}, установлена {current}. Установка перезапустит приложение. Сервер tty7 продолжит работать, панели сохранятся."
+        }
+        L10nKey::UpdateDialogDetailWindows => {
+            "Доступна версия tty7 {version}, установлена {current}. Установка перезапустит приложение и сервер tty7. Процессы в панелях завершатся, вкладки и расположение восстановятся с новыми оболочками."
+        }
+        L10nKey::UpdateDialogDetailManual => {
+            "Доступна версия tty7 {version}, установлена {current}. {hint}"
+        }
+        L10nKey::UpdateDialogCannotSelfUpdate => "Эта копия tty7 не умеет обновляться сама.",
+        L10nKey::UpdateDialogLater => "Позже",
+        L10nKey::UpdateDialogNextLaunch => "Установить при следующем запуске",
+        L10nKey::UpdateDialogNeedsElevation => {
+            "tty7 установлен для всех пользователей. Перед установкой Windows один раз запросит права администратора. Сам tty7 работает без повышенных прав."
+        }
+        L10nKey::SettingsUpdateCheckFailed => "Не удалось проверить обновления: {error}",
+        L10nKey::SettingsUpdatePrepareFailed => "Ошибка обновления: {error}",
+        L10nKey::SettingsUpdateLaunchFailed => "Не удалось запустить установщик: {error}",
+        L10nKey::SettingsUpdateUnsupportedMacos => {
+            "Эта копия лежит вне доступного для записи пакета tty7.app и не может заменить себя. Переместите tty7 в «Программы» или обновите со страницы выпуска."
+        }
+        L10nKey::SettingsUpdateUnsupportedLinux => {
+            "В выпуске нет пакета Linux для этой архитектуры. Соберите из исходников или используйте менеджер пакетов."
+        }
+        L10nKey::SettingsUpdateLinuxPackage => {
+            "В Linux обновление выполняется вручную. Скачайте {name} со страницы выпуска или используйте менеджер пакетов."
+        }
+        L10nKey::SettingsUpdateUnsupportedWindows => {
+            "Эта копия не распознана как установка Inno Setup или переносимый ZIP и не может обновиться сама. Обновите её вручную со страницы выпуска."
+        }
+        L10nKey::SettingsUpdateWindowsAllUsers => {
+            "tty7 установлен для всех пользователей. Для замены нужны права администратора, а tty7 сам их не запрашивает. Скачайте и запустите установщик со страницы выпуска."
+        }
+        L10nKey::SettingsUpdateUnsupportedPlatform => {
+            "На этой платформе автоматическая установка недоступна. Откройте страницу выпуска."
+        }
+        L10nKey::SettingsUpdateMissingPackage => {
+            "В выпуске нет пакета {name} для этой установки. Выберите другой пакет на странице выпуска."
+        }
+        L10nKey::SettingsUpdateMissingChecksums => {
+            "В выпуске нет checksums.txt, поэтому tty7 не будет устанавливать его автоматически."
+        }
+        L10nKey::SettingsVersionAvailable => "Доступна версия {version}.",
+        L10nKey::SettingsCheckUpdatesDesc => {
+            "Открывает страницу выпуска, если обновление на месте недоступно."
+        }
+        L10nKey::SettingsCheckUpdatesOnLaunch => "Проверять обновления при запуске",
+        L10nKey::SettingsCommandLine => "Командная строка",
+        L10nKey::SettingsCommandLineDesc => {
+            "Добавить команду tty7 в PATH. Действует со следующего запуска."
+        }
+        L10nKey::SettingsInstallCliOnPath => "Добавить команду tty7 в PATH",
+        L10nKey::SettingsServer => "Сервер tty7",
+        L10nKey::SettingsServerDesc => "Поддерживает сеансы терминала в фоне.",
+        L10nKey::SettingsRestartServer => "Перезапустить сервер tty7…",
+        L10nKey::SettingsAppHttpProxy => "Прокси обновлений",
+        L10nKey::SettingsAppHttpProxyDesc => {
+            "Для проверки обновлений tty7. Если поле пустое, используется системный прокси."
+        }
+        L10nKey::SettingsAppHttpProxyInvalid => "Неверный адрес прокси. Значение не сохранено.",
+        L10nKey::SettingsAgentClaudeCode => "Claude Code",
+        L10nKey::SettingsAgentCodex => "Codex",
+        L10nKey::SettingsAgentTraeCode => "TraeCode",
+        L10nKey::SettingsAgentCopilotCli => "Copilot CLI",
+        L10nKey::SettingsAgentOpencode => "OpenCode",
+        L10nKey::SettingsAgentPi => "Pi",
+        L10nKey::SettingsAgentGrokBuild => "Grok Build",
+        L10nKey::SettingsAgentOhMyPi => "Oh My Pi",
+        L10nKey::SettingsAgentGemini => "Gemini",
+        L10nKey::SettingsAgentDroid => "Droid",
+        L10nKey::SettingsAgentQwenCode => "Qwen Code",
+        L10nKey::SettingsAgentGoose => "Goose",
+        L10nKey::SettingsAgentKimiCode => "Kimi Code",
+        L10nKey::SettingsAgentQoderCLI => "Qoder CLI",
+        L10nKey::SettingsAgentCrush => "Crush",
+        L10nKey::SettingsAgentCodeBuddy => "CodeBuddy",
+        L10nKey::SettingsAgentCursorCli => "Cursor CLI",
+        L10nKey::SettingsAgentPrimeAgent => "Prime Agent",
+        L10nKey::SettingsAgentAntigravity => "Antigravity",
+        L10nKey::SettingsAgentEmpryo => "Empryo",
+        L10nKey::SettingsAgentJcode => "jcode",
+        L10nKey::SettingsAgentMuse => "Muse Code",
+        L10nKey::SettingsAgentQoderCn => "Qoder CN CLI",
+        L10nKey::SettingsSearchAppHttpProxyKeywords => {
+            "прокси сеть загрузка обновление proxy http https socks socks5 clash v2ray network download update"
+        }
+        L10nKey::SettingsSearchAboutKeywords => {
+            "версия лицензия авторы сборка обновление проверка version license credits build update check github"
+        }
+        L10nKey::SettingsSearchAutoDownloadKeywords => {
+            "обновление загрузка фон установка лимитное соединение update download background install metered connection"
+        }
+        L10nKey::SettingsSearchCheckUpdatesOnLaunchKeywords => {
+            "обновление проверка запуск автоматически выпуск update check launch startup automatic release"
+        }
+        L10nKey::SettingsSearchUpdateChannelKeywords => {
+            "обновление канал стабильный ночной выпуск сборка update channel stable nightly release prerelease build"
+        }
+        L10nKey::SettingsSearchAnsiColorsKeywords => {
+            "палитра терминал цвета тема palette 16 terminal colours theme"
+        }
+        L10nKey::SettingsSearchBackgroundImageKeywords => {
+            "фон изображение обои картинка фото тема background image wallpaper picture photo backdrop theme"
+        }
+        L10nKey::SettingsSearchImageOpacityKeywords => {
+            "фон изображение непрозрачность яркость обои background image opacity strength fade wallpaper"
+        }
+        L10nKey::SettingsSearchArgumentsKeywords => {
+            "оболочка флаги вход аргументы shell flags login args"
+        }
+        L10nKey::SettingsSearchBlurKeywords => {
+            "прозрачность размытие окно фон transparency translucent frosted vibrancy window background"
+        }
+        L10nKey::SettingsSearchBoldFontKeywords => "шрифт начертание жирность typeface weight",
+        L10nKey::SettingsSearchClaudeCodeKeywords => {
+            "агент интеграция хуки установка удаление состояние сеанс работа ожидание вкладки боковая панель значок agent integration hooks install uninstall status rich session working waiting tab bar sidebar badge claude"
+        }
+        L10nKey::SettingsSearchCodexKeywords => {
+            "агент интеграция хуки установка agent integration hooks install openai codex"
+        }
+        L10nKey::SettingsSearchTraeCodeKeywords => {
+            "агент интеграция хуки установка agent integration hooks install trae code traecli traex"
+        }
+        L10nKey::SettingsSearchCommandLineToolKeywords => {
+            "командная строка утилита оболочка команда установка ссылка терминал агент сценарий command line tool cli tty7 path shell command install symlink terminal iterm agent script"
+        }
+        L10nKey::SettingsSearchCopilotCliKeywords => {
+            "агент интеграция хуки установка agent integration hooks install github copilot"
+        }
+        L10nKey::SettingsSearchCopyOnSelectKeywords => {
+            "буфер обмена выделение мышь clipboard selection yank mouse"
+        }
+        L10nKey::SettingsSearchCursorBlinkKeywords => "курсор мигание caret blinking flash",
+        L10nKey::SettingsSearchCursorShapeKeywords => {
+            "курсор блок черта подчёркивание caret block bar underline beam"
+        }
+        L10nKey::SettingsSearchPromptCursorShapeKeywords => {
+            "приглашение курсор форма блок черта оболочка интеграция prompt cursor shape caret block bar underline beam shell integration"
+        }
+        L10nKey::SettingsSearchCustomThemesKeywords => {
+            "тема копия изменение цвета папка импорт фон обои theme duplicate edit colors folder yaml import background image wallpaper"
+        }
+        L10nKey::SettingsSearchDetectUrlsKeywords => {
+            "ссылки открытие links hyperlink clickable open"
+        }
+        L10nKey::SettingsSearchDimInactivePanesKeywords => {
+            "приглушение неактивные панели фокус прозрачность выделение fade unfocused inactive split pane focus opacity highlight active dimming"
+        }
+        L10nKey::SettingsSearchAutoHideTitlebarButtonsKeywords => {
+            "скрывать автоматически заголовок кнопки наведение указатель новая вкладка боковая панель auto hide autohide title bar titlebar buttons chrome hover pointer minimal clean new tab sidebar toggle"
+        }
+        L10nKey::SettingsSearchShowContentTitleKeywords => {
+            "содержимое заголовок вкладка показывать скрывать content title bar tab show hide"
+        }
+        L10nKey::SettingsSearchDroidKeywords => {
+            "агент интеграция хуки установка agent integration hooks install droid factory"
+        }
+        L10nKey::SettingsSearchFocusFollowsMouseKeywords => {
+            "панель наведение активация pane hover activate"
+        }
+        L10nKey::SettingsSearchFontFamilyKeywords => {
+            "шрифт моноширинный типографика typeface monospace typography"
+        }
+        L10nKey::SettingsSearchFontLigaturesKeywords => {
+            "типографика символы лигатуры typography glyph fira"
+        }
+        L10nKey::SettingsSearchFontThickenKeywords => {
+            "шрифт сглаживание утолщение жирность тонкий font smoothing thicken bold weight thin dilation antialiasing AppleFontSmoothing"
+        }
+        L10nKey::SettingsSearchFontSizeKeywords => {
+            "шрифт текст больше меньше масштаб typography text bigger smaller zoom"
+        }
+        L10nKey::SettingsSearchForwardSshLoopbackLinksKeywords => {
+            "удалённый порт туннель проброс ссылки автоопределение ssh remote port tunnel localhost forward links ports autoforward detect"
+        }
+        L10nKey::SettingsSearchGeminiKeywords => {
+            "агент интеграция хуки установка agent integration hooks install gemini google"
+        }
+        L10nKey::SettingsSearchGooseKeywords => {
+            "агент интеграция хуки плагин установка agent integration hooks plugin install goose"
+        }
+        L10nKey::SettingsSearchGrokBuildKeywords => {
+            "агент интеграция хуки установка agent integration hooks install xai grok build"
+        }
+        L10nKey::SettingsSearchHideMouseWhileTypingKeywords => {
+            "курсор указатель автоскрытие cursor pointer autohide"
+        }
+        L10nKey::SettingsSearchHostsKeywords => {
+            "хост соединение сохранённый профиль импорт управление добавить изменить быстрое подключение ssh host connection saved profile import ssh_config manage add edit quick connect"
+        }
+        L10nKey::SettingsSearchItalicFontKeywords => "шрифт наклон курсив typeface oblique",
+        L10nKey::SettingsSearchKeybindingsKeywords => {
+            "сочетания горячие клавиши клавиатура назначение профиль префикс shortcut hotkey keyboard binding chord tmux preset rebind prefix"
+        }
+        L10nKey::SettingsSearchKeybindingsTitle => "Сочетания клавиш",
+        L10nKey::SettingsSearchKimiCodeKeywords => {
+            "агент интеграция хуки установка agent integration hooks install kimi code kimi-code moonshot"
+        }
+        L10nKey::SettingsSearchLineHeightKeywords => {
+            "шрифт интервал строки typography leading spacing"
+        }
+        L10nKey::SettingsSearchUiFontFamilyKeywords => {
+            "интерфейс шрифт семейство боковая панель вкладка interface font family ui typeface typography chrome sidebar tab"
+        }
+        L10nKey::SettingsSearchNewTabPositionKeywords => {
+            "вкладки порядок конец после текущей tabs order end after current"
+        }
+        L10nKey::SettingsSearchConfirmCloseKeywords => {
+            "подтверждение закрытие вкладка панель запрос предупреждение занят работает всегда никогда confirm close closing tab pane ask prompt warn busy running idle always never"
+        }
+        L10nKey::SettingsSearchNotifyOnCommandFinishKeywords => {
+            "уведомление завершение рабочий стол баннер долгая команда notification alert done osc desktop banner long command"
+        }
+        L10nKey::SettingsSearchNotifyThresholdKeywords => {
+            "уведомление секунды длительность долгая команда задержка notification alert seconds duration long command delay"
+        }
+        L10nKey::SettingsSearchOhMyPiKeywords => {
+            "агент интеграция расширение установка agent integration extension install omp oh my pi"
+        }
+        L10nKey::SettingsSearchOpacityKeywords => {
+            "прозрачность окно альфа transparency translucent see through window alpha"
+        }
+        L10nKey::SettingsSearchOpencodeKeywords => {
+            "агент интеграция плагин установка agent integration plugin install opencode"
+        }
+        L10nKey::SettingsSearchOptionAsMetaKeywords => {
+            "клавиатура модификатор alt keyboard modifier escape macos option meta option acts as meta"
+        }
+        L10nKey::SettingsSearchPiKeywords => {
+            "агент интеграция расширение установка agent integration extension install pi"
+        }
+        L10nKey::SettingsSearchProgramKeywords => {
+            "оболочка программа запуск shell binary zsh bash fish nu nushell pwsh powershell executable launch"
+        }
+        L10nKey::SettingsSearchQwenCodeKeywords => {
+            "агент интеграция хуки установка agent integration hooks install qwen code qwen-code"
+        }
+        L10nKey::SettingsSearchQoderCLIKeywords => {
+            "агент интеграция хуки установка agent integration hooks install qoder qodercli"
+        }
+        L10nKey::SettingsSearchCrushKeywords => {
+            "агент интеграция хуки установка agent integration hooks install crush"
+        }
+        L10nKey::SettingsSearchCodeBuddyKeywords => {
+            "агент интеграция хуки установка agent integration hooks install codebuddy codebuddy-code cbc tencent"
+        }
+        L10nKey::SettingsSearchCursorCliKeywords => {
+            "агент интеграция хуки установка agent integration hooks install cursor cursor-agent"
+        }
+        L10nKey::SettingsSearchPrimeAgentKeywords => {
+            "агент интеграция расширение установка agent integration extension install prime prime-agent primeintellect"
+        }
+        L10nKey::SettingsSearchAntigravityKeywords => {
+            "агент интеграция хуки установка agent integration hooks install antigravity agy google"
+        }
+        L10nKey::SettingsSearchEmpryoKeywords => {
+            "агент интеграция хуки установка empryo agent integration hooks install"
+        }
+        L10nKey::SettingsSearchJcodeKeywords => {
+            "агент интеграция хуки установка jcode agent integration hooks install"
+        }
+        L10nKey::SettingsSearchMuseKeywords => {
+            "агент интеграция хуки плагины установка muse meta agent integration hooks plugins install"
+        }
+        L10nKey::SettingsSearchQoderCnKeywords => {
+            "агент интеграция хуки установка китайский agent integration hooks install qodercn qoderclicn qoder-cn qoder china"
+        }
+        L10nKey::SettingsSearchRememberWindowSizeKeywords => {
+            "окно размер положение геометрия запуск запомнить window size position bounds geometry launch startup remember"
+        }
+        L10nKey::SettingsSearchReportMouseToAppsKeywords => {
+            "мышь передача щелчок прокрутка mouse reporting vim tmux click scroll shift passthrough"
+        }
+        L10nKey::SettingsSearchRestoreLastLayoutKeywords => {
+            "восстановить сеанс прошлые вкладки панели запуск расположение restore session previous tabs splits reopen launch startup layout"
+        }
+        L10nKey::SettingsSearchScrollSpeedKeywords => {
+            "мышь колёсико множитель прокрутка mouse wheel multiplier scrolling"
+        }
+        L10nKey::SettingsSearchSmoothScrollKeywords => {
+            "плавная анимация колёсико тачпад прокрутка smooth animation ease wheel notch trackpad scrolling"
+        }
+        L10nKey::SettingsSearchScrollbackKeywords => {
+            "история буфер строки прокрутка history buffer lines scroll"
+        }
+        L10nKey::SettingsSearchShowTrayIconKeywords => {
+            "трей меню состояние агент внимание системный значок tray menu bar status item agent attention system icon"
+        }
+        L10nKey::SettingsSearchSidebarGroupingKeywords => {
+            "вкладки группы автоматически репозиторий хост закрепить разгруппировать заголовок боковая панель папка tabs group grouping auto repo repository git ssh host pinned pin ungrouped header sidebar flat folder"
+        }
+        L10nKey::SettingsSearchSmartSelectionKeywords => {
+            "двойной щелчок слово путь выделение скобки почта double click word url path select semantic bracket email"
+        }
+        L10nKey::SettingsSearchStartInKeywords => {
+            "текущая папка путь домашняя наследовать другая cwd working directory start folder path home inherit custom"
+        }
+        L10nKey::SettingsSearchSyncWithSystemKeywords => {
+            "тема тёмная светлая автоматически система оформление режим theme dark light auto follow os appearance mode"
+        }
+        L10nKey::SettingsSearchTerminalBellKeywords => {
+            "сигнал звуковой визуальный вспышка звук тишина bell audible visual flash sound silence beep both ^g"
+        }
+        L10nKey::SettingsSearchThemeKeywords => {
+            "оформление цвет схема тёмная светлая палитра фон акцент система автоматически appearance color colours scheme dark light palette background foreground accent sync system os auto follow"
+        }
+        L10nKey::SettingsSearchTrimTrailingSpacesKeywords => {
+            "буфер обмена пробелы копировать clipboard whitespace copy"
+        }
+        L10nKey::SettingsSearchVerifyHostKeysKeywords => {
+            "безопасность отпечаток ключ хост проверка ssh security known_hosts fingerprint mitm host key verification"
+        }
+        L10nKey::SettingsSearchWarnBeforeClosingKeywords => {
+            "подтверждение закрытие вкладка панель активный сеанс безопасность ssh confirm close tab pane live session security"
+        }
+        L10nKey::SettingsSearchStartupWindowKeywords => {
+            "запуск открыть развёрнуто на весь экран обычное launch open maximized fullscreen normal"
+        }
+        L10nKey::SwitcherNoMatch => "Рабочие области и компьютеры не найдены.",
+        L10nKey::AddSshHost => "Добавить SSH-хост…",
+        L10nKey::RestartServer => "Перезапустить сервер tty7",
+        L10nKey::Ok => "OK",
+        L10nKey::SftpPasteUploadFailed => "Не удалось загрузить {name} на {host}: {error}",
+        L10nKey::ForwardDisconnected => "Отключено",
+        L10nKey::ForwardDisconnectedFrom => "Отключено от {host}",
+        L10nKey::SshEditProfile => "Изменить соединение…",
+        L10nKey::ForwardTooltipAdd => "Добавить проброс",
+        L10nKey::ForwardTooltipRemove => "Удалить",
+        L10nKey::ForwardTooltipTurnOn => "Включить",
+        L10nKey::ForwardTooltipTurnOff => "Выключить, сохранив правило",
+        L10nKey::ForwardSwitchFailed => "Не удалось переключить проброс: {error}",
+        L10nKey::ForwardLocal => "Локальный",
+        L10nKey::ForwardRemote => "Удалённый",
+        L10nKey::ForwardDynamic => "Динамический",
+        L10nKey::ForwardBindLabel => "адрес",
+        L10nKey::ForwardToLabel => "в",
+        L10nKey::ForwardSocksLabel => "SOCKS",
+        L10nKey::ForwardAdd => "Добавить",
+        L10nKey::ForwardPortLabel => "Удалённый порт",
+        L10nKey::ForwardPortHere => "доступен на localhost:{port}",
+        L10nKey::ForwardNeedsPort => "Порт: число от 1 до 65535.",
+        L10nKey::ForwardAdvancedToggle => "Дополнительно",
+        L10nKey::ForwardSimpleToggle => "Простой",
+        L10nKey::ForwardRequestFailed => "Сеанс недоступен. Ничего не изменено.",
+        L10nKey::SshPromptNewKey => "новый {fingerprint}",
+        L10nKey::SshPromptOldKey => "старый {old_fingerprint}",
+        L10nKey::SshPromptHostKeyNewAlgorithm => {
+            "Этот хост уже известен по ключу {previous_algorithm}. Это новый ключ {algorithm}, а не замена прежнего."
+        }
+        L10nKey::SshPromptTypeYesToOverride => "Введите \"yes\", чтобы разрешить замену.",
+        L10nKey::SettingsDiscard => "Отменить",
+        L10nKey::PanelNoSession => "Нет активного сеанса.",
+        L10nKey::PanelNoSessionHint => {
+            "Откройте вкладку, чтобы увидеть здесь её оболочку, папку и процессы."
+        }
+        L10nKey::PanelSessionSubtitle => "Сеанс",
+        L10nKey::PanelProcessesSubtitle => "Процессы",
+        L10nKey::PanelProcessesTotal => "Всего",
+        L10nKey::PanelPortsSubtitle => "Порты",
+        L10nKey::PanelPortsUnsupported => {
+            "Версия tty7-server на этом компьютере слишком старая для списка портов."
+        }
+        L10nKey::PanelPortsProbeFailed => "Не удалось проверить порты этой панели.",
+        L10nKey::PanelPortsRestricted => {
+            "Здесь есть процессы другого пользователя. Их порты не видны."
+        }
+        L10nKey::PanelPortsEmpty => "Нет проброшенных портов",
+        L10nKey::PanelLatency => "задержка",
+        L10nKey::PortAutoForwarded => "Удалённый :{port} доступен на http://localhost:{local}",
+        L10nKey::PanelCwd => "папка",
+        L10nKey::PanelShell => "оболочка",
+        L10nKey::PanelSsh => "ssh",
+        L10nKey::PanelAgentWorking => "работает",
+        L10nKey::PanelAgentWaiting => "ждёт",
+        L10nKey::PanelAgentDone => "готово",
+        L10nKey::PanelRevealInFinder => "Показать в Finder",
+        L10nKey::PanelOpenFolder => "Открыть папку",
+        L10nKey::PanelOpenInBrowser => "Открыть в браузере",
+        L10nKey::WindowStop => "Остановить",
+        L10nKey::WindowDelete => "Удалить",
+        L10nKey::WindowThisWorkspace => "эта рабочая область",
+        L10nKey::WindowConfirmTitle => "{verb} рабочую область «{name}»?",
+        L10nKey::WindowStopUnreachable => {
+            "Компьютер недоступен. Все работающие на нём оболочки будут завершены."
+        }
+        L10nKey::WindowDeleteUnreachable => {
+            "Компьютер недоступен. Все работающие на нём оболочки будут завершены, расположение удалится."
+        }
+        L10nKey::WindowStopShells => "Работающие оболочки ({count}) будут завершены.",
+        L10nKey::WindowDeleteShells => {
+            "Работающие оболочки ({count}) будут завершены, расположение удалится."
+        }
+        L10nKey::PendingConnecting => "Подключение к {machine}…",
+        L10nKey::PendingUnreachable => "Не удалось подключиться к {machine}",
+        L10nKey::HomeTimeJustNow => "только что",
+        L10nKey::HomeTimeMinutesAgo => "{count} мин назад",
+        L10nKey::HomeTimeHourAgo => "1 час назад",
+        L10nKey::HomeTimeHoursAgo => "{count} часов назад",
+        L10nKey::HomeTimeYesterday => "вчера",
+        L10nKey::HomeTimeDaysAgo => "{count} дней назад",
+        L10nKey::HomeTimeWeeksAgo => "{count} недель назад",
+        L10nKey::HomeTimeMonthsAgo => "{count} месяцев назад",
+        L10nKey::HomeTimeOverYearAgo => "больше года назад",
+        L10nKey::HomeReopenNamed => "Снова открыть «{name}»",
+        L10nKey::AppMenuAbout => "О tty7",
+        L10nKey::AppMenuCheckForUpdates => "Проверить обновления…",
+        L10nKey::AppMenuSettings => "Настройки…",
+        L10nKey::AppMenuServices => "Службы",
+        L10nKey::AppMenuHideApp => "Скрыть tty7",
+        L10nKey::AppMenuHideOthers => "Скрыть остальные",
+        L10nKey::AppMenuShowAll => "Показать все",
+        L10nKey::AppMenuQuit => "Выйти из tty7",
+        L10nKey::AppMenuFile => "Файл",
+        L10nKey::AppMenuEdit => "Правка",
+        L10nKey::AppMenuView => "Вид",
+        L10nKey::AppMenuWindow => "Окно",
+        L10nKey::AppMenuHelp => "Справка",
+        L10nKey::AppMenuNewTab => "Новая вкладка",
+        L10nKey::AppMenuNewWorkspace => "Новая рабочая область…",
+        L10nKey::AppMenuSplitRight => "Разделить вправо",
+        L10nKey::AppMenuSplitLeft => "Разделить влево",
+        L10nKey::AppMenuSplitDown => "Разделить вниз",
+        L10nKey::AppMenuSplitUp => "Разделить вверх",
+        L10nKey::AppMenuRenameTab => "Переименовать вкладку…",
+        L10nKey::AppMenuCopyWorkingDirectory => "Копировать рабочую папку",
+        L10nKey::AppMenuCopySessionId => "Копировать ID сеанса",
+        L10nKey::AppMenuClosePaneTab => "Закрыть",
+        L10nKey::AppMenuCloseOtherTabs => "Закрыть другие вкладки",
+        L10nKey::AppMenuCloseTabsBelow => "Закрыть вкладки ниже",
+        L10nKey::AppMenuReopenClosedTab => "Снова открыть закрытую вкладку",
+        L10nKey::AppMenuRenameWorkspace => "Переименовать рабочую область…",
+        L10nKey::AppMenuStopWorkspace => "Остановить рабочую область…",
+        L10nKey::AppMenuDeleteWorkspace => "Удалить рабочую область…",
+        L10nKey::AppMenuUndo => "Отменить",
+        L10nKey::AppMenuRedo => "Повторить",
+        L10nKey::AppMenuCut => "Вырезать",
+        L10nKey::AppMenuCopy => "Копировать",
+        L10nKey::AppMenuPaste => "Вставить",
+        L10nKey::AppMenuSelectAll => "Выделить всё",
+        L10nKey::AppMenuFind => "Найти…",
+        L10nKey::AppMenuFindNext => "Найти следующее",
+        L10nKey::AppMenuFindPrevious => "Найти предыдущее",
+        L10nKey::AppMenuIncreaseFontSize => "Увеличить шрифт",
+        L10nKey::AppMenuDecreaseFontSize => "Уменьшить шрифт",
+        L10nKey::AppMenuResetFontSize => "Сбросить размер шрифта",
+        L10nKey::AppMenuLeftSidebar => "Левая панель",
+        L10nKey::AppMenuRightPanel => "Правая панель",
+        L10nKey::AppMenuFocusNextPane => "Перейти к следующей панели",
+        L10nKey::AppMenuFocusPreviousPane => "Перейти к предыдущей панели",
+        L10nKey::AppMenuZoomPane => "Развернуть панель",
+        L10nKey::AppMenuClearScrollback => "Очистить историю вывода",
+        L10nKey::AppMenuDocumentation => "Документация tty7",
+        L10nKey::AppMenuKeyboardShortcuts => "Сочетания клавиш",
+        L10nKey::AppMenuJoinDiscord => "Сообщество в Discord",
+        L10nKey::AppMenuReportIssue => "Сообщить о проблеме…",
+        L10nKey::AppMenuRestartServer => "Перезапустить сервер tty7…",
+        L10nKey::WindowUntitled => "Без имени",
+        L10nKey::TrayShowTty7 => "Показать tty7",
+        L10nKey::TrayNotifications => "Уведомления",
+        L10nKey::TrayAgentNeedsInput => "ждёт ввода",
+        L10nKey::AgentStatusWorking => "Работает",
+        L10nKey::AgentStatusWaiting => "Ждёт ввода",
+        L10nKey::AgentStatusDone => "Готово",
+        L10nKey::NotifyCommandFinished => "Команда завершилась за {secs} с",
+        L10nKey::NotifyCommandFinishedWithCommand => "{command}: завершено за {secs} с",
+        L10nKey::NotifyAgentFinished => "Завершено за {secs} с",
+        L10nKey::NotifyAgentWaiting => "Ждёт ответа",
+        L10nKey::NotifyTurnFinished => "Ответ завершён",
+        L10nKey::TabTooltipMore => "Ещё",
+        L10nKey::TabTooltipShowSidebar => "Показать боковую панель",
+        L10nKey::TabTooltipHideSidebar => "Скрыть боковую панель",
+        L10nKey::TabTooltipHideDetailPanel => "Скрыть панель сведений",
+        L10nKey::TabTooltipShowDetailPanel => "Показать панель сведений",
+        L10nKey::TabTooltipZoomed => "Панель развёрнута, остальные скрыты",
+        L10nKey::TabMenuLocalShells => "Локальные",
+        L10nKey::TabMenuAddHost => "Добавить SSH-хост…",
+        L10nKey::TabMenuAllHosts => "Все SSH-хосты…",
+        L10nKey::TabMenuSplitHint => "Удерживайте {key}, чтобы разделить",
+        L10nKey::TabUnnamedShell => "Оболочка {n}",
+        L10nKey::ShellDefault => "по умолчанию",
+        L10nKey::SidebarUngroupedGroup => "Без группы",
+        L10nKey::SidebarMoveToGroup => "Переместить в группу",
+        L10nKey::SidebarNewGroup => "Новая группа…",
+        L10nKey::SidebarRemoveFromGroup => "Убрать из группы",
+        L10nKey::SidebarNewGroupName => "Новая группа",
+        L10nKey::SidebarRenameGroup => "Переименовать группу",
+        L10nKey::SidebarPinGroup => "Закрепить группу",
+        L10nKey::SidebarUnpinGroup => "Открепить",
+        L10nKey::SidebarGroupNewTab => "Новая вкладка",
+        L10nKey::SidebarSetGroupFolder => "Выбрать папку…",
+        L10nKey::SidebarUseCurrentTabFolder => "Использовать папку текущей вкладки",
+        L10nKey::SidebarClearGroupFolder => "Убрать папку",
+        L10nKey::SidebarDeleteGroup => "Удалить группу",
+        L10nKey::SidebarDropToPin => "Перетащите сюда, чтобы закрепить",
+        L10nKey::TabContextCloseTab => "Закрыть вкладку",
+        L10nKey::TerminalContextClear => "Очистить",
+        L10nKey::TabContextMarkUnread => "Отметить непрочитанной",
+        L10nKey::RemoteStripConnecting => "Подключение к {machine}…",
+        L10nKey::RemoteStripPreempted => "Эта рабочая область открыта на {by}",
+        L10nKey::RemoteStripFailed => "Нет соединения с {machine}: {error}",
+        L10nKey::RemoteStripRouteLost => {
+            "Профиль подключения к {machine} больше не существует. Переподключение невозможно"
+        }
+        L10nKey::RemoteRouteParkedHint => {
+            "Профиль подключения удалён, поэтому автоматически переподключиться нельзя. Удалённый сеанс сохранился: подключитесь с новым профилем, и он вернётся в список рабочих областей."
+        }
+        L10nKey::RemoteNoticePreempted => "Открыто в другом месте. Ввод не действует",
+        L10nKey::RemoteNoticeDisconnected => "Нет соединения. Ввод не действует",
+        L10nKey::RemoteActionTakeBack => "Вернуть управление",
+        L10nKey::PaneLeasedBy => "Используется на {by}, размер подогнан под его экран",
+        L10nKey::RemoteActionRetry => "Повторить",
+        L10nKey::RemoteActionRemoveEntry => "Удалить запись",
+        L10nKey::RemoteNoConnectionDetails => {
+            "Окно показывает рабочую область на {machine}, но у tty7 нет данных для подключения. Проверьте, что сохранённый профиль SSH ещё существует."
+        }
+        L10nKey::RemoteThisComputer => "этот компьютер",
+        L10nKey::RemoteProfileGone => "удалённый профиль",
+        L10nKey::RemoteRestartTitle => "Перезапустить сервер tty7 на «{machine}»?",
+        L10nKey::RemoteRestartBody => {
+            "Все оболочки на {machine} завершатся, включая не показанные в этом окне. Рабочие области и расположение сохранятся и восстановятся с новыми оболочками."
+        }
+        L10nKey::RemoteReplaceBody => {
+            "API сервера на {machine} несовместим с этой версией tty7. Установить совместимый сервер и перезапустить его?\n\nВсе сеансы на {machine} завершатся, включая не подключённые к этому окну."
+        }
+        L10nKey::RemoteRestartFailedTitle => "Сервер tty7 на «{machine}» не перезапущен",
+        L10nKey::RemoteHostUnreachable => "не удалось подключиться к {machine}: {error}",
+        L10nKey::RemoteInstallTitle => "Установить сервер tty7 на «{machine}»?",
+        L10nKey::RemoteInstallDetail => {
+            "tty7 запишет исполняемый файл сервера на {machine}, чтобы открывать там рабочие области. Другие файлы на {machine} не меняются, sudo не используется.\n\n{path_label} {path}\n{version_label} {version}\n{size_label} {size}\n{from_label} {from}\n{sha_label} {sha256}"
+        }
+        L10nKey::RemoteInstallPathLabel => "Путь",
+        L10nKey::RemoteInstallVersionLabel => "Версия",
+        L10nKey::RemoteInstallSizeLabel => "Размер",
+        L10nKey::RemoteInstallFromLabel => "Источник",
+        L10nKey::RemoteInstallShaLabel => "SHA-256",
+        L10nKey::RemoteInstallBytes => "байт",
+        L10nKey::RemoteMismatchTitle => "Обновить сервер tty7 на «{machine}»?",
+        L10nKey::RemoteMismatchReplaceServer => "Обновить сервер",
+        L10nKey::RemoteMismatchDowngradeServer => "Заменить сервер",
+        L10nKey::RemoteServerOutdated => {
+            "На {machine} работает старый сервер tty7 ({build}), несовместимый с этой копией tty7. Обновите его, чтобы подключиться."
+        }
+        L10nKey::RemoteServerTooNew => {
+            "На {machine} работает сервер tty7 ({build}) новее этой копии tty7. Обновите tty7 на этом компьютере или замените удалённый сервер совместимой версией."
+        }
+        L10nKey::RemoteDaemonStartFailed => "Не удалось запустить локальный сервер tty7: {error}",
+        L10nKey::RemoteDaemonTooOld => {
+            "Локальный сервер слишком старый, чтобы перезапустить сервер на {machine}. Выйдите из tty7 (сервер остановится), откройте его снова и повторите попытку."
+        }
+        L10nKey::RemoteProfileMissing => "этот сохранённый профиль SSH больше не существует",
+        L10nKey::RemoteHostNotTty7 => "{machine} ответил, но не как сервер tty7: {error}",
+        L10nKey::RemoteWorkspaceListFailed => {
+            "Соединение с {machine} установлено, но не удалось получить список рабочих областей: {error}"
+        }
+        L10nKey::RemoteServerRestartFailed => {
+            "не удалось перезапустить сервер tty7 на {machine}: {error}"
+        }
+        L10nKey::RemoteMachineTreeUnexpectedReply => {
+            "Сервер ответил на запрос дерева компьютера: {reply}"
+        }
+        L10nKey::SwitcherThisComputer => "Этот компьютер",
+        L10nKey::SwitcherStartingServer => "Запуск сервера tty7…",
+        L10nKey::SwitcherDownloadingServerWithTotal => "Загрузка сервера tty7… {done} / {total}",
+        L10nKey::SwitcherDownloadingServerNoTotal => "Загрузка сервера tty7… {done}",
+        L10nKey::SwitcherCopyingServer => "Копирование сервера tty7… {done} / {total}",
+        L10nKey::SwitcherThisWindow => "Это окно",
+        L10nKey::SwitcherOpen => "Открыть",
+        L10nKey::SwitcherOffline => "Не в сети",
+        L10nKey::SwitcherDisconnect => "Отключить",
+        L10nKey::SwitcherEditHost => "Изменить хост…",
+        L10nKey::SwitcherSaveAsHost => "Сохранить как SSH-хост…",
+        L10nKey::SwitcherOpenInNewWindow => "Открыть в новом окне",
+        L10nKey::SwitcherRename => "Переименовать…",
+        L10nKey::SwitcherPickAWorkspace => "Выберите рабочую область, чтобы увидеть её вкладки.",
+        L10nKey::SwitcherNoTabs => "В этой рабочей области нет вкладок.",
+        L10nKey::SwitcherNoTabMatch => "Вкладки не найдены.",
+        L10nKey::SwitcherTabsAfterOpening => "Откройте рабочую область, чтобы увидеть её вкладки.",
+        L10nKey::SwitcherOpenToManage => {
+            "Откройте рабочую область, чтобы переименовать или остановить её."
+        }
+        L10nKey::SwitcherOrphanPanes => "Фоновые панели: оболочки, работающие вне окон:",
+        L10nKey::SwitcherTabCount => "Вкладок: {n}",
+        L10nKey::SwitcherTabCountOne => "1 вкладка",
+        L10nKey::SwitcherActiveTab => "Текущая",
+        L10nKey::SwitcherHoldToSwitch => "Tab: выбор · отпустите, чтобы перейти",
+        L10nKey::SwitcherTabToCrossColumns => "Tab: переход между столбцами",
+        L10nKey::SwitcherHintNavigate => "Навигация",
+        L10nKey::SwitcherHintOpen => "Открыть",
+        L10nKey::SwitcherHintNewWindow => "Новое окно",
+        L10nKey::SwitcherLocalHost => "локальный",
+        L10nKey::SwitcherConnectingTo => "Подключение к {machine}…",
+        L10nKey::SwitcherFormName => "Имя",
+        L10nKey::SwitcherFormHost => "Хост",
+        L10nKey::SwitcherFormNamePlaceholder => "Имя рабочей области",
+        L10nKey::SwitcherFormBack => "Назад",
+        L10nKey::SwitcherFormCreate => "Создать",
+        L10nKey::SwitcherFormPickHint => "↑↓ выбор · Enter подтвердить · Esc закрыть",
+        L10nKey::SshPromptPasswordFor => "Пароль для {user}@{host}",
+        L10nKey::SshPromptPassphraseFor => "Парольная фраза для {key_path}",
+        L10nKey::SshPromptTwoFactor => "Двухфакторная аутентификация",
+        L10nKey::SshPromptUnknownHost => "Неизвестный хост {host}",
+        L10nKey::SshPromptHostKeyChanged => "Ключ хоста ИЗМЕНИЛСЯ. Возможна подмена соединения",
+        L10nKey::SshPromptHostKeyChangedBody => {
+            "Ключ хоста отличается от ранее принятого. Это может быть атакой."
+        }
+        L10nKey::SshPromptConnect => "Подключиться",
+        L10nKey::SshPromptUnlock => "Разблокировать",
+        L10nKey::SshPromptSubmit => "Отправить",
+        L10nKey::IoDenied => "Нет прав доступа.",
+        L10nKey::IoGone => "Объект больше не существует.",
+        L10nKey::IoNoSpace => "На диске нет свободного места.",
+        L10nKey::IoReadOnly => "Это место доступно только для чтения.",
+        L10nKey::IoBusy => "Объект открыт другой программой.",
+        L10nKey::IoTimedOut => "Компьютер не ответил вовремя.",
+        L10nKey::TreeWindowOpenedEmpty => {
+            "Сервер не передал вкладки окна, поэтому оно открылось пустым. Ничего не потеряно: вкладки вернутся, когда сервер ответит. Если ответа нет, откройте «Настройки → О приложении» и перезапустите локальный сервер tty7 или обновите удалённый сервер."
+        }
+        L10nKey::CmdGroupTabsPanes => "Вкладки и панели",
+        L10nKey::CmdGroupWorkspaces => "Рабочие области",
+        L10nKey::CmdGroupView => "Вид",
+        L10nKey::CmdGroupTerminal => "Терминал",
+        L10nKey::CmdGroupSsh => "SSH",
+        L10nKey::CmdGroupAgents => "Агенты",
+        L10nKey::CmdGroupApplication => "Приложение",
+        L10nKey::CmdNewTab => "Новая вкладка",
+        L10nKey::CmdNewWindow => "Новое окно",
+        L10nKey::CmdRenameTab => "Переименовать вкладку…",
+        L10nKey::CmdSplitRight => "Разделить вправо",
+        L10nKey::CmdSplitDown => "Разделить вниз",
+        L10nKey::CmdZoomPane => "Развернуть панель",
+        L10nKey::CmdNextPane => "Следующая панель",
+        L10nKey::CmdPreviousPane => "Предыдущая панель",
+        L10nKey::CmdFocusPaneLeft => "Перейти к панели слева",
+        L10nKey::CmdFocusPaneRight => "Перейти к панели справа",
+        L10nKey::CmdFocusPaneUp => "Перейти к панели сверху",
+        L10nKey::CmdFocusPaneDown => "Перейти к панели снизу",
+        L10nKey::CmdResizePaneLeft => "Изменить размер влево",
+        L10nKey::CmdResizePaneRight => "Изменить размер вправо",
+        L10nKey::CmdResizePaneUp => "Изменить размер вверх",
+        L10nKey::CmdResizePaneDown => "Изменить размер вниз",
+        L10nKey::CmdSwapPaneNext => "Поменять местами со следующей панелью",
+        L10nKey::CmdSwapPanePrevious => "Поменять местами с предыдущей панелью",
+        L10nKey::CmdNextTab => "Следующая вкладка",
+        L10nKey::CmdPreviousTab => "Предыдущая вкладка",
+        L10nKey::CmdMoveTabUp => "Переместить вкладку вверх",
+        L10nKey::CmdMoveTabDown => "Переместить вкладку вниз",
+        L10nKey::CmdRecentTabSwitcher => "Недавние вкладки",
+        L10nKey::CmdRecentTabSwitcherReverse => "Недавние вкладки (назад)",
+        L10nKey::CmdCopyWorkingDirectory => "Копировать рабочую папку",
+        L10nKey::CmdCopySessionId => "Копировать ID сеанса",
+        L10nKey::CmdNewAgentTab => "Новая вкладка агента",
+        L10nKey::CmdNextAgentNeedingAttention => "Агент: к следующему, кто ждёт внимания",
+        L10nKey::AppNoAgentNeedsAttention => "В открытых окнах ни один агент не ждёт вас.",
+        L10nKey::AgentWaitingFor => "ждёт {age}",
+        L10nKey::AgeUnderMinute => "<1 мин",
+        L10nKey::AgeMinutes => "{count} мин",
+        L10nKey::AgeHours => "{count} ч",
+        L10nKey::AgeDays => "{count} д",
+        L10nKey::CmdMarkTabAsUnread => "Отметить непрочитанной",
+        L10nKey::CmdClosePaneTab => "Закрыть панель / вкладку",
+        L10nKey::CmdCloseWindow => "Закрыть окно",
+        L10nKey::CmdCloseOtherTabs => "Закрыть другие вкладки",
+        L10nKey::CmdCloseTabsBelow => "Закрыть вкладки ниже",
+        L10nKey::CmdReopenClosedTab => "Снова открыть закрытую вкладку",
+        L10nKey::CmdNewWorkspace => "Новая рабочая область…",
+        L10nKey::CmdSwitchWorkspace => "Сменить рабочую область…",
+        L10nKey::CmdRenameWorkspace => "Переименовать рабочую область…",
+        L10nKey::CmdStopWorkspace => "Остановить рабочую область…",
+        L10nKey::CmdDeleteWorkspace => "Удалить рабочую область…",
+        L10nKey::CmdResetFontSize => "Сбросить размер шрифта",
+        L10nKey::CmdEnterFullScreen => "Перейти в полноэкранный режим",
+        L10nKey::CmdClearScrollback => "Очистить историю вывода",
+        L10nKey::CmdFindInTerminal => "Найти в терминале…",
+        L10nKey::CmdToggleComposer => "Показать/скрыть ввод сообщения",
+        L10nKey::ComposerPlaceholder => "Сообщение {agent} · @ файлы / команды",
+        L10nKey::ComposerPlaceholderFiles => "Сообщение {agent} · @ файлы",
+        L10nKey::ComposerSendTip => "Отправить (Enter) · Shift+Enter для новой строки",
+        L10nKey::ComposerAttach => "Прикрепить файлы или изображения",
+        L10nKey::ComposerMenuCommands => "Команды",
+        L10nKey::ComposerAgentAsking => {
+            "{agent} задал вопрос. Ответьте в терминале, затем отправьте сообщение."
+        }
+        L10nKey::ComposerModeDefault => "Спрашивать перед правками",
+        L10nKey::ComposerModeAcceptEdits => "Разрешать правки",
+        L10nKey::ComposerModePlan => "Планирование",
+        L10nKey::ComposerModeBypass => "Без запросов разрешений",
+        L10nKey::ComposerModeAuto => "Автоматически",
+        L10nKey::ComposerModeTip => "Режим разрешений · Shift+Tab переключает",
+        L10nKey::ComposerModel => "Модель",
+        L10nKey::ComposerModelTip => "Сменить модель",
+        L10nKey::ComposerModelDefault => "По умолчанию (рекомендуется)",
+        L10nKey::ComposerEffort => "Глубина рассуждений",
+        L10nKey::ComposerEffortTip => "Глубина рассуждений · нажмите, чтобы сменить",
+        L10nKey::CmdFindNext => "Найти следующее",
+        L10nKey::CmdFindPrevious => "Найти предыдущее",
+        L10nKey::CmdCopy => "Копировать",
+        L10nKey::CmdPaste => "Вставить",
+        L10nKey::CmdAlternatePaste => "Вставить (вне полноэкранных приложений)",
+        L10nKey::CmdSshManageProfiles => "SSH: управлять профилями…",
+        L10nKey::CmdSshPortForwarding => "SSH: проброс портов",
+        L10nKey::CmdSettings => "Настройки…",
+        L10nKey::CmdKeyboardShortcuts => "Сочетания клавиш",
+        L10nKey::CmdAboutTty7 => "О tty7",
+        L10nKey::CmdCheckForUpdates => "Проверить обновления…",
+        L10nKey::CmdDocumentation => "Документация",
+        L10nKey::CmdJoinDiscord => "Сообщество в Discord",
+        L10nKey::CmdReportIssue => "Сообщить о проблеме…",
+        L10nKey::CmdQuitTty7 => "Выйти из tty7",
+        L10nKey::AppRestartServerTitle => "Перезапустить сервер tty7?",
+        L10nKey::AppRestartServerFailed => "Не удалось перезапустить сервер tty7: {error}",
+        L10nKey::AppRestartServerMismatchDetail => {
+            "Сервер tty7 с работающими оболочками использует протокол {protocol} (сборка v{build}), приложение использует {ours}. Поэтому вкладки недоступны.\n\nВыйти: сервер tty7 и оболочки продолжат работать.\nПерезапустить: вкладки восстановятся с новыми оболочками, все текущие процессы завершатся."
+        }
+        L10nKey::AppRestartServerDialectDetail => {
+            "Сервер tty7 с работающими оболочками использует версию управления v{dialect} (сборка v{build}), приложение использует v{ours}. Поэтому все окна открываются пустыми.\n\nВыйти: сервер tty7 и оболочки продолжат работать.\nПерезапустить: вкладки восстановятся с новыми оболочками, все текущие процессы завершатся."
+        }
+        L10nKey::AppRestartServerDialectNewerDetail => {
+            "Сервер tty7 с работающими оболочками использует версию управления v{dialect} (сборка v{build}), а приложение использует v{ours}. Поэтому все окна открываются пустыми.\n\nВыйти и установить новую сборку: проблема исчезнет, оболочки сохранятся.\nПерезапустить: вкладки восстановятся с новыми оболочками, все текущие процессы завершатся."
+        }
+        L10nKey::AppRestart => "Перезапустить",
+        L10nKey::AppRestartServerBody => {
+            "Все оболочки на этом компьютере завершатся. Вкладки и расположение сохранятся и восстановятся с новыми оболочками."
+        }
+        L10nKey::ConfigQuarantinedStartup => {
+            "Не удалось разобрать app.json. tty7 использует настройки по умолчанию и сохранил содержимое рядом в app.json.corrupt. После исправления перезапустите tty7. До этого изменения настроек не сохраняются."
+        }
+        L10nKey::ConfigUnreadableStartup => {
+            "Не удалось прочитать app.json. tty7 использует настройки по умолчанию и оставил файл без изменений. После исправления прав или содержимого перезапустите tty7. До этого изменения настроек не сохраняются."
+        }
+        L10nKey::AppReopenTabFailed => "Не удалось вернуть вкладку: терминал не запустился",
+        L10nKey::AppOpenTerminalFailed => "Не удалось открыть терминал: {error}",
+        L10nKey::AppTabsNotRestored => "Не удалось восстановить вкладки прошлого сеанса: {count}",
+        L10nKey::AppFullscreenEntered => "Полный экран. Чтобы выйти, нажмите {key}",
+        L10nKey::AppFullscreenEnteredNoKey => "Полный экран. Кнопки окна скрыты до выхода",
+        L10nKey::LaunchWorkspacesLeftRunning => {
+            "Восстановлено только это окно. Рабочие области ({count}) ещё работают в фоне. Откройте их на боковой панели."
+        }
+        L10nKey::AppSshConnectionFailed => "Ошибка SSH-подключения: {error}",
+        L10nKey::AppSshReconnectFailed => "Ошибка переподключения SSH: {error}",
+        L10nKey::AppSplitPaneFailed => "Не удалось разделить панель: {error}",
+        L10nKey::PaneDragHandleTooltip => "Перетащите, чтобы переместить панель",
+        L10nKey::AppPaneNoCodingAgent => "В этой панели не работает агент",
+        L10nKey::AppCmdAgentLaunchTitle => "Агент: {name}",
+        L10nKey::AppNoAgentOnPath => "В PATH этого компьютера не найден агент",
+
+        L10nKey::AppPlaceholderDescription => "описание",
+        L10nKey::AppPlaceholderLoginShell => "оболочка входа",
+        L10nKey::AppPlaceholderNone => "нет",
+        L10nKey::AppThemeColorBackground => "Фон",
+        L10nKey::AppThemeColorForeground => "Текст",
+        L10nKey::AppThemeColorAccent => "Акцент",
+        L10nKey::AppThemeColorCursor => "Курсор",
+        L10nKey::AppThemeColorSelection => "Выделение",
+        L10nKey::AppThemeAnsiBlack => "Чёрный",
+        L10nKey::AppThemeAnsiRed => "Красный",
+        L10nKey::AppThemeAnsiGreen => "Зелёный",
+        L10nKey::AppThemeAnsiYellow => "Жёлтый",
+        L10nKey::AppThemeAnsiBlue => "Синий",
+        L10nKey::AppThemeAnsiMagenta => "Пурпурный",
+        L10nKey::AppThemeAnsiCyan => "Голубой",
+        L10nKey::AppThemeAnsiWhite => "Белый",
+        L10nKey::AppThemeAnsiBrightBlack => "Яркий чёрный",
+        L10nKey::AppThemeAnsiBrightRed => "Яркий красный",
+        L10nKey::AppThemeAnsiBrightGreen => "Яркий зелёный",
+        L10nKey::AppThemeAnsiBrightYellow => "Яркий жёлтый",
+        L10nKey::AppThemeAnsiBrightBlue => "Яркий синий",
+        L10nKey::AppThemeAnsiBrightMagenta => "Яркий пурпурный",
+        L10nKey::AppThemeAnsiBrightCyan => "Яркий голубой",
+        L10nKey::AppThemeAnsiBrightWhite => "Яркий белый",
+        L10nKey::AppAgentHooksThisComputer => "Этот компьютер",
+        L10nKey::AppAgentHooksRemoteMachine => "Удалённый компьютер",
+        L10nKey::AppAgentHooksNoHomeDir => {
+            "tty7 не определил домашнюю папку этого компьютера. Установка невозможна."
+        }
+        L10nKey::AppAgentHooksOffline => {
+            "Нет соединения с компьютером, поэтому настройки агентов нельзя прочитать или изменить. Откройте на нём рабочую область и вернитесь сюда."
+        }
+        L10nKey::AppAgentHooksHomeDirUnresolved => "не удалось определить домашнюю папку",
+        L10nKey::AppAgentHooksInstalledCodexEnableFailed => {
+            "Установлено, но не удалось выполнить `codex features enable hooks` ({error}). Выполните команду вручную один раз"
+        }
+        L10nKey::AppAgentHooksNothingInstalled => "Ничего не установлено, удалять нечего",
+        L10nKey::AppAgentHooksNoTty7Hooks => "Хуки tty7 не найдены, удалять нечего",
+        L10nKey::AppAgentHooksInstallFailed => "Не удалось установить хуки: {error}",
+        L10nKey::AppAgentHooksRemoveFailed => "Не удалось удалить хуки: {error}",
+        L10nKey::AppKeybindingDisplacedNote => {
+            "{action} получил сочетание от {previous}. У прежней команды теперь нет сочетания."
+        }
+        L10nKey::AppLocalServerName => "локальный сервер",
+        L10nKey::AppMenuMinimize => "Свернуть",
+        L10nKey::AppMenuZoom => "Изменить масштаб",
+        L10nKey::SwitcherStatusTakenOver => "управление передано",
+        L10nKey::SettingsFontDefault => "По умолчанию (как основной)",
+        L10nKey::SettingsUiFontDefault => "По умолчанию (системный)",
+        L10nKey::ForwardDescriptionPlaceholder => "для чего это",
+        L10nKey::SettingsShellDefaultLoginShell => "оболочка входа",
+        L10nKey::Replace => "Заменить",
+        L10nKey::PaneRestoredScreenBanner => {
+            "экран восстановлен, оболочка новая: ничего из того, что выше, уже не работает"
+        }
+        L10nKey::AppRestartServerBodyInPlace => {
+            "Сервер tty7 заменит себя этой сборкой на месте. Оболочки продолжат работать, окно переподключится через мгновение."
+        }
+        L10nKey::SettingsDaemonStaleDescInPlace => {
+            "tty7 обновлён. Сервер может заменить себя на месте, сохранив оболочки."
+        }
+        L10nKey::PaneTitleDisconnected => "{title}: нет соединения",
+        L10nKey::PaneTitleProcessExited => "{title}: процесс завершён",
+        L10nKey::LoopbackForwardFailed => "Не удалось пробросить :{port}: {error}",
+        L10nKey::TrayTooltipAgents => "tty7: {parts}",
+        L10nKey::TrayAgentSep => ", ",
+        L10nKey::CursorShapeBlock => "Блок",
+        L10nKey::CursorShapeBar => "Черта",
+        L10nKey::CursorShapeUnderline => "Подчёркивание",
+        L10nKey::PromptCursorShapeFollow => "Как основной",
+        L10nKey::CmdUpdateRemoteServer => "Обновить сервер tty7 на «{machine}»…",
+        L10nKey::CmdUpdateRemoteServerSubtitle => {
+            "переустановить эту сборку сервера и завершить все его сеансы"
+        }
+        L10nKey::RemoteUpdateBody => {
+            "tty7 установит сервер этой сборки на {machine}, даже поверх совместимой версии, и перезапустит его.\n\nВсе сеансы на {machine} завершатся, включая не подключённые к этому окну."
+        }
+        L10nKey::CmdCopyRaw => "Копировать как есть",
+        L10nKey::SettingsSearchCopyJoinWrappedKeywords => {
+            "буфер обмена копирование перенос склеить строки claude clipboard copy wrap unwrap join lines raw"
+        }
+        L10nKey::SettingsCopyJoinWrapped => "Склеивать перенесённые строки при копировании",
+        L10nKey::SettingsCopyJoinWrappedDesc => {
+            "В панели Claude Code склеивать строки, которые Claude перенёс у края панели, чтобы абзац вставлялся одной строкой. ⌘⌥C или «Копировать как есть» копируют их как на экране"
+        }
+    })
+}
+
+pub fn translate_variant_ru(key: L10nKey, branch: &'static str) -> Option<&'static str> {
+    let value = match (key, branch) {
+        (L10nKey::SettingsMatchCount, "zero") => "Нет совпадений",
+        (L10nKey::SettingsMatchCount, "one") => "{count} совпадение",
+        (L10nKey::SettingsMatchCount, "few") => "{count} совпадения",
+        (L10nKey::SettingsMatchCount, "many") => "{count} совпадений",
+        (L10nKey::SettingsMatchCount, "other") => "{count} совпадений",
+        (L10nKey::SettingsRestoreChanged, "zero") => "Сбросить изменения",
+        (L10nKey::SettingsRestoreChanged, "one") => "Сбросить {count} изменение",
+        (L10nKey::SettingsRestoreChanged, "few") => "Сбросить {count} изменения",
+        (L10nKey::SettingsRestoreChanged, "many") => "Сбросить {count} изменений",
+        (L10nKey::SettingsRestoreChanged, "other") => "Сбросить {count} изменений",
+        (L10nKey::SettingsMoreHosts, "zero") => "Других хостов нет",
+        (L10nKey::SettingsMoreHosts, "one") => "Ещё {count} хост",
+        (L10nKey::SettingsMoreHosts, "few") => "Ещё {count} хоста",
+        (L10nKey::SettingsMoreHosts, "many") => "Ещё {count} хостов",
+        (L10nKey::SettingsMoreHosts, "other") => "Ещё {count} хостов",
+        (L10nKey::SettingsMoreAgents, "zero") => "Других агентов нет",
+        (L10nKey::SettingsMoreAgents, "one") => "Доступен ещё {count} агент",
+        (L10nKey::SettingsMoreAgents, "few") => "Доступны ещё {count} агента",
+        (L10nKey::SettingsMoreAgents, "many") => "Доступно ещё {count} агентов",
+        (L10nKey::SettingsMoreAgents, "other") => "Доступно ещё {count} агентов",
+        (L10nKey::SettingsImportSummary, "zero") => {
+            "Новых хостов нет. Обновлено: {updated}, уже актуальны: {unchanged}"
+        }
+        (L10nKey::SettingsImportSummary, "one") => {
+            "Добавлен {count} хост. Обновлено: {updated}, уже актуальны: {unchanged}"
+        }
+        (L10nKey::SettingsImportSummary, "few") => {
+            "Добавлено {count} хоста. Обновлено: {updated}, уже актуальны: {unchanged}"
+        }
+        (L10nKey::SettingsImportSummary, "many") => {
+            "Добавлено {count} хостов. Обновлено: {updated}, уже актуальны: {unchanged}"
+        }
+        (L10nKey::SettingsImportSummary, "other") => {
+            "Добавлено {count} хостов. Обновлено: {updated}, уже актуальны: {unchanged}"
+        }
+        (L10nKey::SettingsImportIgnored, "zero") => {
+            "Для всех параметров файла есть настройки tty7."
+        }
+        (L10nKey::SettingsImportIgnored, "one") => {
+            "В tty7 нет настройки для {count} параметра. Он оставлен в файле: {options}"
+        }
+        (L10nKey::SettingsImportIgnored, "few") => {
+            "В tty7 нет настроек для {count} параметров. Они оставлены в файле: {options}"
+        }
+        (L10nKey::SettingsImportIgnored, "many") => {
+            "В tty7 нет настроек для {count} параметров. Они оставлены в файле: {options}"
+        }
+        (L10nKey::SettingsImportIgnored, "other") => {
+            "В tty7 нет настроек для {count} параметров. Они оставлены в файле: {options}"
+        }
+        (L10nKey::SettingsOfflineMachines, "zero") => {
+            "Других сохранённых компьютеров без соединения нет."
+        }
+        (L10nKey::SettingsOfflineMachines, "one") => {
+            "Ещё {count} сохранённый компьютер не подключён. Откройте на нём рабочую область, чтобы установить хуки."
+        }
+        (L10nKey::SettingsOfflineMachines, "few") => {
+            "Ещё {count} сохранённых компьютера не подключены. Откройте рабочую область на нужном компьютере, чтобы установить хуки."
+        }
+        (L10nKey::SettingsOfflineMachines, "many") => {
+            "Ещё {count} сохранённых компьютеров не подключены. Откройте рабочую область на нужном компьютере, чтобы установить хуки."
+        }
+        (L10nKey::SettingsOfflineMachines, "other") => {
+            "Ещё {count} сохранённых компьютеров не подключены. Откройте рабочую область на нужном компьютере, чтобы установить хуки."
+        }
+        (L10nKey::CloseTabsTitle, "zero") => "Нет вкладок для закрытия",
+        (L10nKey::CloseTabsTitle, "one") => "Закрыть {count} вкладку?",
+        (L10nKey::CloseTabsTitle, "few") => "Закрыть {count} вкладки?",
+        (L10nKey::CloseTabsTitle, "many") => "Закрыть {count} вкладок?",
+        (L10nKey::CloseTabsTitle, "other") => "Закрыть {count} вкладок?",
+        (L10nKey::AppTabsNotRestored, "zero") => "Все вкладки прошлого сеанса восстановлены",
+        (L10nKey::AppTabsNotRestored, "one") => {
+            "Не удалось восстановить {count} вкладку прошлого сеанса"
+        }
+        (L10nKey::AppTabsNotRestored, "few") => {
+            "Не удалось восстановить {count} вкладки прошлого сеанса"
+        }
+        (L10nKey::AppTabsNotRestored, "many") => {
+            "Не удалось восстановить {count} вкладок прошлого сеанса"
+        }
+        (L10nKey::AppTabsNotRestored, "other") => {
+            "Не удалось восстановить {count} вкладок прошлого сеанса"
+        }
+        (L10nKey::LaunchWorkspacesLeftRunning, "zero") => {
+            "Это окно восстановлено. Других рабочих областей в фоне нет."
+        }
+        (L10nKey::LaunchWorkspacesLeftRunning, "one") => {
+            "Восстановлено только это окно. Ещё {count} рабочая область работает в фоне. Откройте её на боковой панели."
+        }
+        (L10nKey::LaunchWorkspacesLeftRunning, "few") => {
+            "Восстановлено только это окно. Ещё {count} рабочие области работают в фоне. Откройте их на боковой панели."
+        }
+        (L10nKey::LaunchWorkspacesLeftRunning, "many") => {
+            "Восстановлено только это окно. Ещё {count} рабочих областей работают в фоне. Откройте их на боковой панели."
+        }
+        (L10nKey::LaunchWorkspacesLeftRunning, "other") => {
+            "Восстановлено только это окно. Ещё {count} рабочих областей работают в фоне. Откройте их на боковой панели."
+        }
+        (L10nKey::HomeTimeMinutesAgo, "zero") => "только что",
+        (L10nKey::HomeTimeMinutesAgo, "one") => "{count} минуту назад",
+        (L10nKey::HomeTimeMinutesAgo, "few") => "{count} минуты назад",
+        (L10nKey::HomeTimeMinutesAgo, "many") => "{count} минут назад",
+        (L10nKey::HomeTimeMinutesAgo, "other") => "{count} минут назад",
+        (L10nKey::HomeTimeHoursAgo, "zero") => "меньше часа назад",
+        (L10nKey::HomeTimeHoursAgo, "one") => "{count} час назад",
+        (L10nKey::HomeTimeHoursAgo, "few") => "{count} часа назад",
+        (L10nKey::HomeTimeHoursAgo, "many") => "{count} часов назад",
+        (L10nKey::HomeTimeHoursAgo, "other") => "{count} часов назад",
+        (L10nKey::HomeTimeDaysAgo, "zero") => "сегодня",
+        (L10nKey::HomeTimeDaysAgo, "one") => "{count} день назад",
+        (L10nKey::HomeTimeDaysAgo, "few") => "{count} дня назад",
+        (L10nKey::HomeTimeDaysAgo, "many") => "{count} дней назад",
+        (L10nKey::HomeTimeDaysAgo, "other") => "{count} дней назад",
+        (L10nKey::HomeTimeWeeksAgo, "zero") => "меньше недели назад",
+        (L10nKey::HomeTimeWeeksAgo, "one") => "{count} неделю назад",
+        (L10nKey::HomeTimeWeeksAgo, "few") => "{count} недели назад",
+        (L10nKey::HomeTimeWeeksAgo, "many") => "{count} недель назад",
+        (L10nKey::HomeTimeWeeksAgo, "other") => "{count} недель назад",
+        (L10nKey::HomeTimeMonthsAgo, "zero") => "меньше месяца назад",
+        (L10nKey::HomeTimeMonthsAgo, "one") => "{count} месяц назад",
+        (L10nKey::HomeTimeMonthsAgo, "few") => "{count} месяца назад",
+        (L10nKey::HomeTimeMonthsAgo, "many") => "{count} месяцев назад",
+        (L10nKey::HomeTimeMonthsAgo, "other") => "{count} месяцев назад",
+        (L10nKey::WindowStopShells, "zero") => "tty7 забудет расположение и рабочие папки окна.",
+        (L10nKey::WindowStopShells, "one") => "{count} работающая оболочка будет завершена.",
+        (L10nKey::WindowStopShells, "few") => "{count} работающие оболочки будут завершены.",
+        (L10nKey::WindowStopShells, "many") => "{count} работающих оболочек будет завершено.",
+        (L10nKey::WindowStopShells, "other") => "{count} работающих оболочек будет завершено.",
+        (L10nKey::WindowDeleteShells, "zero") => "tty7 забудет расположение и рабочие папки окна.",
+        (L10nKey::WindowDeleteShells, "one") => {
+            "{count} работающая оболочка будет завершена, расположение удалится."
+        }
+        (L10nKey::WindowDeleteShells, "few") => {
+            "{count} работающие оболочки будут завершены, расположение удалится."
+        }
+        (L10nKey::WindowDeleteShells, "many") => {
+            "{count} работающих оболочек будет завершено, расположение удалится."
+        }
+        (L10nKey::WindowDeleteShells, "other") => {
+            "{count} работающих оболочек будет завершено, расположение удалится."
+        }
+        _ => return None,
+    };
+    Some(value)
+}

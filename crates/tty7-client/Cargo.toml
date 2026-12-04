@@ -1,0 +1,23 @@
+[package]
+name = "tty7-client"
+version.workspace = true
+edition.workspace = true
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+tty7-common = { path = "../tty7-common" }
+serde_json.workspace = true
+base64 = "0.22"
+uuid = "1"
+tty7-proto = { path = "../tty7-proto" }
+tty7-transport = { path = "../tty7-transport" }
+tonic = "0.14"
+tokio = { version = "1", features = ["rt", "fs", "sync", "time", "macros"] }
+tokio-stream = "0.1"
+
+[features]
+tcp = ["tty7-transport/tcp"]
+
+[lints]
+workspace = true

@@ -20,7 +20,7 @@ Accepted anywhere on the line, before or after the subcommand.
 
 | Flag | Effect |
 |---|---|
-| `-m, --machine <MACHINE>` | Route the command to a linked machine over the local server's existing link. Matches the full link key (`me@devbox:22`) or the bare host (`devbox`). Ssh links only; a down link or a jump/proxy chain is refused with a reason rather than dialled fresh. |
+| `-m, --machine <MACHINE>` | Use a machine connected through the GUI's existing SSH forward. Matches its full key or an unambiguous bare host. |
 | `--json` | One JSON object on stdout instead of the human table. |
 | `-q, --quiet` | No output on success. Errors still go to stderr. |
 
@@ -32,7 +32,8 @@ Set inside every tty7 pane, inherited by anything you launch from one.
 |---|---|
 | `TTY7_PANE` | This pane's id, e.g. `71` or `%71` (both forms are accepted). The default target of `split`, `send`, `exec`, `capture`, `procs`, `wait`, `pane close`. |
 | `TTY7_WS` | This pane's workspace id. The default for `run --keep`, `tab new`, `tab ls`, `ws tree`. |
-| `TTY7_CONFIG_DIR` | The server's config dir. How the CLI finds the right server's sockets — you never pass a socket path. |
+
+Connection files live in `~/.tty7`, or `~/.tty7/dev` in development builds.
 
 Outside a tty7 shell the address-taking verbs fail with
 `not inside a tty7 shell — pass an explicit %pane/@tab/workspace`.
@@ -255,7 +256,7 @@ Prints `nothing running in this pane` when both are empty.
 JSON: `{"procs":[{"pid","name","depth","foreground"}],"ports":[{"port","pid","name","addr"}],"context":{…}}`,
 where `addr` is the address the socket is bound to (`*`, `0.0.0.0`, `127.0.0.1`,
 `[::1]`, or a specific interface). `context` is what the pane says about itself:
-`local_pty`, `remote` (the host it is pointed at), `at_prompt` (from its shell
+`remote` (the host it is pointed at), `at_prompt` (from its shell
 integration's marks; absent until the first one), `remote_prompt_seen`, and
 `bracketed_paste` (whether the pane has mode 2004 on — what `send --paste`
 reads).
@@ -272,7 +273,7 @@ status hooks are missing or outdated — the reason an agent can sit in one stat
 forever. Each diagnostic is
 `{"kind":"agent_status_hooks_unavailable","agent","hooks_state","action"}`.
 
-### `tty7 wait [%PANE] [--until STATE,…] [--changed] [--timeout SECS] [--interval MS]`
+### `tty7 wait [%PANE] [--until STATE,…] [--changed] [--timeout SECS]`
 Blocks until the pane reaches one of the named states. The orchestration
 primitive: `tty7 wait %3 && tty7 capture %3 --plain`.
 
@@ -281,39 +282,26 @@ primitive: `tty7 wait %3 && tty7 capture %3 --plain`.
 | `--until` | `waiting,done,exit` | Comma-separated; see the states below |
 | `--changed` | off | Only wake on a state the pane moved into *after* the wait began |
 | `--timeout` | none | Give up after N seconds, exiting 124 |
-| `--interval` | 500 | Poll interval in ms (50–3,600,000) |
 
 | State | Means |
 |---|---|
 | `idle` `working` `waiting` `done` | The agent's own status, from its hooks |
 | `no-agent` | Nothing reports status here — a plain shell, or hooks not installed |
 | `free` | The foreground command has exited; the pane is back to its bare shell |
-| `exit` | The pane is gone. Ends every wait whether asked for or not |
+| `exit` | The pane is gone; include it to finish when the pane closes |
 
-JSON: `{"pane","status","matched","stale","activity","message","session_id"}`.
-`stale: true` means the pane was already in that state when the wait began, so
-the answer may belong to a previous turn — which is what `--changed` refuses.
-
-Exit 0 = a requested state was reached; 124 = timed out; 1 = the pane exited
-without reaching it (the JSON still comes, with `"matched": false`).
+JSON: `{"pane","status"}`.
+Exit 0 means a requested state was reached; 124 returns
+`{"pane","timed_out":true}`; connection and request failures exit 1.
 
 Notes that decide whether a loop works:
 
 - **`idle` is not "the command finished".** It is something an *agent* says
   about itself. A pane running a build has no agent and reports `no-agent`.
   Use `free` for commands.
-- **`free` costs a second request per poll**, so it is only checked when named,
-  and only if none of the agent states you asked for matched first — pairing
-  `waiting,done,free` never loses you a `waiting`.
-- **`--changed` means something different for `free`**: a shell goes free →
-  busy → free and ends where it started, so there is no new state to compare
-  against. There it means "something ran while I watched" — exactly what you
-  want on the line after a `send`. A command fast enough to finish inside one
-  `--interval` is never seen running, so it times out instead; use
-  `--interval 100` for those, or drop `--changed` and read a sentinel file.
-- **`free` reads the process tree**, so a pane whose root process is the command
-  itself (a `tty7 run` pane) looks free while it runs, and a backgrounded job
-  keeps a pane busy after the foreground command is gone.
+- **`--changed` with `free`** waits for a busy-to-free transition in the server state stream. A command that finished before the subscription began cannot satisfy it.
+- **`free` uses shell prompt state.** Without shell integration,
+  readiness may remain unknown until the timeout.
 
 ### `tty7 events`
 Streams server events until interrupted, one per line — pane exits, agent
@@ -330,7 +318,7 @@ The install check: the three env vars, whether the server answers, whether its
 control/protocol versions match this binary, pid/uptime/panes, how many machine
 links exist, and where each agent's status hooks stand. Adds a note when you are
 not inside a tty7 shell.
-JSON: `{"context":{"config_dir","workspace","pane"},"server":{"reachable","dialect_ok","build","status","routes"},"hooks":{"installed","outdated","not_installed"}}`
+JSON: `{"context":{"workspace","pane"},"server":{"reachable","dialect_ok","build","status","routes"},"hooks":{"installed","outdated","not_installed"}}`
 — the context fields are booleans, not values; each `hooks` field is a list of
 agent slugs.
 
@@ -440,9 +428,6 @@ managed from the GUI's connection manager.
 |---|---|
 | `server status` | same as `tty7 status` |
 | `server logs` | tail the server log; prints the path, and says so when logging was never enabled (`TTY7_LOG=info` before the server starts) |
-| `server start` | bring up a server on this machine |
-| `server stop` | stop it — **every pane on the machine dies** |
-| `server restart` | stop, then start — same consequence |
 
 Do not run `start`, `stop` or `restart` on your own initiative. They change or
 destroy what the user's GUI is attached to.

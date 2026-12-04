@@ -59,11 +59,11 @@ Copy-Item "assets/windows/conpty/LICENSE.txt" "$Stage/LICENSE-ConPTY.txt"
 
 # The Linux musl `tty7-server`, staged at server/ so a WSL distro can be handed
 # the binary this client shipped with (WSL downloads nothing). The
-# lookup path is a contract with `daemon::install::wsl` — it searches
+# lookup path is a contract with `tty7_app::core::install::bundled` — it searches
 # <dir of tty7-app.exe>/server/<asset> first — so this directory name is not free to
 # change on its own. A missing server makes the payload incomplete.
 #
-# The *filename* is a contract too, not just the directory: `wsl.rs` looks for
+# The *filename* is a contract too, not just the directory: `bundled.rs` looks for
 # `<dir>/<asset name>`, so these strings have to stay whatever
 # `install::asset::ASSET_X86_64` / `ASSET_AARCH64` say they are. A WSL distro
 # runs the host's architecture, so each package carries the one that matches it.

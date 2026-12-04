@@ -7,8 +7,8 @@ description: >-
 # Driving tty7 from the command line
 
 `tty7` is a thin, non-interactive client of the tty7 server. Every verb returns
-and exits; `--json` makes the output machine-readable. The GUI never has to be
-running — the server is what owns the panes.
+and exits; `--json` makes the output machine-readable. Local commands connect
+to the server directly; remote commands reuse the GUI's SSH forwards.
 
 ## First: where are you?
 
@@ -18,8 +18,8 @@ tty7 doctor
 
 One table, and it answers everything you need before doing anything else:
 whether a server is reachable, whether the dialect matches, whether each agent's
-status hooks are installed, and whether `TTY7_CONFIG_DIR` / `TTY7_WS` /
-`TTY7_PANE` are set — i.e. whether you are running *inside* a tty7 pane.
+status hooks are installed, and whether `TTY7_WS` / `TTY7_PANE` are set —
+i.e. whether you are running *inside* a tty7 pane.
 
 Being inside a pane matters for two reasons: the address-taking verbs
 (`split`, `send`, `exec`, `capture`, `procs`, `wait`, `pane close`) default to
@@ -30,9 +30,7 @@ guessing.
 The hooks row matters if you intend to delegate to another agent: without them
 an agent reports no status, so `tty7 wait` on it will only ever time out.
 
-If `tty7 doctor` says the server is unreachable, stop and tell the user — do
-not run `tty7 server start` on your own initiative. Starting a server they
-didn't ask for changes what their GUI attaches to.
+If `tty7 doctor` reports an unreachable server, tell the user.
 
 ## What are you here to do?
 
@@ -246,12 +244,11 @@ tty7 pane close "$PANE"
 
 Exit codes are built for this: `0` means a state you asked for was reached,
 `124` means the timeout ran out (the `timeout(1)` convention, so "not yet" is
-distinguishable from "broken"), `1` means the pane died first.
+distinguishable from "broken"), `1` means the connection or request failed.
 
-One trap in `--changed`: a command that finishes inside a single poll (500ms by
-default) is never *seen* running, so the wait keeps going until it times out.
-For something that quick, `--interval 100`, or drop `--changed` and read the
-`.rc` file. The timeout message says so when it happens.
+The wait follows the server's state stream. A command that finishes before
+the subscription starts cannot satisfy a busy-to-free transition; use the
+command execution stream or read a sentinel file for that case.
 
 If you want the process tree itself — "what is running in there", "which port is
 this pane serving" — that is `tty7 procs %83`: indented by depth, `*` on the
@@ -321,9 +318,7 @@ coding agents mid-task. Treat anything you did not create as read-only:
 - **Never `pane close --orphans`.** It closes every abandoned pane on the
   machine, and an abandoned pane can still be running a real command. It is the
   user's broom; point them at it, don't swing it.
-- **Never `server stop` or `server restart`.** Every pane on the machine dies
-  with the server, including yours. If the server genuinely seems wedged, say
-  so and let the user decide.
+
 - **Clean up what you did create.** `tty7 pane close %83` when you're done with
   a scratch pane; it takes several ids at once. `ws rm` hangs up the panes the
   workspace held, so removing a scratch workspace is enough on its own. What

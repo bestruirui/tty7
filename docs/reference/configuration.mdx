@@ -1,14 +1,17 @@
 ---
-title: "config.json"
+title: "app.json / server.json"
 description: "Every key tty7 reads, its type, and its default."
 ---
 
 | | |
 |---|---|
-| macOS / Linux | `~/.config/tty7/config.json` |
-| Windows | `%APPDATA%\tty7\config.json` |
-| Windows, portable mode | `<folder of tty7-app.exe>\data\config.json` |
-| Override the whole directory | `TTY7_CONFIG_DIR`, or `--config-dir` |
+| macOS / Linux | `~/.tty7/app.json` |
+| Windows | `%USERPROFILE%\.tty7\app.json` |
+
+Application settings live in `app.json`; server settings live in `server.json`
+in the same directory. GUI changes apply immediately to the current window's
+server. Edit configuration files while tty7 is stopped. Each process saves changed settings at exit. Pairing and revocation save server configuration immediately.
+Old configuration files are not migrated.
 
 Every key is optional — a missing one means its default, so you only write what
 you change. Out-of-range numbers are clamped rather than rejected, and an
@@ -29,23 +32,31 @@ failing the file.
 
 ## Where the directory comes from
 
-The config directory holds everything an instance keeps, not just
-`config.json`: themes, sessions, scrollback, history, and the background
-server's socket. The first of these wins:
+GUI, server and CLI use `~/.tty7` (`%USERPROFILE%\.tty7` on Windows).
+`app.json` holds desktop settings, SSH profiles and window references. `server.json`
+holds server settings, the server UUID, terminal appearance and mobile access.
+`workspaces.json` holds workspaces, tabs and pane layouts. Clients read the
+server endpoint from `runtime.json` and active SSH forwards from `connections.json`.
+Pane snapshots live in `scrollback/`, themes in `themes/` and logs in `logs/`.
 
-1. `--config-dir <dir>` on the command line — `tty7-app.exe --config-dir D:\tty7-data`,
-   or `tty7-app --config-dir ~/tty7-alt` elsewhere. The app hands it on to the
-   server it starts, so the whole instance moves.
-2. The `TTY7_CONFIG_DIR` environment variable. Unlike a flag it also reaches
-   launches you do not control — Explorer's **Open in tty7**, a desktop file,
-   the `tty7` command in another terminal.
-3. **Windows portable mode**: a `data` folder next to `tty7-app.exe` in an
-   unzipped portable ZIP (the one carrying a `.tty7-portable` file). See
-   [Installation](/getting-started/installation).
-4. The platform default in the table above.
+Development builds use `~/.tty7/dev` with the same structure.
+SSH deployment uses the remote account's directory and the same mode.
+Temporary files use the system temporary directory's `tty7/` subdirectory in
+both modes. Files needed for atomic replacement may sit beside their targets.
 
-Two directories are two independent instances, each with its own server and
-sessions.
+## Server settings (`server.json`)
+
+| Key | Type | Default | |
+|---|---|---|---|
+| `shell` | object | — | `{"program": "fish", "args": ["-l"]}`. Unset uses the platform default. `args` you write are launched verbatim, which also turns off [shell integration](/reference/shell-integration) for that shell — leave them out to keep it. |
+| `custom_shells` | array | `[]` | Extra entries for the new-tab menu: `[{"label": "Ubuntu", "program": "wsl.exe", "args": ["-d", "Ubuntu"]}]`. Launched exactly as written, listed after the detected shells — in the menu's **Other Shells…** list until you have opened it, and in Search Everywhere's Terminals tab as *Shell:* followed by its label. Give an entry arguments and tty7 also skips [shell integration](/reference/shell-integration) for it, so it has no prompt marks, working-directory tracking, or command-finished notifications; an entry with no arguments, on a shell tty7 recognizes, is integrated like the detected row beside it. An entry with no `program` is rejected; with no `label` it is named after its program. |
+| `working_directory` | object | `{"strategy":"inherit"}` | `strategy` is `inherit`, `home`, or `custom`; `path` is used when custom. |
+| `env` | object | `{}` | Extra environment variables for every pane. |
+| `agent_commands` | object | `{}` | Map a wrapper command to an agent slug: `{"cc": "claude"}`. |
+| `agent_launch` | object | `{}` | The command line quick launch types for an agent, by slug: `{"claude": "claude --dangerously-skip-permissions"}`. Unset agents launch as their bare binary. [More →](/agents/overview#quick-launch) |
+| `http_proxy` | string | — | Proxy for remote-server installation and phone relay connections. |
+
+All other sections below describe `app.json` unless they name another file.
 
 ## Typography
 
@@ -104,10 +115,6 @@ their id from the file name. [More about themes →](/customization/themes)
 
 | Key | Type | Default | |
 |---|---|---|---|
-| `shell` | object | — | `{"program": "fish", "args": ["-l"]}`. Unset uses the platform default. `args` you write are launched verbatim, which also turns off [shell integration](/reference/shell-integration) for that shell — leave them out to keep it. |
-| `custom_shells` | array | `[]` | Extra entries for the new-tab menu: `[{"label": "Ubuntu", "program": "wsl.exe", "args": ["-d", "Ubuntu"]}]`. Launched exactly as written, listed after the detected shells — in the menu's **Other Shells…** list until you have opened it, and in Search Everywhere's Terminals tab as *Shell:* followed by its label. Give an entry arguments and tty7 also skips [shell integration](/reference/shell-integration) for it, so it has no prompt marks, working-directory tracking, or command-finished notifications; an entry with no arguments, on a shell tty7 recognizes, is integrated like the detected row beside it. An entry with no `program` is skipped; with no `label` it is named after its program. |
-| `working_directory` | object | `{"strategy":"inherit"}` | `strategy` is `inherit`, `home`, or `custom`; `path` is used when custom. |
-| `env` | object | `{}` | Extra environment variables for every pane. |
 | `scrollback_limit` | number | `10000` | Lines per pane (100–100,000). New panes only. |
 | `cursor_style` | enum | `"block"` | `block`, `bar`, `underline`. |
 | `prompt_cursor_style` | enum | `"follow"` | The cursor at the shell prompt: `follow`, `block`, `bar`, `underline`. `follow` uses `cursor_style` everywhere; any other value leaves `cursor_style` to the programs the shell runs, e.g. `bar` here with `cursor_style: "block"` gives a bar at the prompt and a block in a TUI that sets no shape of its own. A shell prompt in vi mode keeps its own shapes. |
@@ -169,8 +176,6 @@ angle brackets, and a tab:
 
 | Key | Type | Default | |
 |---|---|---|---|
-| `agent_commands` | object | `{}` | Map a wrapper command to an agent slug: `{"cc": "claude"}`. |
-| `agent_launch` | object | `{}` | The command line quick launch types for an agent, by slug: `{"claude": "claude --dangerously-skip-permissions"}`. Unset agents launch as their bare binary. [More →](/agents/overview#quick-launch) |
 | `agent_frecency` | object | `{}` | Written by tty7: how often and how recently each agent ran, to order quick launch. |
 | `restore_agent_sessions` | bool | `true` | Relaunch an agent conversation when a lost pane is restored. |
 | `install_cli_on_path` | bool | `true` | Put the bundled `tty7` command on PATH at launch. |
@@ -184,24 +189,14 @@ angle brackets, and a tab:
 | `verify_host_keys` | bool | `true` | |
 | `ssh_warn_on_close` | bool | `false` | Confirm before closing a live connection. |
 
-### servers.json
+### Saved SSH hosts
 
-The saved hosts are not in `config.json`: they live in `servers.json` in the
-same directory, so `config.json` can be synced between machines without taking
-your list of servers along. The file is written with mode `0600` and read as
-forgivingly as `config.json`; if it cannot be parsed, tty7 keeps a copy at
-`servers.json.corrupt` and saves nothing until it is repaired.
+`app.json` stores SSH profiles with the desktop settings and uses private file permissions.
 
 | Key | Type | Default | |
 |---|---|---|---|
 | `ssh_profiles` | array | `[]` | Managed from **Settings → SSH**. Secrets live in the OS keychain, never here. |
 | `ssh_profile_frecency` | object | `{}` | How often and how recently each host is used, for ranking. Written by the app. |
-
-An older `config.json` that still holds `ssh_profiles` is split the first time
-a newer tty7 reads it: `servers.json` is written first, and only then are the
-two keys removed from `config.json`, leaving the rest of it as it was. If both
-files hold hosts, `servers.json` wins, and the copy in `config.json` is dropped
-the next time settings are saved.
 
 Each object in `ssh_profiles` can also set:
 
@@ -216,7 +211,7 @@ Each object in `ssh_profiles` can also set:
 | `check_for_updates` | bool | `true` | |
 | `update_channel` | enum | `"stable"` | Or `nightly`. |
 | `auto_download_updates` | bool | `true` | Fetch and verify in the background so installing is a restart. Packages are ~25–30 MB and a check happens every six hours. |
-| `http_proxy` | string | — | For tty7's *own* traffic only — update checks, downloads, remote-server installs. `http://…` or `socks5://…`. Programs in a pane are unaffected. |
+| `http_proxy` | string | — | For tty7's *own* traffic only — update checks and application downloads. `http://…` or `socks5://…`. Programs in a pane are unaffected. |
 
 [Updates →](/reference/updates)
 
@@ -228,6 +223,6 @@ them. They are written by the app; there is no reason to edit them.
 
 <Note>
   If the file cannot be parsed, tty7 starts on defaults, keeps your original at
-  `config.json.corrupt`, and logs the reason. It never silently overwrites what
+  `app.json.corrupt`, and logs the reason. It never silently overwrites what
   you wrote.
 </Note>

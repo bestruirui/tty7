@@ -9,7 +9,7 @@ Accepted anywhere on the line, before or after the subcommand.
 
 | Flag | Effect |
 |---|---|
-| `-m, --machine <MACHINE>` | Route to a linked machine over the local server's existing link. Matches the full link key (`me@devbox:22`) or the bare host (`devbox`). SSH links only; a down link, or a jump/proxy chain, is refused with a reason rather than dialled fresh. |
+| `-m, --machine <MACHINE>` | Use a machine connected through the GUI's existing SSH forward. Matches its full key or an unambiguous bare host. |
 | `--json` | One JSON object on stdout instead of the human table. |
 | `-q, --quiet` | No output on success. Errors still go to stderr. |
 
@@ -20,8 +20,9 @@ Set inside every tty7 pane, inherited by anything launched from one.
 | Variable | Meaning |
 |---|---|
 | `TTY7_PANE` | This pane's id, e.g. `71` or `%71` (both accepted). Default target of `split`, `send`, `capture`, `procs`, `wait`, `pane close`. |
-| `TTY7_WS` | This pane's workspace id. Default for `run --keep`, `tab new`, `tab ls`, `ws tree`. |
-| `TTY7_CONFIG_DIR` | The server's config dir — how the CLI finds the right server. You never pass a socket path. |
+| `TTY7_WS` | This pane's workspace id. Default for `run --ws`, `tab new`, `tab ls`, `ws tree`. |
+
+The CLI reads connection information from `~/.tty7`, or `~/.tty7/dev` in development builds.
 
 Outside a tty7 shell, address-taking verbs fail with
 `not inside a tty7 shell — pass an explicit %pane/@tab/workspace`.
@@ -61,20 +62,16 @@ JSON: `{"workspaces":[{"id","name","tabs","panes","attached"}]}`.
 `ATTACHED` names the host holding the workspace — a GUI window, or another
 client — and is `-` when nobody is.
 
-### `tty7 run [--keep] [--cwd DIR] [--ws WORKSPACE] -- CMD...`
+### `tty7 run [--cwd DIR] [--ws WORKSPACE] -- CMD...`
 
-Spawns a pane running `CMD`, streams its output to stdout, waits, and exits with
-its code. The command must come after `--`.
+Runs `CMD` on the selected server using ordinary process pipes, streams stdout
+and stderr separately, and exits with its code. The command must come after `--`.
 
-- `--keep` leaves the pane alive as a new tab afterwards. Needs a workspace, so
-  it requires `--ws` or `$TTY7_WS` — without one it is an error, not a silent
-  fallback.
-- `--cwd` sets the working directory. `--ws` also sets the pane's `TTY7_WS`.
-- Interrupting `run` can leave the pane behind as an orphan — see
-  `pane ls --all`.
+- `--cwd` sets the working directory. `--ws` sets the command's `TTY7_WS`.
+- The task does not create a tab or pane. Cancelling the call terminates it.
 
-JSON: `{"pane","exit","exit_code_known","kept"}`, printed **after** the streamed
-output. The combined stream is not valid JSON — read the last line.
+JSON: `{"exit","exit_code_known"}`, printed **after** the streamed stdout.
+The combined output is not valid JSON — read the last line.
 
 ### `tty7 new [PATH] [--open]`
 
@@ -185,10 +182,9 @@ JSON: `{"procs":[{"pid","name","depth","foreground"}],"ports":[{"port","pid","na
 `[::1]`, or a specific interface).
 
 `context` says how much of the pane the process list actually covers:
-`{"remote","local_pty","at_prompt","remote_prompt_seen"}`. The tree is always
-*this* machine's, so on a pane that is the near end of a connection it lists the
-tunnel rather than the work — `local_pty` is `false` for a pane routed to a
-remote daemon (nothing here to walk), and `remote` names the host otherwise.
+`{"remote","at_prompt","remote_prompt_seen"}`. The tree belongs to the server
+hosting the pane. If its shell runs `ssh`, the tree lists that connection,
+and `remote` names its destination.
 `at_prompt` is the pane's own shell integration talking, absent until it emits
 its first mark. Older servers omit `context` entirely.
 
@@ -202,7 +198,7 @@ Unix time in milliseconds it entered that status, plus a `"diagnostics"` array
 when an agent's status hook is missing or out of date — that is why an agent
 can be listed with a status that never moves.
 
-### `tty7 wait [%PANE] [--until STATE,…] [--changed] [--timeout SECS] [--interval MS]`
+### `tty7 wait [%PANE] [--until STATE,…] [--changed] [--timeout SECS]`
 
 Blocks until the pane reaches one of the named states.
 
@@ -211,7 +207,6 @@ Blocks until the pane reaches one of the named states.
 | `--until` | `waiting,done,exit` | See the state table below |
 | `--changed` | off | Only wake on a state the pane moved into *after* the wait began |
 | `--timeout` | none | Give up after N seconds, exiting `124` |
-| `--interval` | `500` | Poll interval in ms (50–3,600,000) |
 
 The states come from two places. Four are the agent's own status, as reported
 by its [hooks](/agents/status); the last three are facts about the pane:
@@ -221,42 +216,17 @@ by its [hooks](/agents/status); the last three are facts about the pane:
 | `idle` `working` `waiting` `done` | The agent's status |
 | `no-agent` | Nothing is reporting status here — a plain shell, or an agent whose hooks are not installed |
 | `free` | Nothing is running in front of the pane's shell — it will take input now |
-| `exit` | The pane itself is gone. Ends every wait whether it was asked for or not |
-| `unknown` | Only ever reported, never awaited: freeness could not be determined at all. See below |
+| `exit` | The pane itself is gone; include this state to end the wait when it closes |
 
-`free` is how you wait for a **command** rather than an agent, and it is the
-one state that costs a second request per poll — so it is only checked when you
-name it, and only when none of the agent states you asked for already matched.
-With `--changed` it means "something ran and then finished", which is what you
-want directly after a `send`; a command quick enough to finish inside one
-`--interval` is never seen running, and the timeout says so.
+`free` waits for a command using state updates from the server. With `--changed`, it waits until it observes the pane become busy and then free. A command that finished before the subscription began cannot satisfy that condition.
 
-Two things answer it. On a pane whose shell is on this machine it is the process
-tree: nothing deeper than the shell means free. On a **remote or SSH pane** that
-tree describes the near end of the connection — the `ssh` itself, busy for as
-long as you are logged in, or nothing at all for a pane routed to a remote
-daemon — so there it is the far shell's own
-[prompt marks](/reference/shell-integration) that decide. A prompt mark on such a
-pane can only have come from the far side, because the near shell cannot be at a
-prompt while the connection holds its pty. Marks outrank a deeper process on a
-local pane too, which is why `free` means "will take input" rather than strictly
-"back to the bare shell": a pane sitting at a nested shell's prompt is free.
+Shell readiness comes from the server's prompt state. Without shell integration,
+the server may have no readiness information, so waiting continues until another
+requested state arrives or the timeout expires.
 
-When the far host has no shell integration loaded there is nothing on this side
-that can tell an idle remote prompt from a running remote command. `wait` says
-so — `status: unknown`, exit `1`, and a `free_unknown` string naming the host —
-rather than polling to the end of `--timeout`. It gives one poll of grace first,
-for a handshake still in flight, and it only gives up when `free` was the only
-state that could still answer: `--until done,free` keeps waiting on `done`.
-
-The reply carries the agent's message and native session id. The JSON's `stale`
-flag says whether the answer might belong to the previous turn.
-
-JSON: `{"pane","status","matched","stale","activity","message","session_id"}`.
-A timeout exits `124` with the same object plus `"timed_out": true` —
-`matched` is `false` there, and `stale` still says whether the pane moved
-while you watched, and `free_unknown` carries the reason when `free` was asked
-for and never resolved.
+JSON: `{"pane","status"}`.
+A timeout exits `124` with `{"pane","timed_out":true}`.
+Connection and request failures exit `1`.
 [Orchestration →](/agents/orchestration)
 
 ### `tty7 events`
@@ -284,7 +254,7 @@ nothing, so `tty7 agents` shows it standing still and `tty7 wait` sits there
 until it times out. Outdated hooks fail the same quiet way. Hooks are a local
 install, so under `-m` the row reads `unknown`.
 
-JSON: `{"context":{"config_dir","workspace","pane"},"server":{"reachable","dialect_ok","build","status","routes"},"hooks":{"installed","outdated","not_installed"}}`
+JSON: `{"context":{"workspace","pane"},"server":{"reachable","dialect_ok","build","status","routes"},"hooks":{"installed","outdated","not_installed"}}`
 — the context fields are booleans, not values, and each `hooks` field is a list
 of agent slugs.
 
@@ -326,7 +296,7 @@ resolve it immediately before use. A full tab UUID also works: `@<uuid>`.
 
 | Command | Effect | JSON |
 |---|---|---|
-| `tab ls [WORKSPACE]` | Tabs of a workspace | `{"workspace","tabs":[{"ordinal","id","name","label","agent","group","panes":[…],"hibernated"}]}` |
+| `tab ls [WORKSPACE]` | Tabs of a workspace | `{"workspace","tabs":[{"ordinal","id","name","label","agent","group","panes":[…]}]}` |
 | `tab new [WORKSPACE] [--cwd DIR]` | Add a tab with a fresh shell | `{"tab","pane"}` |
 | `tab new [WORKSPACE] --pane %PANE` | Add a tab around a pane already running | `{"tab","pane"}` |
 | `tab close @TAB` | Close the tab and every pane in it | `{"closed"}` |
@@ -359,7 +329,7 @@ a stand-in.
 
 | Command | Effect | JSON |
 |---|---|---|
-| `pane ls [WORKSPACE]` | Panes with their workspace, tab, cwd, live flag (`asleep` for a hibernated tab's panes) | `{"panes":[…]}` |
+| `pane ls [WORKSPACE]` | Panes with their workspace, tab, cwd, live flag | `{"panes":[…]}` |
 | `pane ls --all` | The server's whole pane registry, including orphans | `{"panes":[…],"orphans":N}` |
 | `pane split …` | Identical to top-level `split` | `{"pane"}` |
 | `pane close [%PANE…]` | Close panes; their shells are hung up | `{"closed":[…]}` |
@@ -404,9 +374,6 @@ list a retry needs.
 |---|---|
 | `server status` | Same as `tty7 status` |
 | `server logs` | Tail the server log and print its path; info logging is enabled by default (`TTY7_LOG=off` disables it) |
-| `server start` | Bring up a server on this machine |
-| `server stop` | Stop it — **every pane on the machine dies** |
-| `server restart` | Stop, then start — same consequence |
 
 <Warning>
   Do not run `start`, `stop`, or `restart` on someone else's behalf. They change

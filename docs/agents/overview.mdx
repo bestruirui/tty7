@@ -55,7 +55,7 @@ Windows, leading environment assignments, and an interpreter in front
 ### Your own wrapper
 
 If you launch agents through a wrapper script, map its name to an agent in
-`config.json`:
+`server.json`:
 
 ```json
 {
@@ -103,10 +103,8 @@ A wrapper named there (`cx` above) is recognised as that agent without an
 right-click its pane and choose **Set Current Launch Args as Default**; tty7
 writes them into `agent_launch`, minus the session they resumed and any prompt.
 
-In a remote workspace tty7 cannot read the far machine's `PATH`, so it offers
-the agents it has already seen running there: start one by hand once and it
-joins the list. A wrapper named in your local `agent_launch` is only recognised
-over there if the remote `config.json` names it too.
+The GUI asks the current machine's server which agents are installed. Wrapper
+commands and launch defaults come from that server's `server.json`.
 
 ## What you get for free
 
@@ -146,7 +144,7 @@ Installing takes one click per agent under **Settings → Integrations**.
     Hooks, status dots, the tray icon.
   </Card>
   <Card title="Sessions" icon="code-branch" href="/agents/sessions">
-    Resume, fork, and copying a session id.
+    Resume and copying a session id.
   </Card>
   <Card title="Orchestration" icon="diagram-project" href="/agents/orchestration">
     One agent driving another with `tty7 wait`.

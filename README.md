@@ -107,7 +107,7 @@ that tells tty7 which session to fork.
 
 None of them are wrapped or proxied — the agent you start is the agent you get,
 in a normal PTY, with its own interface. An agent launched through a wrapper
-script can be mapped to one by name with `agent_commands` in `config.json`.
+script can be mapped to one by name with `agent_commands` in `server.json`.
 Every agent on your `PATH` is also a row in Search Everywhere (**Agent: Claude Code**, …)
 that opens it in a new tab, and the New Tab menu names the ones you have actually
 run. `agent_launch` sets the command line it starts with.
@@ -116,7 +116,7 @@ run. `agent_launch` sets the command line it starts with.
 
 Full documentation lives in [**`docs/`**](docs/) —
 [keyboard shortcuts](docs/reference/keyboard-shortcuts.mdx) ·
-[config.json](docs/reference/configuration.mdx) ·
+[app.json / server.json](docs/reference/configuration.mdx) ·
 [CLI reference](docs/cli/reference.mdx). The agent-facing CLI interface is also
 documented in [skills/tty7/SKILL.md](skills/tty7/SKILL.md).
 

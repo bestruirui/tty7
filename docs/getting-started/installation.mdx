@@ -51,26 +51,9 @@ AppImage bundles its own X11/Wayland/font libraries.
     tty7-app.exe --unregister-explorer-menu
     ```
 
-    **Portable mode.** Out of the box the ZIP keeps settings, sessions and
-    scrollback in `%APPDATA%\tty7`, like the installer. To keep them beside the
-    program instead — on a USB stick, or a machine you do not want to leave
-    traces on — create an empty folder named `data` next to `tty7-app.exe`:
-
-    ```text
-    tty7\
-      tty7-app.exe
-      tty7.exe
-      .tty7-portable
-      data\          <- everything tty7 writes goes here
-    ```
-
-    tty7 uses it from the next launch on; quit tty7 first (**Quit and Stop
-    Server** from the tray menu) so the background server restarts there too.
-    To bring your existing setup along, copy the contents of `%APPDATA%\tty7`
-    into `data`. In-app updates replace only the files the ZIP ships, so `data`
-    survives them. The `tty7` command in the same folder finds the same data, and
-    `TTY7_CONFIG_DIR` or `--config-dir` still override it — see
-    [config.json](/reference/configuration#where-the-directory-comes-from).
+    The ZIP and installer both store configuration and state in
+    `%USERPROFILE%\.tty7`. Development mode uses its dev subdirectory.
+    [Configuration paths →](/reference/configuration#where-the-directory-comes-from).
 
     Nothing has to be installed first. The executables link the Visual C++
     runtime statically, so the "Visual C++ 2015–2022 Redistributable" is not a
@@ -149,7 +132,7 @@ binary is `tty7-app`.
       libxkbcommon-dev libxkbcommon-x11-dev \
       libfontconfig1-dev libfreetype6-dev \
       libwayland-dev libx11-dev libxcb1-dev \
-      libzstd-dev libssl-dev libkrb5-dev
+      libzstd-dev libssl-dev
     cargo build --release
     ```
   </Tab>
@@ -167,16 +150,16 @@ binary is `tty7-app`.
   <Accordion title="macOS">
     Quit tty7 (use **Quit and Stop Server** from the tray menu so the background
     server stops too), then drag the app to the Trash. Your settings live in
-    `~/.config/tty7` and are left alone; delete that folder to remove them.
+    `~/.tty7` and are left alone; delete that folder to remove them.
   </Accordion>
   <Accordion title="Windows">
     Use **Add or remove programs**. The uninstaller removes the PATH entry and
     any Explorer context-menu keys it added. Settings live in
-    `%APPDATA%\tty7`. For the ZIP, delete the unzipped folder — in portable mode
-    its `data` folder is all there is.
+    `%USERPROFILE%\.tty7` and are left alone. For the ZIP, delete the unzipped
+    program folder; delete `%USERPROFILE%\.tty7` separately to remove its data.
   </Accordion>
   <Accordion title="Linux">
     Delete the AppImage or the unpacked directory. Settings live in
-    `~/.config/tty7`.
+    `~/.tty7`.
   </Accordion>
 </AccordionGroup>

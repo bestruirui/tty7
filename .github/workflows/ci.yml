@@ -43,25 +43,6 @@ jobs:
           components: rustfmt
       - run: cargo fmt --check
 
-  # `ui::` and `terminal::` must not reach the filesystem or git
-  # directly, because once a workspace can be remote those calls answer for the
-  # wrong machine. The allowlist of genuinely-local paths lives in the
-  # script, next to the reason each one is exempt.
-  #
-  # A standalone job on purpose, and one that must stay *non-required*: main's
-  # required checks are `rustfmt` and the three `build & test (<target>)` names,
-  # and folding this into either would make it required the moment it lands —
-  # wedging every open PR on a check they have never seen. Same reasoning as
-  # `server-musl` below. Cheap enough (a checkout and a grep) that it does not
-  # need caching or a toolchain.
-  host-boundary:
-    name: host boundary
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v5
-      - run: bash .github/scripts/check-host-boundary.sh
-
   # Docs-only PRs skip the Rust jobs: no markdown or docs/ file is compiled in.
   # Workflow-level `paths-ignore` would leave the required checks pending
   # forever, and a matrix job skipped by a job-level `if` reports under an
@@ -110,13 +91,13 @@ jobs:
       # Warnings fail CI, but not local builds: a half-finished edit should
       # still compile. Passed with `--config` rather than RUSTFLAGS, because
       # RUSTFLAGS replaces `.cargo/config.toml`'s Windows `+crt-static` (#902)
-      # while a `--config` array is appended to it. Every cargo step takes the
-      # same flags so the tests reuse the build instead of recompiling.
+      # while a `--config` array is appended to it. The native test and build
+      # steps use the same flags so they can reuse compilation artifacts.
       DENY_WARNINGS: target.${{ matrix.target }}.rustflags=['-D','warnings']
     # Backstop under the per-step timeouts below. Without any timeout at all a
     # hung test runs to GitHub's six-hour job limit, which is how a 90-second
     # step turned into a six-hour one three times in a day.
-    timeout-minutes: 60
+    timeout-minutes: 180
     steps:
       - name: Checkout tty7
         if: needs.changes.outputs.code == 'true'
@@ -131,9 +112,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y pkg-config cmake clang libxkbcommon-dev \
             libxkbcommon-x11-dev libfontconfig1-dev libfreetype6-dev \
-            libwayland-dev libx11-dev libxcb1-dev libzstd-dev libssl-dev \
-            libkrb5-dev
-          echo "LIBGSSAPI_IMPL=mit" >> "$GITHUB_ENV"
+            libwayland-dev libx11-dev libxcb1-dev libzstd-dev libssl-dev
 
       - uses: dtolnay/rust-toolchain@stable
         if: needs.changes.outputs.code == 'true'
@@ -149,33 +128,20 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
           cache-on-failure: true
 
-      # `--locked` on the build so a Cargo.lock that disagrees with Cargo.toml
-      # fails here instead of being silently rewritten. Without it the drift is
-      # invisible to CI and lands on contributors instead: every local `cargo`
-      # run rewrites the lock, leaving a permanently dirty working tree that has
-      # to be re-discarded before every commit. The release workflow locks its
-      # build too; only nightly stays unlocked, because it stamps Cargo.toml's
-      # version and relies on cargo refreshing the lock's own root entry.
+      # Tests include the desktop libraries and updater; mobile has its own workflow.
+      # --locked makes a stale Cargo.lock fail instead of updating it in CI.
+      - name: Test
+        if: needs.changes.outputs.code == 'true'
+        timeout-minutes: 40
+        run: cargo test --locked --workspace --exclude tty7-mobile --features tty7-app/updater --config "${{ env.DENY_WARNINGS }}" --target ${{ matrix.target }}
+
       - name: Build
         if: needs.changes.outputs.code == 'true'
-        # Cold-cache builds have been observed at ~10 min; warm ones at ~90s.
         timeout-minutes: 30
-        run: cargo build --locked --config "${{ env.DENY_WARNINGS }}" --target ${{ matrix.target }}
+        run: cargo build --locked --features tty7-app/updater --config "${{ env.DENY_WARNINGS }}" --target ${{ matrix.target }}
 
-      # A binary that imports VCRUNTIME140.dll cannot start on a Windows
-      # machine that has never installed the Visual C++ Redistributable — the
-      # loader fails before `main`, which is what winget's install validation
-      # hit on 26.8.2 (#902). `.cargo/config.toml` links the CRT statically;
-      # this is the check that it still does.
-      #
-      # It runs here, on the debug build, rather than only at release time:
-      # every machine that builds tty7 already has the redistributable, so
-      # nothing else in the pipeline can notice the regression, and the
-      # dependency can come back from a single prebuilt native library or a stray
-      # RUSTFLAGS (`cc`-built code follows `+crt-static` on its own).
-      # Named files rather than the target directory — build scripts and
-      # proc-macro artifacts under it are host units, which are built without
-      # the target's rustflags and legitimately import the CRT dynamically.
+      # The runner has the VC++ redistributable installed, so tests cannot catch
+      # an accidental dynamic CRT dependency in binaries shipped to other PCs.
       - name: Assert the Windows binaries need no VC++ redistributable
         if: needs.changes.outputs.code == 'true' && runner.os == 'Windows'
         shell: pwsh
@@ -185,171 +151,48 @@ jobs:
             "target/${{ matrix.target }}/debug/tty7.exe" `
             "target/${{ matrix.target }}/debug/tty7-server.exe"
 
-      # `cargo test` has no timeout of its own, so one hung test is
-      # indistinguishable from a slow suite until the job hits GitHub's six-hour
-      # limit. The suite intermittently hangs here — roughly one run in ten, on
-      # any branch, while the same commit passes on a re-run — and every time it
-      # did, the job held a runner slot for hours and reported nothing.
-      #
-      # Seen on Windows three times and on Linux once, so it is not a
-      # platform-specific test: `Build` succeeds, `Test` starts, and nothing
-      # further is ever written.
-      #
-      # The step's honest budget is small: ~75s warm and ~3.5 min when this step
-      # also has to compile the test targets, on every platform. 20 minutes is
-      # pure headroom, so a trip means a hang, not a slow runner.
-      - name: Test
-        if: needs.changes.outputs.code == 'true'
-        timeout-minutes: 20
-        run: cargo test --locked --config "${{ env.DENY_WARNINGS }}" --target ${{ matrix.target }}
-
-      - name: Test desktop updater
-        if: needs.changes.outputs.code == 'true'
-        timeout-minutes: 10
-        run: cargo test --locked --config "${{ env.DENY_WARNINGS }}" --features updater --bin tty7-updater --target ${{ matrix.target }}
-
-      # There is deliberately no post-mortem step here, and that is worth
-      # recording, because an earlier version of this file had one: on failure it
-      # dumped the process table to find the surviving test binary.
-      #
-      # It does not work, and cannot. GitHub kills the step's whole process tree
-      # when `timeout-minutes` trips, *before* the next step runs, so on the one
-      # failure that matters the dump comes back empty — verified on run
-      # 30526538997, where it printed two headers and nothing between them.
-      #
-      # Nor is it needed. libtest already prints "<test> has been running for
-      # over 60 seconds" for a test that has not returned, and that line was
-      # sitting in every hung run all along. The obstacle was never the
-      # diagnostic: a job's log cannot be fetched while the job is in progress
-      # (the API 404s), and nobody cancels a six-hour run to read one. The `Test`
-      # timeout above is what fixes that — the step *fails*, so the log lands,
-      # with the name in it.
-
-  # Static musl builds of the headless server binary that remote workspaces push
-  # onto the far machine (decision D10).
-  # One binary has to run on any distro without regard to the target's glibc
-  # version, so it is linked fully static against musl rather than built per
-  # distro. Compile-only — this job publishes nothing; release.yml carries
-  # the same job with an upload step.
-  #
-  # Deliberately a *separate* job rather than two more rows in the `build` matrix
-  # above: those three `build & test (<target>)` names are main's required
-  # checks, and reshaping that matrix would wedge branch protection on every open
-  # PR. Keep this job non-required until it has a few weeks of green.
-  server-musl:
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
-    name: tty7-server musl (${{ matrix.target }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        target:
-          - x86_64-unknown-linux-musl
-          - aarch64-unknown-linux-musl
-    # `-C strip=symbols` is applied by rustc through the linker, so it strips the
-    # aarch64 output from an x86_64 runner — plain `strip(1)` would not. Set here
-    # rather than in [profile.release] because the release profile is shared with
-    # the GUI builds, which keep their symbols.
-    env:
-      RUSTFLAGS: -D warnings -C strip=symbols
-    steps:
-      - uses: actions/checkout@v5
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-
-      # zig supplies both the musl sysroot and the C cross-compiler, which is
-      # what makes one x86_64 runner able to emit both musl targets. russh's
-      # default crypto backend (aws-lc-rs) builds a sizable C/asm library through
-      # cmake, and that is the part every other approach trips over: `cross`
-      # needs a custom image to get cmake into the sandbox, and Ubuntu's
-      # `musl-tools` only ships an x86_64 `musl-gcc` wrapper with no C++ driver
-      # and nothing at all for aarch64. Verified locally: both targets link
-      # statically and the resulting binaries run under Alpine.
-      - name: Install Zig
+      # Zig supplies the musl sysroot and C cross-compiler for both architectures.
+      - name: Install musl targets and Zig
+        if: needs.changes.outputs.code == 'true' && runner.os == 'Linux'
         run: |
+          rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
           python3 -m venv .zig-venv
           .zig-venv/bin/python -m pip install ziglang==0.16.0
           echo "CARGO_ZIGBUILD_PYTHON_PATH=$GITHUB_WORKSPACE/.zig-venv/bin/python" >> "$GITHUB_ENV"
 
       - uses: taiki-e/install-action@v2
+        if: needs.changes.outputs.code == 'true' && runner.os == 'Linux'
         with:
           tool: cargo-zigbuild
 
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}
-          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
-
-      # Build only tty7-server and disable its desktop GSSAPI default. Building
-      # the whole workspace would enable the server default again; libgssapi's
-      # system MIT/Heimdal krb5 dependency cannot link into a static musl binary.
-      - name: Build static tty7-server
-        run: cargo zigbuild --release --locked -p tty7-server --no-default-features --target ${{ matrix.target }}
-
-      - name: Assert the binary is static
-        run: bash .github/scripts/assert-static.sh "target/${{ matrix.target }}/release/tty7-server"
-
-  # The same headless server for remote Macs. A second job rather than more rows
-  # in `server-musl`: that one exists to cross-compile from Linux with zig, and
-  # neither half of it applies here — an Apple target needs an Apple runner for
-  # the SDK, and there is no musl to link.
-  #
-  # Both slices come off one arm64 runner. Cross-compiling to x86_64 needs
-  # nothing but the rustup target: the Xcode SDK carries both architectures, and
-  # the linker is the same one.
-  #
-  # Compile-only, like `server-musl` — release.yml carries the
-  # same job with an upload step. Non-required until it has a few weeks of
-  # green, for the branch-protection reason spelled out above.
-  server-macos:
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
-    name: tty7-server macOS (${{ matrix.target }})
-    runs-on: macos-latest
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: aarch64-apple-darwin
-            arch: arm64
-          - target: x86_64-apple-darwin
-            arch: x86_64
-    env:
-      RUSTFLAGS: -D warnings -C strip=symbols
-    steps:
-      - uses: actions/checkout@v5
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}
-          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
-
-      # Build only tty7-server with its desktop GSSAPI default disabled so the
-      # workspace cannot enable it through feature unification. Heimdal from the build
-      # machine must not become a dependency of a server pushed to another Mac;
-      # assert-macho.sh checks that the binary stays self-contained.
-      - name: Build tty7-server
-        run: cargo build --release --locked -p tty7-server --no-default-features --target ${{ matrix.target }}
-
-      # Ad-hoc, so it needs no identity and no secrets — this is not the code
-      # signing the GUI bundles get, and it buys nothing with Gatekeeper. It is
-      # the signature the arm64 kernel requires before it will execute anything
-      # at all. The linker already applies one to the arm64 slice; x86_64 comes
-      # out bare, and that is the slice a Rosetta shell on an Apple Silicon Mac
-      # asks for. `--force` makes this idempotent across both.
-      - name: Ad-hoc sign the binary
-        run: codesign --force --sign - "target/${{ matrix.target }}/release/tty7-server"
-
-      - name: Assert the binary is self-contained
+      - name: Build and verify static servers
+        if: needs.changes.outputs.code == 'true' && runner.os == 'Linux'
+        timeout-minutes: 90
+        shell: bash
+        env:
+          RUSTFLAGS: -D warnings -C strip=symbols
         run: |
-          bash .github/scripts/assert-macho.sh \
-            "target/${{ matrix.target }}/release/tty7-server" "${{ matrix.arch }}"
+          for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
+            cargo zigbuild --release --locked -p tty7-server --no-default-features --target "$target"
+            bash .github/scripts/assert-static.sh "target/$target/release/tty7-server"
+          done
+
+      - name: Install macOS Intel target
+        if: needs.changes.outputs.code == 'true' && runner.os == 'macOS'
+        run: rustup target add x86_64-apple-darwin
+
+      # Remote servers keep release-mode linking and signature checks for both
+      # architectures on the same runner used by the desktop build.
+      - name: Build and verify macOS servers
+        if: needs.changes.outputs.code == 'true' && runner.os == 'macOS'
+        timeout-minutes: 90
+        shell: bash
+        env:
+          RUSTFLAGS: -D warnings -C strip=symbols
+        run: |
+          for arch in aarch64 x86_64; do
+            cargo build --release --locked -p tty7-server --no-default-features --target "$arch-apple-darwin"
+            codesign --force --sign - "target/$arch-apple-darwin/release/tty7-server"
+            bash .github/scripts/assert-macho.sh \
+              "target/$arch-apple-darwin/release/tty7-server" "${arch/aarch64/arm64}"
+          done

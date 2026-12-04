@@ -28,7 +28,7 @@ use alacritty_terminal::grid::Dimensions as _;
 use alacritty_terminal::index::{Column, Point};
 use alacritty_terminal::term::{Config, Term};
 use alacritty_terminal::vte::ansi::Processor;
-use tty7_core::daemon::protocol::WinSize;
+use tty7_client::v1::TerminalSize;
 
 use crate::backend::CaptureSegment;
 
@@ -39,13 +39,10 @@ struct GridSize {
 }
 
 impl GridSize {
-    fn of(size: WinSize) -> GridSize {
-        // A zero-sized grid panics inside alacritty's index arithmetic, and a
-        // server that never sent a size leaves us with whatever the caller
-        // guessed — so clamp rather than trust.
+    fn of(size: &TerminalSize) -> GridSize {
         GridSize {
-            cols: (size.cols as usize).max(1),
-            rows: (size.rows as usize).max(1),
+            cols: size.cols.unwrap() as usize,
+            rows: size.rows.unwrap() as usize,
         }
     }
 }
@@ -70,7 +67,7 @@ impl alacritty_terminal::grid::Dimensions for GridSize {
 pub fn render(segments: &[CaptureSegment]) -> String {
     let mut out = String::new();
     for segment in segments {
-        let text = render_segment(segment.size, &segment.bytes);
+        let text = render_segment(&segment.size, &segment.bytes);
         if text.is_empty() {
             continue;
         }
@@ -82,7 +79,7 @@ pub fn render(segments: &[CaptureSegment]) -> String {
     out
 }
 
-fn render_segment(size: WinSize, bytes: &[u8]) -> String {
+fn render_segment(size: &TerminalSize, bytes: &[u8]) -> String {
     let size = GridSize::of(size);
     // The scrollback the grid keeps is for output this segment pushed off its
     // own screen: a segment can be far longer than one screenful, and dropping
@@ -127,10 +124,10 @@ fn trim_blank_edges(text: &str) -> String {
 mod tests {
     use super::*;
 
-    fn size(cols: u16, rows: u16) -> WinSize {
-        WinSize {
-            cols,
-            rows,
+    fn size(cols: u16, rows: u16) -> TerminalSize {
+        TerminalSize {
+            cols: Some(cols as u32),
+            rows: Some(rows as u32),
             cell_w: 8,
             cell_h: 16,
         }

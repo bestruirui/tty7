@@ -150,10 +150,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     /// Bottommost viewport row holding any written cell, in viewport
     /// coordinates; `0` when the whole screen is blank.
     fn bottommost_occupied_line(&self) -> usize {
-        (0..self.lines)
-            .rev()
-            .find(|&line| !self.raw[Line(line as i32)].is_clear())
-            .unwrap_or(0)
+        (0..self.lines).rev().find(|&line| !self.raw[Line(line as i32)].is_clear()).unwrap_or(0)
     }
 
     /// Grow number of columns in each row, reflowing if necessary.

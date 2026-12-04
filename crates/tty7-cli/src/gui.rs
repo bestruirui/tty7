@@ -22,9 +22,8 @@ pub fn launch(path: Option<&Path>) -> Result<()> {
 }
 
 /// The bundled `tty7-app` this CLI belongs to: `TTY7_APP`, then the file next
-/// to this executable, then `PATH`. `gui` launches it; hook diagnosis needs the
-/// same path because that is the executable a hook command names.
-pub fn find_executable() -> Result<PathBuf> {
+/// to this executable, then `PATH`.
+fn find_executable() -> Result<PathBuf> {
     if let Some(explicit) = std::env::var_os("TTY7_APP") {
         let path = PathBuf::from(explicit);
         if path.is_file() {
@@ -36,7 +35,11 @@ pub fn find_executable() -> Result<PathBuf> {
         );
     }
 
-    let name = executable_name();
+    let name = if cfg!(windows) {
+        "tty7-app.exe"
+    } else {
+        "tty7-app"
+    };
     if let Ok(own) = std::env::current_exe()
         && let Some(dir) = own.parent()
     {
@@ -56,29 +59,4 @@ pub fn find_executable() -> Result<PathBuf> {
     }
 
     bail!("could not find {name} next to this CLI or on PATH — install tty7-app, or set TTY7_APP")
-}
-
-fn executable_name() -> &'static str {
-    if cfg!(windows) {
-        "tty7-app.exe"
-    } else {
-        "tty7-app"
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_gui_executable_name_matches_the_platform() {
-        assert_eq!(
-            executable_name(),
-            if cfg!(windows) {
-                "tty7-app.exe"
-            } else {
-                "tty7-app"
-            }
-        );
-    }
 }

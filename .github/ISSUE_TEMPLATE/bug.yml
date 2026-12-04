@@ -77,12 +77,11 @@ body:
     attributes:
       label: Log output
       description: >
-        tty7 only writes a log when `TTY7_LOG` is set (e.g. `TTY7_LOG=debug`),
-        so there is none by default: set it, quit tty7 completely, reproduce,
-        then paste the tail of `~/.config/tty7/tty7.log`
-        (`%APPDATA%\tty7\tty7.log` on Windows). After a crash, include
-        `crash.log` from the same folder — that one is always written. This is
-        rendered as code, so no backticks needed.
+        Paste the relevant tail of `~/.tty7/logs/tty7.log`
+        (`%USERPROFILE%\.tty7\logs\tty7.log` on Windows).
+        Development mode uses `~/.tty7/dev/logs`. After a crash, include
+        crash.log from the same folder.
+        This is rendered as code, so no backticks needed.
       render: shell
 
   - type: textarea

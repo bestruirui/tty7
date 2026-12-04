@@ -65,19 +65,17 @@ Leaving an edited form offers save, discard, or continue editing.
 
 ## The settings file
 
-Everything the Settings window writes goes to one file:
+Application settings are stored here:
 
 | | |
 |---|---|
-| macOS / Linux | `~/.config/tty7/config.json` |
-| Windows | `%APPDATA%\tty7\config.json` |
+| macOS / Linux | `~/.tty7/app.json` |
+| Windows | `%USERPROFILE%\.tty7\app.json` |
 
-The one exception is your saved SSH hosts, which live beside it in
-`servers.json` — so `config.json` can be synced between machines without
-carrying your servers. [servers.json →](/reference/configuration#ssh)
-
-Set `TTY7_CONFIG_DIR` to point the whole directory — config, themes, state —
-somewhere else.
+The same file holds saved SSH hosts and forwarding rules.
+Server settings use `server.json` on the current workspace's machine.
+Development mode uses `~/.tty7/dev`.
+[SSH settings →](/reference/configuration#ssh)
 
 You can edit the file by hand; a handful of options exist only there. See the
 [configuration reference](/reference/configuration) for every key, its type, and
@@ -92,7 +90,7 @@ The file is written atomically, and read forgivingly:
 - **An unrecognised enum value** falls back to the default with a log line,
   rather than failing the whole file.
 - **An unparseable file** is not overwritten. tty7 starts on defaults, keeps a
-  copy at `config.json.corrupt`, and says so in the log.
+  copy at `app.json.corrupt`, and says so in the log.
 
 <Note>
   A UTF-8 BOM at the start of the file is tolerated, which matters if you edited

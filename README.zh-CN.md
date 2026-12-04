@@ -103,14 +103,14 @@ macOS、Windows、Linux 的原生构建都在 [**Releases**](https://github.com/
 </details>
 
 tty7 不包装、不代理其中任何一个 —— 你启动的就是那个 agent 本身，运行在普通 PTY 中，界面仍然是它自己的。
-如果你通过 wrapper 脚本启动 agent，在 `config.json` 的 `agent_commands` 里把脚本名映射到对应 agent 即可。
+如果你通过 wrapper 脚本启动 agent，在 `server.json` 的 `agent_commands` 里把脚本名映射到对应 agent 即可。
 PATH 上的每个 agent 也都能在随处搜索里找到（**Agent：Claude Code** 等），会在新标签页中启动它；新建标签页菜单会列出真正用过的那几个。`agent_launch` 可以设置它的启动命令行。
 
 ## 文档
 
 完整文档在 [**`docs/`**](docs/)，英文：
 [快捷键](docs/reference/keyboard-shortcuts.mdx) ·
-[config.json](docs/reference/configuration.mdx) ·
+[app.json / server.json](docs/reference/configuration.mdx) ·
 [CLI 参考](docs/cli/reference.mdx)。
 agent 如何调用这套 CLI，另见 [skills/tty7/SKILL.md](skills/tty7/SKILL.md)。
 

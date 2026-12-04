@@ -19,11 +19,11 @@ out=$R/mem-tty7.txt
 : > $out
 for i in $(seq 1 $RUNS); do
   cfg=$WORK/cfg-mem
-  rm -rf $cfg && mkdir -p $cfg && print -- '{}' > $cfg/config.json
-  $TTY7_BIN --config-dir $cfg >/dev/null 2>&1 &
+  rm -rf $cfg && mkdir -p $cfg/.tty7 && print -- '{}' > $cfg/.tty7/server.json
+  env HOME="$cfg" "$TTY7_BIN" >/dev/null 2>&1 &
   gpid=$!
   sleep 6
-  dpid=$(pgrep -f -- "--daemon --config-dir $cfg" | head -1)
+  dpid=$(sed -n 's/^[[:space:]]*"pid":[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$cfg/.tty7/runtime.json" 2>/dev/null)
   g=$(rss_kb $gpid)
   d=$(rss_kb ${dpid:-0})
   print -- "run $i: gui ${g} KB, daemon ${d} KB, total $((g + d)) KB" >> $out

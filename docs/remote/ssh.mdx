@@ -40,7 +40,7 @@ instead of a password echoing into your shell.
     ~/.ssh/config** turns aliases into real profiles.
 
     <Note>
-      `Match`, `canonicalize*`, and GSSAPI directives are not supported, and
+      `Match` and `canonicalize*` directives are not supported, and
       there is no fallback to the system `ssh` when one appears.
     </Note>
   </Accordion>
@@ -60,7 +60,7 @@ instead of a password echoing into your shell.
 | **Name** | A label for this connection |
 | **Host** | Hostname or IP |
 | **User** | Login user — blank resolves at connect time |
-| **Auth** | *Auto* (tries every applicable method), *GSSAPI*, *Password*, *Key*, *Agent*, or *2FA* |
+| **Auth** | *Auto* (tries every applicable method), *Password*, *Key*, *Agent*, or *2FA* |
 | **Jump host** | Another profile, or a `ProxyJump` chain |
 | **Port forwarding** | Rules opened with the connection |
 
@@ -75,11 +75,7 @@ on the tab it was opened on, not on whichever pane is focused. Saving one opens
 on the whole live connection — its proxy, keys and forwards as well as its
 address — so the host that lands is the one you were already on.
 
-Saved hosts are kept in `servers.json`, beside `config.json` rather than in
-it, so a `config.json` you sync between machines does not carry them.
-Passwords and key passphrases go in the **OS keychain**, never in either file
-and never on disk in plain text. **Forget Password** in a
-profile's menu removes the stored one.
+Saved SSH hosts and forwarding rules are stored in `app.json`.
 
 Deleting a profile drops its keychain credentials and forgets the remote
 workspace entries that connected through it — the confirmation counts them
@@ -211,6 +207,3 @@ the current pane. Useful after a laptop sleeps or a network changes.
 
 - No fallback to the system `ssh` binary
 - No `Match` or `canonicalize*` directives from `~/.ssh/config`
-- No GSSAPI *directives* from `~/.ssh/config`. Kerberos `gssapi-with-mic` itself
-  is supported — pick **GSSAPI** in a profile's Auth field — it is just not
-  something the config-file resolution path reads

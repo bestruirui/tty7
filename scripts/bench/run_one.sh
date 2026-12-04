@@ -42,9 +42,9 @@ rm -f $res
 case $TERM_NAME in
   tty7)
     cfg=$WORK/cfg-$TEST-tty7
-    rm -rf $cfg && mkdir -p $cfg
-    printf '{"shell":{"program":"%s","args":["tty7"]}}\n' "$HERE/$TEST.sh" > $cfg/config.json
-    $TTY7_BIN --config-dir $cfg >/dev/null 2>&1 &
+    rm -rf $cfg && mkdir -p $cfg/.tty7
+    printf '{"shell":{"program":"%s","args":["tty7"]}}\n' "$HERE/$TEST.sh" > $cfg/.tty7/server.json
+    env HOME="$cfg" "$TTY7_BIN" >/dev/null 2>&1 &
     pid=$!
     ;;
   alacritty)
@@ -93,10 +93,12 @@ while (( SECONDS < deadline )); do
 done
 
 kill $pid 2>/dev/null
-pkill -f -- "$WORK/cfg-$TEST-tty7" 2>/dev/null # tty7 GUI + its daemon
+if [ "$TERM_NAME" = tty7 ] && [ -f "$cfg/.tty7/runtime.json" ]; then
+  kill "$(sed -n 's/^[[:space:]]*"pid":[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$cfg/.tty7/runtime.json")" 2>/dev/null
+fi
 pkill -f -- "$HERE/$TEST.sh" 2>/dev/null
 sleep 1
-pkill -9 -f -- "$WORK/cfg-$TEST-tty7" 2>/dev/null
+
 
 echo "=== $res ==="
 cat $res 2>/dev/null || echo "(no result file — did the window open and stay visible?)"
