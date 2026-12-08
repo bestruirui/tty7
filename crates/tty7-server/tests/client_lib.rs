@@ -42,10 +42,9 @@ impl Server {
                 if let Ok(Some(record)) =
                     tty7_common::config::read_json::<tty7_common::config::ServerRuntime>(&path)
                     && let (Some(port), Some(token)) = (record.port, record.token)
-                    && let Ok(mut client) =
-                        Client::connect(tty7_client::transport::Loopback(port.get()), Some(token))
+                    && let Ok((client, _)) =
+                        Client::open(tty7_client::transport::Loopback(port.get()), Some(token))
                             .await
-                    && client.server_info().await.is_ok()
                 {
                     return client;
                 }
@@ -108,7 +107,7 @@ impl Drop for Server {
 fn start(directory: &std::path::Path, command: Option<&str>) -> PaneStart {
     PaneStart {
         cwd: Some(directory.to_string_lossy().into_owned()),
-        shell: Some(ShellLaunch {
+        shell: Some(ShellInfo {
             program: Some(if cfg!(windows) { "cmd.exe" } else { "/bin/sh" }.into()),
             args: match command {
                 Some(command) if cfg!(windows) => vec!["/d".into(), "/c".into(), command.into()],
@@ -116,7 +115,7 @@ fn start(directory: &std::path::Path, command: Option<&str>) -> PaneStart {
                 None if cfg!(windows) => vec!["/d".into(), "/q".into()],
                 None => vec!["-i".into()],
             },
-            args_are_tty7_defaults: false,
+            ..Default::default()
         }),
         size: Some(TerminalSize {
             cols: Some(120),
@@ -147,6 +146,8 @@ async fn create(
             })),
             mode: Some(TerminalMode::Control as i32),
             allow_remote_clipboard_write: false,
+            size: None,
+            resumed: false,
         },
     )
     .await
@@ -208,8 +209,10 @@ async fn creation_stream_keeps_early_output_and_exit_status() {
                 }),
                 ..Default::default()
             })),
-            mode: Some(TerminalMode::Observe as i32),
+            mode: Some(TerminalMode::Control as i32),
             allow_remote_clipboard_write: false,
+            size: None,
+            resumed: false,
         },
     )
     .await
@@ -404,10 +407,17 @@ async fn grpc_creation_input_observation_and_group_changes_stay_consistent() {
         .await
         .unwrap();
     output_until(&mut session, b"first-marker").await;
-    let snapshot = tty7_client::terminal::capture(&mut client, id.clone())
+    let snapshot = tty7_client::terminal::capture(&mut client, id.clone(), true)
         .await
         .unwrap();
-    assert!(snapshot.events.iter().any(|event| matches!(&event.event, Some(terminal_replay_event::Event::Output(bytes)) if String::from_utf8_lossy(bytes).contains("first-marker"))));
+    let terminal = tty7_ghostty::SnapshotDecoder::new(std::io::Cursor::new(snapshot.data))
+        .unwrap()
+        .decode()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(terminal.formatter().unwrap().format().unwrap().as_ref())
+            .contains("first-marker")
+    );
     session
         .input
         .send(TerminalInput {
@@ -423,8 +433,10 @@ async fn grpc_creation_input_observation_and_group_changes_stay_consistent() {
         &mut client,
         TerminalOpen {
             target: Some(terminal_open::Target::PaneId(id.clone())),
-            mode: Some(TerminalMode::Observe as i32),
+            mode: Some(TerminalMode::Control as i32),
             allow_remote_clipboard_write: false,
+            size: None,
+            resumed: false,
         },
     )
     .await
@@ -440,106 +452,18 @@ async fn grpc_creation_input_observation_and_group_changes_stay_consistent() {
         .unwrap();
     output_until(&mut phone, b"phone-stream").await;
     output_until(&mut session, b"phone-stream").await;
-    for (cols, rows) in [(40, 20), (50, 16)] {
-        phone
-            .input
-            .send(TerminalInput {
-                payload: Some(terminal_input::Payload::Lease(TerminalLeaseRequest {
-                    request: Some(terminal_lease_request::Request::Take(
-                        TakeTerminalLeaseRequest {
-                            size: Some(TerminalSize {
-                                cols: Some(cols),
-                                rows: Some(rows),
-                                cell_w: 8,
-                                cell_h: 16,
-                            }),
-                            by: Some("phone".into()),
-                        },
-                    )),
-                })),
-            })
-            .await
-            .unwrap();
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                if let Some(terminal_event::Event::Lease(lease)) =
-                    session.events.message().await.unwrap().unwrap().event
-                    && lease.holder.as_deref() == Some("phone")
-                {
-                    break;
-                }
-            }
-        })
-        .await
-        .unwrap();
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                if let Some(terminal_event::Event::Lease(lease)) =
-                    phone.events.message().await.unwrap().unwrap().event
-                    && lease.holder.as_deref() == Some("phone")
-                {
-                    break;
-                }
-            }
-        })
-        .await
-        .unwrap();
-    }
-    session
-        .input
-        .send(TerminalInput {
-            payload: Some(terminal_input::Payload::Lease(TerminalLeaseRequest {
-                request: Some(terminal_lease_request::Request::TakeBack(Default::default())),
-            })),
-        })
-        .await
-        .unwrap();
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            if let Some(terminal_event::Event::Size(size)) =
-                phone.events.message().await.unwrap().unwrap().event
-                && size.cols == Some(120)
-                && size.rows == Some(30)
-            {
-                break;
-            }
-        }
-    })
-    .await
-    .unwrap();
-    phone
-        .input
-        .send(TerminalInput {
-            payload: Some(terminal_input::Payload::Input(
-                b"echo after-take-back\r".to_vec(),
-            )),
-        })
-        .await
-        .unwrap();
-    output_until(&mut session, b"after-take-back").await;
-
     let mut replacement = Session::open(
         &mut client,
         TerminalOpen {
             target: Some(terminal_open::Target::PaneId(id.clone())),
             mode: Some(TerminalMode::Control as i32),
             allow_remote_clipboard_write: false,
+            size: None,
+            resumed: false,
         },
     )
     .await
     .unwrap();
-    let displaced = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            match session.events.message().await {
-                Err(error) => break error,
-                Ok(None) => panic!("missing displacement error"),
-                _ => {}
-            }
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(displaced.code(), tonic::Code::FailedPrecondition);
     replacement
         .input
         .send(TerminalInput {
@@ -551,21 +475,12 @@ async fn grpc_creation_input_observation_and_group_changes_stay_consistent() {
         .unwrap();
     output_until(&mut replacement, b"replacement-marker").await;
 
-    let rejected = client
-        .rpc
-        .report_agent_event(ReportAgentEventRequest {
-            pane_id: Some(id.clone()),
-            pid: Some(std::process::id()),
-            agent: Some(AgentKind::Claude as i32),
-            event: Some(AgentEventKind::PromptSubmit as i32),
-            ..Default::default()
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(rejected.code(), tonic::Code::PermissionDenied);
     let hook = env!("CARGO_BIN_EXE_tty7-server");
     let command = if cfg!(windows) {
-        format!("echo {{\"session_id\":\"s-1\"}}|\"{hook}\" agent-hook claude prompt-submit\r")
+        format!(
+            "set \"USERPROFILE={}\"&echo {{\"session_id\":\"s-1\"}}|\"{hook}\" agent-hook claude prompt-submit\r",
+            server.home.path().display()
+        )
     } else {
         format!(
             "printf '%s' '{{\"session_id\":\"s-1\"}}' | {} agent-hook claude prompt-submit\r",
@@ -680,100 +595,13 @@ async fn stopping_and_restarting_restores_the_same_pane_and_its_scrollback() {
         .unwrap()
         .into_inner();
     assert!(state.panes.iter().any(|pane| pane.id.as_ref() == Some(&id)));
-    let snapshot = tty7_client::terminal::capture(&mut client, id)
+    let snapshot = tty7_client::terminal::capture(&mut client, id, true)
         .await
         .unwrap();
-    let bytes: Vec<u8> = snapshot
-        .events
-        .into_iter()
-        .filter_map(|event| match event.event {
-            Some(terminal_replay_event::Event::Output(bytes)) => Some(bytes),
-            _ => None,
-        })
-        .flatten()
-        .collect();
-    assert!(String::from_utf8_lossy(&bytes).contains("kept-screen"));
-}
-
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn handoff_preserves_shell_memory() {
-    let server = Server::start().await;
-    let mut client = server.client().await;
-    let before = client.server_info().await.unwrap().instance;
-    let workspace = client
-        .rpc
-        .create_workspace(CreateWorkspaceRequest { name: None })
-        .await
+    let terminal = tty7_ghostty::SnapshotDecoder::new(std::io::Cursor::new(snapshot.data))
         .unwrap()
-        .into_inner()
-        .id
+        .decode()
         .unwrap();
-    let mut session = create(
-        &mut client,
-        &workspace,
-        start(server.home.path(), None),
-        None,
-    )
-    .await;
-    let id = session
-        .created
-        .as_ref()
-        .unwrap()
-        .pane
-        .as_ref()
-        .unwrap()
-        .id
-        .clone()
-        .unwrap();
-    session
-        .input
-        .send(TerminalInput {
-            payload: Some(terminal_input::Payload::Input(
-                b"tty7_kept=alive; echo ready-for-handoff\r".to_vec(),
-            )),
-        })
-        .await
-        .unwrap();
-    output_until(&mut session, b"ready-for-handoff").await;
-    client
-        .rpc
-        .handoff(HandoffRequest {
-            exe: Some(env!("CARGO_BIN_EXE_tty7-server").into()),
-        })
-        .await
-        .unwrap();
-    let mut client = tokio::time::timeout(Duration::from_secs(20), async {
-        loop {
-            let mut client = server.client().await;
-            if let Ok(info) = client.server_info().await
-                && info.instance != before
-            {
-                break client;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .unwrap();
-    let mut session = Session::open(
-        &mut client,
-        TerminalOpen {
-            target: Some(terminal_open::Target::PaneId(id)),
-            mode: Some(TerminalMode::Control as i32),
-            allow_remote_clipboard_write: false,
-        },
-    )
-    .await
-    .unwrap();
-    session
-        .input
-        .send(TerminalInput {
-            payload: Some(terminal_input::Payload::Input(
-                b"printf 'value:%s:end\\n' \"$tty7_kept\"\r".to_vec(),
-            )),
-        })
-        .await
-        .unwrap();
-    output_until(&mut session, b"value:alive:end").await;
+    let text = terminal.formatter().unwrap().format().unwrap();
+    assert!(String::from_utf8_lossy(text.as_ref()).contains("kept-screen"));
 }

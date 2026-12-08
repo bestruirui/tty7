@@ -1,17 +1,5 @@
-# Verifies that the Windows release artifacts carry everything the in-app
-# updater requires, immediately after bundle-windows.ps1 produces them.
-#
-# The updater refuses to install a package it cannot recognise, and it does so
-# on the user's machine, after the download, after the GUI has exited. Every
-# fact it checks there is checked here instead, so a packaging mistake fails
-# the release build rather than every user's next update.
-#
-# Mirrors, in order:
-#   core::update::windows_update_layout_for      — the install marker
-#   core::update::package_for_current_install    — tty7-updater.exe beside the app
-#   tty7-updater `windows::verify_portable_payload`  — portable layout + versions
-#   tty7-updater `windows::extract_portable_archive` — ZIP entry rules
-#   tty7-updater `windows::verify_file_version`      — setup.exe PE version
+# Checks the installation markers, executable versions and platform resources
+# in the Windows ZIP and Setup payload produced by bundle-windows.ps1.
 #
 # Usage: verify-windows-package.ps1 <arch> [version]
 # `version` defaults to the version in Cargo.toml, which is what the bundle
@@ -114,8 +102,7 @@ function Assert-NoVcRuntime([string]$directory, [string]$label) {
 }
 
 # ---- Portable ZIP --------------------------------------------------------
-# Update rules live in the updater's extractor; the ones that can be broken by
-# packaging alone are re-stated here.
+# The ZIP contains only the files managed by the portable installation.
 if (-not (Test-Path -LiteralPath $Zip)) {
     Fail "the portable archive is missing: $Zip"
 } else {
@@ -127,19 +114,17 @@ if (-not (Test-Path -LiteralPath $Zip)) {
         $archive.Dispose()
     }
 
-    # `extract_portable_archive` rejects a backslash outright: the ZIP spec
-    # names '/' as the separator, and a mixed archive is one the updater will
-    # not unpack. PowerShell's archive writer has emitted both over the years.
+    # ZIP entry names use '/' as the separator.
     $backslashed = @($entries | Where-Object { $_.Contains('\') })
     if ($backslashed.Count -gt 0) {
         Fail ("the portable archive uses backslash separators the updater rejects: " +
               ($backslashed -join ', '))
     }
 
-    # `validate_portable_relative_path` allows only these top-level names.
+    # These are the portable installation payload files.
     $managed = @(
-        'tty7-app.exe', 'tty7-server.exe', 'tty7.exe', 'tty7-updater.exe', '.tty7-portable',
-        'server', 'LICENSE.txt', 'README.md',
+        'tty7-app.exe', 'tty7-server.exe', 'tty7.exe', '.tty7-portable',
+        'LICENSE.txt', 'README.md',
         'conpty.dll', 'OpenConsole.exe', 'LICENSE-ConPTY.txt'
     )
     $roots = @($entries |
@@ -163,9 +148,9 @@ if (-not (Test-Path -LiteralPath $Zip)) {
         [System.IO.Compression.ZipFile]::ExtractToDirectory(
             (Resolve-Path $Zip).Path, $unzipped)
 
-        # Mirror `verify_portable_payload`'s members, marker and app/helper
+        # Check required members, the marker and GUI
         # versions; the server's build hash replaces its runtime version probe.
-        foreach ($required in @('tty7-app.exe', 'tty7-server.exe', 'tty7.exe', 'tty7-updater.exe',
+        foreach ($required in @('tty7-app.exe', 'tty7-server.exe', 'tty7.exe',
                                 '.tty7-portable', 'LICENSE.txt', 'README.md')) {
             if (-not (Test-Path -LiteralPath (Join-Path $unzipped $required) -PathType Leaf)) {
                 Fail "the portable archive is missing the required file $required"
@@ -182,7 +167,6 @@ if (-not (Test-Path -LiteralPath $Zip)) {
         }
 
         Assert-BinaryVersion (Join-Path $unzipped 'tty7-app.exe') 'the portable tty7-app.exe'
-        Assert-BinaryVersion (Join-Path $unzipped 'tty7-updater.exe') 'the portable tty7-updater.exe'
         Assert-ServerPayload $unzipped 'the portable archive'
         Assert-ConptyPair $unzipped 'the portable archive'
         Assert-NoVcRuntime $unzipped 'the portable archive'
@@ -204,23 +188,17 @@ if (-not (Test-Path -LiteralPath $Stage -PathType Container)) {
     if (Test-Path -LiteralPath (Join-Path $Stage '.tty7-portable')) {
         Fail "the Inno payload carries the portable marker, which would misroute the updater"
     }
-    if (-not (Test-Path -LiteralPath (Join-Path $Stage 'tty7-updater.exe') -PathType Leaf)) {
-        Fail "the Inno payload is missing tty7-updater.exe"
-    }
     if (-not (Test-Path -LiteralPath (Join-Path $Stage 'tty7-server.exe') -PathType Leaf)) {
         Fail "the Inno payload is missing tty7-server.exe"
     }
     Assert-BinaryVersion (Join-Path $Stage 'tty7-app.exe') 'the installed tty7-app.exe'
-    Assert-BinaryVersion (Join-Path $Stage 'tty7-updater.exe') 'the installed tty7-updater.exe'
     Assert-ServerPayload $Stage 'the Inno payload'
     Assert-ConptyPair $Stage 'the Inno payload'
     Assert-NoVcRuntime $Stage 'the Inno payload'
 }
 
 # ---- Setup executable ----------------------------------------------------
-# `verify_update` re-reads this numeric version after the GUI exits and before
-# it runs the installer, so a mis-stamped VersionInfoVersion is an update that
-# aborts on the user's machine.
+# The GUI checks this numeric version before launching Setup.
 if (-not (Test-Path -LiteralPath $Setup -PathType Leaf)) {
     Fail "the Windows installer is missing: $Setup"
 } else {
@@ -236,4 +214,4 @@ if ($failures.Count -gt 0) {
     throw "the Windows release package would not be updatable in place ($($failures.Count) problem(s))"
 }
 
-Write-Output "Windows package verified: markers, tty7-updater.exe and versions match $Version"
+Write-Output "Windows package verified: markers, payload and versions match $Version"

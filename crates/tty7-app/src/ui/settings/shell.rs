@@ -6,13 +6,12 @@ use std::rc::Rc;
 
 use super::kit::{self, BtnKind, Tk, fs};
 use super::*;
-use crate::ui::app::{TITLE_BAR_CENTRE, TitleBarRow as _};
+use crate::ui::app::{TitleBarRow as _, tile_trailing_inset};
+use crate::ui::title_bar::chrome_tile;
+use gpui::component::button::Button;
 
 /// What a menu row does when picked.
 pub(crate) type PickFn = Rc<dyn Fn(&mut Tty7App, &mut Window, &mut Context<Tty7App>)>;
-
-/// The settings page's own close tile, hung in the top band's right corner.
-const CLOSE_TILE: f32 = 26.;
 
 /// One line of a dropdown's menu.
 pub(crate) enum MenuEntry {
@@ -887,7 +886,7 @@ impl Tty7App {
                 .text_color(tk.k5)
                 .cursor_pointer()
                 .hover(move |s| s.text_color(tk.fg))
-                .child(Icon::empty().path("icons/settings/back.svg").size(px(10.)))
+                .child(Icon::new(IconName::ChevronLeft).size(px(12.)))
                 .child(t(L10nKey::SettingsNavInput))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.navigate_settings(SettingsSection::KeyboardMouse, None, window, cx)
@@ -1016,29 +1015,18 @@ impl Tty7App {
             )
             .child(
                 div()
-                    .id("settings-close")
                     .absolute()
-                    .top(px(TITLE_BAR_CENTRE - CLOSE_TILE / 2.))
-                    .right(px(12.))
-                    .size(px(CLOSE_TILE))
-                    .rounded(px(6.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
+                    .top(px(tile_trailing_inset()))
+                    .right(px(tile_trailing_inset()))
                     .occlude()
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(tk.k05))
                     .child(
-                        Icon::empty()
-                            .path("icons/settings/close.svg")
-                            .size(px(10.))
-                            .text_color(tk.k45),
-                    )
-                    .tooltip(|window, cx| {
-                        gpui::component::tooltip::Tooltip::new(t(L10nKey::Close)).build(window, cx)
-                    })
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.close_settings_checked(window, cx)),
+                        chrome_tile(Button::new("settings-close").icon(IconName::Close), cx)
+                            .rounded_lg()
+                            .accessibility_label(t(L10nKey::Close))
+                            .tooltip(t(L10nKey::Close))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.close_settings_checked(window, cx)
+                            })),
                     ),
             )
             // While a popover is open the page under it only takes one click:
@@ -1203,8 +1191,7 @@ impl Tty7App {
                 .when(active, |r| r.bg(gpui::rgb(rail.selected)))
                 .when(!active, |r| r.hover(move |s| s.bg(gpui::rgb(rail.hover))))
                 .child(
-                    Icon::empty()
-                        .path(target.icon_path())
+                    Icon::new(target.icon())
                         .size(px(14.))
                         .text_color(if active { tk.fg } else { tk.nav }),
                 )

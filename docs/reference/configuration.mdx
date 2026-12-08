@@ -48,8 +48,8 @@ both modes. Files needed for atomic replacement may sit beside their targets.
 
 | Key | Type | Default | |
 |---|---|---|---|
-| `shell` | object | — | `{"program": "fish", "args": ["-l"]}`. Unset uses the platform default. `args` you write are launched verbatim, which also turns off [shell integration](/reference/shell-integration) for that shell — leave them out to keep it. |
-| `custom_shells` | array | `[]` | Extra entries for the new-tab menu: `[{"label": "Ubuntu", "program": "wsl.exe", "args": ["-d", "Ubuntu"]}]`. Launched exactly as written, listed after the detected shells — in the menu's **Other Shells…** list until you have opened it, and in Search Everywhere's Terminals tab as *Shell:* followed by its label. Give an entry arguments and tty7 also skips [shell integration](/reference/shell-integration) for it, so it has no prompt marks, working-directory tracking, or command-finished notifications; an entry with no arguments, on a shell tty7 recognizes, is integrated like the detected row beside it. An entry with no `program` is rejected; with no `label` it is named after its program. |
+| `shell` | object | — | The program and arguments for new terminals, e.g. `{"program": "fish", "args": []}`. Clearing the program in Settings restores the platform default. |
+| `custom_shells` | array | `[]` | Named launch entries for the Shell picker and new-tab menu, e.g. `[{"label": "Bash (login)", "program": "bash", "args": ["-l"]}]`. Each entry needs a program. An empty label uses its executable name. The program and arguments determine [shell integration](/reference/shell-integration). |
 | `working_directory` | object | `{"strategy":"inherit"}` | `strategy` is `inherit`, `home`, or `custom`; `path` is used when custom. |
 | `env` | object | `{}` | Extra environment variables for every pane. |
 | `agent_commands` | object | `{}` | Map a wrapper command to an agent slug: `{"cc": "claude"}`. |
@@ -104,7 +104,7 @@ their id from the file name. [More about themes →](/customization/themes)
 |---|---|---|---|
 | `new_tab_position` | enum | `"after-current"` | Or `end`. |
 | `confirm_close` | enum | `"when-busy"` | When closing a tab or pane asks first: `never`, `when-busy` (a program or agent is still running), `always` (even an idle shell). `ssh_warn_on_close` is honoured either way. |
-| `sidebar_auto_grouping` | bool | `true` | Groups unpinned tabs by repository (SSH tabs by host). Off: a flat list below the pinned groups, which show either way. Pinned groups and folds are stored with the workspace, not here. |
+| `sidebar_auto_grouping` | bool | `true` | Groups unpinned tabs by repository. Off: a flat list below the pinned groups, which show either way. Pinned groups and folds are stored with the workspace, not here. |
 | `sidebar_width` | number | `220` | Pixels (100–2000). |
 | `sidebar_collapsed` | bool | `false` | |
 | `right_panel_visible` | bool | `false` | |
@@ -196,7 +196,6 @@ angle brackets, and a tab:
 | Key | Type | Default | |
 |---|---|---|---|
 | `ssh_profiles` | array | `[]` | Managed from **Settings → SSH**. Secrets live in the OS keychain, never here. |
-| `ssh_profile_frecency` | object | `{}` | How often and how recently each host is used, for ranking. Written by the app. |
 
 Each object in `ssh_profiles` can also set:
 
@@ -209,7 +208,6 @@ Each object in `ssh_profiles` can also set:
 | Key | Type | Default | |
 |---|---|---|---|
 | `check_for_updates` | bool | `true` | |
-| `update_channel` | enum | `"stable"` | Or `nightly`. |
 | `auto_download_updates` | bool | `true` | Fetch and verify in the background so installing is a restart. Packages are ~25–30 MB and a check happens every six hours. |
 | `http_proxy` | string | — | For tty7's *own* traffic only — update checks and application downloads. `http://…` or `socks5://…`. Programs in a pane are unaffected. |
 

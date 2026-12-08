@@ -7,8 +7,6 @@ use super::profile::SshProfile;
 const MAX_INCLUDE_DEPTH: usize = 8;
 const MAX_CONFIG_FILES: usize = 256;
 
-pub const IMPORTED_GROUP: &str = "Imported from ssh_config";
-
 fn expand_hostname_tokens(hostname: &str, alias: &str) -> String {
     let mut out = String::with_capacity(hostname.len());
     let mut chars = hostname.chars();
@@ -176,7 +174,7 @@ fn import_profiles_from(root: PathBuf, home: &Path) -> Vec<ImportedProfile> {
 }
 
 pub fn import_report() -> ImportReport {
-    match super::home_dir() {
+    match std::env::home_dir() {
         Some(home) => import_report_from(home.join(".ssh/config"), &home),
         None => ImportReport {
             profiles: Vec::new(),
@@ -216,7 +214,6 @@ fn profiles_from_blocks(blocks: &[HostBlock]) -> Vec<ImportedProfile> {
         .map(|alias| {
             let resolved = resolve_alias(&alias, blocks);
             let mut profile = SshProfile::new(alias.clone());
-            profile.group = Some(IMPORTED_GROUP.to_string());
             let proxy_jump = apply_resolved(&mut profile, &alias, resolved);
             ImportedProfile {
                 profile,
@@ -256,24 +253,22 @@ fn apply_resolved(profile: &mut SshProfile, alias: &str, r: ResolvedHost) -> Opt
     r.proxy_jump
 }
 
-/// What a merge did, in the three counts the person who pressed the button is
-/// owed: a host that arrived, one whose details moved, and one that already
-/// said the right thing.
-///
-/// The third is the one worth having. Importing the same unedited file twice
-/// changes nothing — the suite pins that — and a report that called those
-/// hosts "updated" would be the old silence with a number on it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MergeStats {
     pub added: usize,
-    pub updated: usize,
-    pub unchanged: usize,
+    pub skipped: usize,
+}
+
+pub fn import_host_keys(source: &Path, profiles: &[SshProfile]) -> Result<(), String> {
+    let source = source.with_file_name("known_hosts");
+    super::known_hosts::import(&source, profiles)
+        .map_err(|error| format!("{}: {error}", source.display()))
 }
 
 pub fn merge_imported(
     existing: &mut Vec<SshProfile>,
     imported: Vec<ImportedProfile>,
-) -> MergeStats {
+) -> Result<MergeStats, String> {
     let mut stats = MergeStats::default();
     let mut jump_targets: Vec<(String, String)> = Vec::new();
 
@@ -282,64 +277,57 @@ pub fn merge_imported(
             profile,
             proxy_jump,
         } = entry;
+        if existing.iter().any(|current| current.name == profile.name) {
+            stats.skipped += 1;
+            continue;
+        }
         if let Some(raw) = proxy_jump {
             jump_targets.push((profile.name.clone(), raw));
         }
-        match existing.iter_mut().find(|p| p.name == profile.name) {
-            Some(current) => {
-                // Asked before the assignments below, and only about the fields
-                // they write: afterwards every one of them agrees by
-                // construction, so the answer would always be "updated".
-                let changed = current.host != profile.host
-                    || current.port != profile.port
-                    || current.user != profile.user
-                    || current.identity_files != profile.identity_files
-                    || current.proxy_command != profile.proxy_command
-                    || current.algorithms != profile.algorithms;
-                if changed {
-                    stats.updated += 1;
-                } else {
-                    stats.unchanged += 1;
-                }
-                current.host = profile.host;
-                current.port = profile.port;
-                current.user = profile.user;
-                current.identity_files = profile.identity_files;
-                current.proxy_command = profile.proxy_command;
-                // ssh config owns these just like host/port/user: without this a
-                // `Compression yes` or `Ciphers` line removed from the file stuck
-                // to the saved profile for good (#997).
-                current.algorithms = profile.algorithms;
-            }
-            None => {
-                stats.added += 1;
-                existing.push(profile);
-            }
-        }
+        stats.added += 1;
+        existing.push(profile);
     }
 
     for (name, raw) in jump_targets {
-        let Some(target_alias) = jump_alias(&raw) else {
-            continue;
-        };
+        let target_alias = jump_alias(&raw)
+            .ok_or_else(|| format!("SSH profile {name} has an invalid jump host: {raw}"))?;
         let target_id = existing
             .iter()
             .find(|p| p.name == target_alias)
-            .map(|p| p.id);
+            .map(|p| p.id)
+            .ok_or_else(|| {
+                format!("SSH profile {name} refers to an unknown jump host: {target_alias}")
+            })?;
         if let Some(profile) = existing.iter_mut().find(|p| p.name == name) {
-            profile.jump_host = target_id;
+            profile.jump_host = Some(target_id);
         }
     }
 
-    stats
+    super::profile::validate_profiles(existing)?;
+    Ok(stats)
 }
 
 fn jump_alias(raw: &str) -> Option<String> {
-    let first = raw.split(',').next().unwrap_or(raw).trim();
-    if first.is_empty() {
-        return None;
-    }
-    crate::core::ssh::profile::parse_quick_connect(first).map(|q| q.host)
+    let first = raw.split(',').next()?.trim();
+    let host = first.rsplit_once('@').map_or(first, |(_, host)| host);
+    let host = if let Some(rest) = host.strip_prefix('[') {
+        let (host, suffix) = rest.split_once(']')?;
+        if !suffix.is_empty() {
+            suffix
+                .strip_prefix(':')?
+                .parse::<u16>()
+                .ok()
+                .filter(|port| *port != 0)?;
+        }
+        host
+    } else if host.matches(':').count() == 1 {
+        let (host, port) = host.split_once(':')?;
+        port.parse::<u16>().ok().filter(|port| *port != 0)?;
+        host
+    } else {
+        host
+    };
+    (!host.is_empty()).then(|| host.to_string())
 }
 
 struct HostBlock {
@@ -835,7 +823,6 @@ mod tests {
             vec!["~/.ssh/id_prod".to_string(), "~/.ssh/id_common".to_string()]
         );
         assert_eq!(prod.proxy_jump.as_deref(), Some("bastion"));
-        assert_eq!(prod.profile.group.as_deref(), Some(IMPORTED_GROUP));
 
         let bastion = &imported[0];
         assert_eq!(bastion.profile.host, "jump.example.com");
@@ -875,7 +862,7 @@ mod tests {
     }
 
     #[test]
-    fn merge_upserts_by_name_preserving_user_fields_and_is_idempotent() {
+    fn merge_skips_existing_names_and_is_idempotent() {
         use crate::core::keychain::CredentialRef;
         use crate::core::ssh::SshAuthMode;
 
@@ -893,36 +880,30 @@ mod tests {
             p.host = "old-host".to_string();
             p.auth = SshAuthMode::Password;
             p.credential_ref = Some(CredentialRef::password("deploy", "10.0.0.5", 22));
-            p.group = Some("My Servers".to_string());
             p
         }];
         let prod_id = existing[0].id;
 
         let imported = import_profiles_from(ssh.join("config"), &root);
-        let stats = merge_imported(&mut existing, imported);
+        let stats = merge_imported(&mut existing, imported).unwrap();
         assert_eq!(
             stats,
             MergeStats {
                 added: 1,
-                updated: 1,
-                unchanged: 0
+                skipped: 1
             }
         );
 
         assert_eq!(existing.len(), 2);
         let prod = existing.iter().find(|p| p.name == "prod").unwrap();
-        assert_eq!(prod.host, "10.0.0.5");
+        assert_eq!(prod.host, "old-host");
         assert_eq!(prod.id, prod_id);
-        assert_eq!(prod.group.as_deref(), Some("My Servers"));
         assert_eq!(prod.auth, SshAuthMode::Password);
         assert!(prod.credential_ref.is_some());
 
-        let bastion = existing.iter().find(|p| p.name == "bastion").unwrap();
-        assert_eq!(bastion.group.as_deref(), Some(IMPORTED_GROUP));
-
         let snapshot = existing.clone();
         let imported_again = import_profiles_from(ssh.join("config"), &root);
-        let stats = merge_imported(&mut existing, imported_again);
+        let stats = merge_imported(&mut existing, imported_again).unwrap();
         assert_eq!(existing, snapshot);
         // The same invariant the line above pins, said in the words the button
         // reports: a second import of an unedited file updates nothing.
@@ -930,16 +911,13 @@ mod tests {
             stats,
             MergeStats {
                 added: 0,
-                updated: 0,
-                unchanged: 2
+                skipped: 2
             }
         );
     }
 
-    /// #997: turning `Compression` off in ssh config and importing again has
-    /// to reach the saved profile, not leave zlib stuck on it.
     #[test]
-    fn reimport_replaces_algorithms_on_an_existing_host() {
+    fn reimport_preserves_algorithms_on_an_existing_host() {
         let root = temp_root("import-algorithms");
         let ssh = root.join(".ssh");
         std::fs::create_dir_all(&ssh).unwrap();
@@ -951,22 +929,22 @@ mod tests {
         .unwrap();
 
         let mut existing = Vec::new();
-        merge_imported(&mut existing, import_profiles_from(config.clone(), &root));
+        merge_imported(&mut existing, import_profiles_from(config.clone(), &root)).unwrap();
         assert!(!existing[0].algorithms.compression.is_empty());
         assert_eq!(existing[0].algorithms.cipher, vec!["aes256-ctr"]);
 
         std::fs::write(&config, "Host prod\n  HostName 10.0.0.5\n").unwrap();
-        let stats = merge_imported(&mut existing, import_profiles_from(config.clone(), &root));
+        let stats =
+            merge_imported(&mut existing, import_profiles_from(config.clone(), &root)).unwrap();
         assert_eq!(
             stats,
             MergeStats {
                 added: 0,
-                updated: 1,
-                unchanged: 0
+                skipped: 1
             }
         );
-        assert!(existing[0].algorithms.compression.is_empty());
-        assert!(existing[0].algorithms.cipher.is_empty());
+        assert!(!existing[0].algorithms.compression.is_empty());
+        assert_eq!(existing[0].algorithms.cipher, vec!["aes256-ctr"]);
     }
 
     #[test]
@@ -984,7 +962,8 @@ mod tests {
         merge_imported(
             &mut existing,
             import_profiles_from(ssh.join("config"), &root),
-        );
+        )
+        .unwrap();
 
         let bastion_id = existing.iter().find(|p| p.name == "bastion").unwrap().id;
         let prod = existing.iter().find(|p| p.name == "prod").unwrap();
@@ -1089,7 +1068,6 @@ mod tests {
         assert_eq!(p.algorithms.host_key, vec!["ssh-ed25519"]);
         assert!(!p.algorithms.compression.is_empty());
         assert_eq!(p.verify_host_keys, Some(false));
-        assert_eq!(p.group.as_deref(), Some(IMPORTED_GROUP));
         assert!(p.credential_ref.is_none());
 
         let forwards = &p.forwards;

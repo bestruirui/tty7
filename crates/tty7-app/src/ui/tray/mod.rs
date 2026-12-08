@@ -1,4 +1,3 @@
-use crate::ui::agent_display::AgentDisplay as _;
 mod icon;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod native;
@@ -43,23 +42,13 @@ pub(crate) fn icon_is_up() -> bool {
     ICON_UP.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Actions that arrived before the dispatch loop existed, replayed by `init`.
-///
-/// A toast click can reach a process before it has a window: Windows launches
-/// tty7 over COM to deliver a click on a toast in notification history, and
-/// calls in as soon as the class object is registered — well before the first
-/// window, and with it this loop, is up. Bounded so a process whose loop never
-/// starts cannot grow it without limit; the oldest click is the one to lose.
+/// Actions awaiting the UI loop or a server snapshot containing their pane.
+/// Bounded because notification clicks can arrive before either is available.
 static PENDING: Mutex<std::collections::VecDeque<TrayAction>> =
     Mutex::new(std::collections::VecDeque::new());
 const MAX_PENDING: usize = 8;
 
 /// Hand `action` to the tray dispatch loop, or hold it until the loop starts.
-// Only the platform notification callbacks call this, and Linux has none.
-#[cfg_attr(
-    any(test, not(any(target_os = "macos", target_os = "windows"))),
-    allow(dead_code)
-)]
 pub(crate) fn send_or_queue(action: TrayAction) {
     // Checked under the SENDER lock, which `init` also holds while it drains
     // the queue, so an action can never land in the queue after the drain.
@@ -80,6 +69,7 @@ pub(crate) fn send_or_queue(action: TrayAction) {
 pub(crate) enum TrayAction {
     ShowWindow,
     RevealPane { leaf_id: u64 },
+    RevealSession { pane_id: uuid::Uuid },
     SetNotifyMode(NotifyMode),
     OpenSettings,
     CheckForUpdates,
@@ -489,7 +479,78 @@ fn app_snapshot(cx: &mut App) -> TraySnapshot {
 }
 
 fn dispatch(action: TrayAction, cx: &mut App) {
+    use crate::core::session::{RemoteRef, WorkspaceStore};
+    use crate::ui::host_registry::HostRegistry;
     use crate::ui::windows::WindowRegistry;
+
+    if let TrayAction::RevealSession { pane_id } = action {
+        let mut workspace = WindowRegistry::open_windows(cx)
+            .into_iter()
+            .find_map(|(id, app)| {
+                let app = app.upgrade()?;
+                app.read(cx)
+                    .tabs
+                    .iter()
+                    .flat_map(|tab| tab.pane.leaves())
+                    .any(|leaf| leaf.pane_id(cx) == pane_id)
+                    .then_some(id)
+            });
+        if workspace.is_none() {
+            let pane = pane_id.to_string();
+            let location = HostRegistry::ids(cx).into_iter().find_map(|id| {
+                let host = HostRegistry::lookup(cx, id)?;
+                let state = host.state.read().unwrap();
+                let tab = state.tabs.iter().find(|tab| {
+                    tab.layout
+                        .as_ref()
+                        .unwrap()
+                        .pane_ids()
+                        .contains(&pane.as_str())
+                })?;
+                let workspace = state
+                    .workspaces
+                    .iter()
+                    .find(|workspace| workspace.tab_ids.contains(tab.id.as_ref().unwrap()))?;
+                Some((
+                    id,
+                    workspace
+                        .id
+                        .as_ref()
+                        .unwrap()
+                        .parse::<uuid::Uuid>()
+                        .unwrap(),
+                ))
+            });
+            if let Some((host, id)) = location {
+                workspace = if host.is_local() {
+                    Some(id)
+                } else {
+                    let target = WorkspaceStore::all(cx)
+                        .views
+                        .iter()
+                        .filter_map(|view| view.host.as_ref())
+                        .find(|remote| remote.host_id() == host)
+                        .map(|remote| remote.target.clone());
+                    target
+                        .map(|target| WorkspaceStore::claim_remote(cx, RemoteRef::new(target, id)))
+                };
+            }
+        }
+        if let Some(workspace) = workspace {
+            crate::ui::windows::open_at_ready(cx, Some(workspace), None, move |workspace, cx| {
+                if let Some(workspace) = workspace {
+                    deliver(action, workspace, cx);
+                }
+            });
+        } else if let Ok(mut pending) = PENDING.lock() {
+            // A restored remote connection may not have delivered its panes yet.
+            if pending.len() == MAX_PENDING {
+                pending.pop_front();
+            }
+            pending.push_back(action);
+        }
+        return;
+    }
 
     let target = match action {
         TrayAction::RevealPane { leaf_id } => WindowRegistry::open_windows(cx)
@@ -531,6 +592,20 @@ fn dispatch(action: TrayAction, cx: &mut App) {
         return;
     };
     deliver(action, workspace, cx);
+}
+
+pub(crate) fn retry_pending(cx: &mut App) {
+    if !SENDER.lock().is_ok_and(|sender| sender.is_some()) {
+        return;
+    }
+    let pending = PENDING
+        .lock()
+        .map(|mut pending| std::mem::take(&mut *pending));
+    if let Ok(pending) = pending {
+        for action in pending {
+            dispatch(action, cx);
+        }
+    }
 }
 
 /// Hand an action to the window that owns `workspace`.

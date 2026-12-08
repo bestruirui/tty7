@@ -3,7 +3,6 @@ use gpui::component::{
     ActiveTheme as _, Icon, IconName, InteractiveElementExt as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui::{AnyElement, Context, Window, div, prelude::*, px, rems};
-use std::path::PathBuf;
 
 use crate::core::config::Config;
 use crate::core::ssh::ManagedForward;
@@ -96,10 +95,10 @@ const HEADING_TILE_GLYPH: f32 = 12.;
 /// Nor does a switched-off forward: it leads nowhere until it is switched back
 /// on, and its own row is where that switch is.
 pub(crate) fn forwards_port(m: &ManagedForward, port: u16) -> bool {
-    m.enabled
-        && m.kind == crate::core::ssh::SshForwardKind::Local
-        && m.target_port == port
-        && reaches_loopback(&m.target_host)
+    m.rule.enabled
+        && m.rule.kind == crate::core::ssh::SshForwardKind::Local
+        && m.rule.target_port == port
+        && reaches_loopback(&m.rule.target_host)
 }
 
 pub(crate) fn reaches_loopback(addr: &str) -> bool {
@@ -270,9 +269,6 @@ struct InfoRow {
     /// rows where it is not ("zsh"), because a hover affordance that appears
     /// on every row teaches nothing about which rows can do something.
     copy: Option<String>,
-    /// Set on the working-directory row when the path is on the machine the
-    /// file manager can see, which is the only case Reveal means anything in.
-    reveal: Option<PathBuf>,
 }
 
 impl InfoRow {
@@ -281,7 +277,6 @@ impl InfoRow {
             label,
             value: InfoValue::Text(value),
             copy: None,
-            reveal: None,
         }
     }
 
@@ -290,13 +285,6 @@ impl InfoRow {
             InfoValue::Text(v) | InfoValue::Path(v) => Some(v.clone()),
         };
         self
-    }
-
-    /// Whether the row does anything if you click or hover it. It is what
-    /// decides the hover fill, so the fill never promises an action the row
-    /// does not have.
-    fn interactive(&self) -> bool {
-        self.copy.is_some() || self.reveal.is_some()
     }
 }
 
@@ -592,26 +580,11 @@ impl Tty7App {
             if let Some(leaf) = tab.detail_pane(window, cx) {
                 let view = leaf.read(cx);
                 pane_id = Some(view.pane_id);
-                if let Some(cwd) = view.cwd() {
-                    let home = view.display_home(cx);
-                    // Whether this pane's paths are this machine's decides
-                    // both tiles: reveal only means anything on the machine
-                    // the file manager can see, and only a local path may be
-                    // re-spelled with this OS's separators — a remote one is
-                    // already native where it lives.
-                    let local = view.local_cwd().is_some();
+                if let Some(cwd) = view.display_cwd() {
                     rows.push(InfoRow {
                         label: t(L10nKey::PanelCwd),
-                        value: InfoValue::Path(compact_path(&cwd, home.as_deref())),
-                        // The compacted `~/…` spelling is for reading; what
-                        // goes on the clipboard is the path a shell can use.
-                        copy: Some(match local {
-                            true => crate::ui::path_display::native_separators(&cwd)
-                                .display()
-                                .to_string(),
-                            false => cwd.display().to_string(),
-                        }),
-                        reveal: local.then(|| cwd.clone()),
+                        value: InfoValue::Path(cwd),
+                        copy: view.terminal.cwd(),
                     });
                 }
                 // A pane on the default shell runs whatever the server picked,
@@ -638,7 +611,9 @@ impl Tty7App {
                         .unwrap()
                         .trim_end_matches(".exe")
                         .to_string(),
-                    None => root.unwrap_or_else(|| self.default_shell_label()),
+                    None => root
+                        .or_else(|| self.default_shell()?.label.clone())
+                        .unwrap_or_default(),
                 };
                 rows.push(InfoRow::text(t(L10nKey::PanelShell), shell));
                 if let Some(ssh) = view.ssh_spec() {
@@ -688,13 +663,6 @@ impl Tty7App {
         self.panel_scroll(inner)
     }
 
-    /// One label/value line, with whatever it can do revealed on hover.
-    ///
-    /// The two cwd buttons used to sit in a strip of their own under the whole
-    /// table, unlabelled, four rows below the path they acted on and closer to
-    /// the Processes heading than to it — "copy" and "open" with no stated
-    /// object. Hanging them off the row they belong to is what makes them
-    /// answerable, and it buys the panel the hover feedback it had none of.
     fn info_row(
         &self,
         i: usize,
@@ -704,9 +672,7 @@ impl Tty7App {
     ) -> AnyElement {
         let sf = cx.global::<crate::ui::presets::Surfaces>().sidebar;
         let id = gpui::SharedString::from(format!("panel-info-row-{i}"));
-        let interactive = row.interactive();
-        let tiles_wide = usize::from(row.reveal.is_some()) + usize::from(row.copy.is_some());
-        let copy_label = t(L10nKey::CmdCopy);
+        let copyable = row.copy.is_some();
 
         // "cwd, /tmp/project": the row as one line. The path drawn is split
         // and may be elided; this is the whole of it.
@@ -723,8 +689,14 @@ impl Tty7App {
             // "/private/tmp/claude-501…" and told you nothing. Let the head
             // absorb the shrinking so the leaf survives, the way a file
             // manager shows a path.
-            InfoValue::Path(v) => {
-                let (head, leaf) = crate::ui::path_display::split_path_leaf(&v);
+            InfoValue::Path(mut path) => {
+                let (head, leaf) = match path.rfind('/') {
+                    Some(at) if at + 1 < path.len() => {
+                        let leaf = path.split_off(at + 1);
+                        (path, leaf)
+                    }
+                    _ => (String::new(), path),
+                };
                 h_flex()
                     .flex_1()
                     .min_w_0()
@@ -762,40 +734,22 @@ impl Tty7App {
             .flex_1()
             .min_w_0()
             .items_baseline()
-            .when(tiles_wide > 0, |this| {
-                this.pr(px(tiles_wide as f32 * (TILE_SIZE_XS + 1.) + 4.))
-            })
+            .when(copyable, |this| this.pr(px(TILE_SIZE_XS + 5.)))
             .child(value);
 
-        let mut tiles = action_strip(&id, sf.hover);
-        let mut has_tiles = false;
-        if let Some(cwd) = row.reveal {
-            has_tiles = true;
-            tiles = tiles.child(
+        let actions = row.copy.map(|text| {
+            action_strip(&id, sf.hover).child(
                 self.info_tile(
-                    "panel-info-reveal",
-                    IconName::FolderOpen,
-                    reveal_label(),
+                    ("panel-info-copy", i),
+                    IconName::Copy,
+                    t(L10nKey::CmdCopy),
                     cx,
                 )
                 .on_click(move |_, _window, cx| {
-                    cx.reveal_path(&crate::ui::path_display::native_separators(&cwd))
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
                 }),
-            );
-        }
-        if let Some(text) = row.copy {
-            has_tiles = true;
-            tiles = tiles.child(
-                self.info_tile(("panel-info-copy", i), IconName::Copy, copy_label, cx)
-                    .on_click(move |_, _window, cx| {
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
-                    }),
-            );
-        }
-        // A row with nothing to reveal gets no strip at all, rather than an
-        // empty one carrying a hover subscription for a set of buttons that
-        // does not exist.
-        let actions = has_tiles.then_some(tiles);
+            )
+        });
 
         h_flex()
             .id(id.clone())
@@ -811,9 +765,7 @@ impl Tty7App {
             .text_size(rems(TEXT))
             // Only rows that can do something light up, so the fill is never a
             // promise the row cannot keep.
-            .when(interactive, |this| {
-                this.hover(|s| s.bg(gpui::rgb(sf.hover)))
-            })
+            .when(copyable, |this| this.hover(|s| s.bg(gpui::rgb(sf.hover))))
             .child(
                 div()
                     .flex_none()
@@ -1071,7 +1023,7 @@ impl Tty7App {
                 actions = actions.child(
                     crate::ui::title_bar::chrome_tile_sized(
                         Button::new(("panel-port-switch-off", i))
-                            .icon(Icon::empty().path("icons/power.svg")),
+                            .icon(gpui::assets::IconName::Power),
                         TILE_SIZE_XS,
                         TILE_GLYPH_XS,
                         false,
@@ -1154,7 +1106,7 @@ impl Tty7App {
                     "{}-{}",
                     "ssh-forward-add-toggle", pane_id
                 )))
-                .icon(Icon::empty().path("icons/plus.svg")),
+                .icon(IconName::Plus),
                 HEADING_TILE,
                 HEADING_TILE_GLYPH,
                 form_open,
@@ -1625,21 +1577,6 @@ pub(crate) fn info_chip(
         .into_any_element()
 }
 
-pub fn reveal_label() -> &'static str {
-    if cfg!(target_os = "macos") {
-        t(L10nKey::PanelRevealInFinder)
-    } else {
-        t(L10nKey::PanelOpenFolder)
-    }
-}
-
-/// `home` is the home directory of the machine `path` lives on. A remote
-/// pane's cwd is measured against *its* host's home, never this machine's
-/// (#580) — and against nothing at all while the host has not said.
-fn compact_path(path: &std::path::Path, home: Option<&std::path::Path>) -> String {
-    crate::ui::path_display::abbreviate_home(&path.to_string_lossy(), home).into_owned()
-}
-
 #[cfg(test)]
 mod tests {
     use super::{InfoRow, format_rtt, forwards_port};
@@ -1648,14 +1585,17 @@ mod tests {
     fn forward(kind: SshForwardKind, target_host: &str, target_port: u16) -> ManagedForward {
         ManagedForward {
             id: 1,
-            kind,
-            bind_host: "127.0.0.1".to_string(),
+            rule: crate::core::ssh::SshForwardRule {
+                kind,
+                bind_host: "127.0.0.1".to_string(),
+                bind_port: 51000,
+                target_host: target_host.to_string(),
+                target_port,
+                description: None,
+                enabled: true,
+            },
             bind_port: 51000,
-            target_host: target_host.to_string(),
-            target_port,
-            description: None,
             status: ForwardStatus::Listening,
-            enabled: true,
         }
     }
 
@@ -1692,32 +1632,8 @@ mod tests {
     #[test]
     fn a_switched_off_forward_is_not_the_way_to_a_port() {
         let mut off = forward(SshForwardKind::Local, "localhost", 3000);
-        off.enabled = false;
+        off.rule.enabled = false;
         assert!(!forwards_port(&off, 3000));
-    }
-
-    #[test]
-    fn a_row_lights_up_only_when_there_is_something_behind_it() {
-        // The hover fill is the panel's only "this line does something", so a
-        // row that cannot do anything must not draw one.
-        assert!(
-            !InfoRow::text("shell", "zsh".into()).interactive(),
-            "a plain readout is not a control"
-        );
-        assert!(
-            InfoRow::text("branch", "main".into())
-                .copyable()
-                .interactive(),
-            "a copy tile is something to hover for"
-        );
-        assert!(
-            InfoRow {
-                reveal: Some(std::path::PathBuf::from("/w/repo")),
-                ..InfoRow::text("cwd", "/w/repo".into())
-            }
-            .interactive(),
-            "so is Reveal, even with nothing else on the row"
-        );
     }
 
     #[test]

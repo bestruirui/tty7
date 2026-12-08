@@ -6,455 +6,515 @@ import "google/protobuf/empty.proto";
 import "google/rpc/status.proto";
 import "model.proto";
 
+// 工作区管理、终端交互、共享状态同步与远程访问的服务接口。
 service Tty7Service {
-  rpc GetState(GetStateRequest) returns (State);
-  rpc GetServerInfo(GetServerInfoRequest) returns (ServerInfo);
-  rpc GetServerStats(GetServerStatsRequest) returns (ServerStats);
-  rpc Ping(PingRequest) returns (google.protobuf.Empty);
-  rpc CreateWorkspace(CreateWorkspaceRequest) returns (Workspace);
-  rpc RenameWorkspace(RenameWorkspaceRequest) returns (Workspace);
-  rpc RemoveWorkspace(RemoveWorkspaceRequest) returns (google.protobuf.Empty);
-  rpc SetWorkspaceGroups(SetWorkspaceGroupsRequest) returns (Workspace);
-  rpc CreateTab(CreateTabRequest) returns (Tab);
-  rpc RenameTab(RenameTabRequest) returns (Tab);
-  rpc MoveTab(MoveTabRequest) returns (google.protobuf.Empty);
-  rpc SetTabOrder(SetTabOrderRequest) returns (google.protobuf.Empty);
-  rpc MergeTabs(MergeTabsRequest) returns (Tab);
-  rpc SetTabGroup(SetTabGroupRequest) returns (Tab);
-  rpc CloseTab(CloseTabRequest) returns (google.protobuf.Empty);
-  rpc SpawnPane(SpawnPaneRequest) returns (Pane);
-  rpc SplitPane(SplitPaneRequest) returns (Tab);
-  rpc ClosePane(ClosePaneRequest) returns (google.protobuf.Empty);
-  rpc MovePane(MovePaneRequest) returns (google.protobuf.Empty);
-  rpc SwapPanes(SwapPanesRequest) returns (google.protobuf.Empty);
-  rpc SetSplitRatios(SetSplitRatiosRequest) returns (google.protobuf.Empty);
-  rpc RestorePane(RestorePaneRequest) returns (Pane);
-  rpc GetPaneProcesses(GetPaneProcessesRequest) returns (PaneProcesses);
-  rpc SendInput(SendInputRequest) returns (google.protobuf.Empty);
-  rpc PasteInput(PasteInputRequest) returns (google.protobuf.Empty);
-  rpc ExecuteCommand(ExecuteCommandRequest) returns (stream ExecuteCommandResponse);
-  rpc RunCommand(RunCommandRequest) returns (stream RunCommandResponse);
-  rpc GetConfig(GetConfigRequest) returns (ServerConfig);
-  rpc SetConfig(SetConfigRequest) returns (ServerConfig);
-  rpc SetAppearance(SetAppearanceRequest) returns (google.protobuf.Empty);
-  rpc ListShells(ListShellsRequest) returns (ListShellsResponse);
-  rpc ListInstalledAgents(ListInstalledAgentsRequest) returns (ListInstalledAgentsResponse);
-  rpc ListHooks(ListHooksRequest) returns (ListHooksResponse);
-  rpc SetHook(SetHookRequest) returns (SetHookResponse);
-  rpc RefreshHooks(RefreshHooksRequest) returns (google.protobuf.Empty);
-  rpc ReportAgentEvent(ReportAgentEventRequest) returns (google.protobuf.Empty);
-  rpc SetRemoteAccessEnabled(SetRemoteAccessEnabledRequest) returns (RemoteAccessState);
-  rpc CreatePairing(CreatePairingRequest) returns (PairingInfo);
-  rpc CancelPairing(CancelPairingRequest) returns (google.protobuf.Empty);
-  rpc Pair(PairRequest) returns (google.protobuf.Empty);
-  rpc RevokeDevice(RevokeDeviceRequest) returns (RemoteAccessState);
-  rpc OpenWindow(OpenWindowRequest) returns (OpenWindowResponse);
-  rpc Handoff(HandoffRequest) returns (google.protobuf.Empty);
-  rpc WatchState(WatchStateRequest) returns (stream StateEvent);
-  rpc WatchWindowRequests(WatchWindowRequestsRequest) returns (stream WindowRequest);
-  rpc Terminal(stream TerminalInput) returns (stream TerminalEvent);
-  rpc Upload(stream UploadRequest) returns (stream UploadStarted);
+  rpc GetState(GetStateRequest) returns (State); // 获取当前共享状态的完整快照。
+  rpc GetServerInfo(GetServerInfoRequest) returns (ServerInfo); // 获取服务端协议与软件版本。
+  rpc Ping(PingRequest) returns (google.protobuf.Empty); // 检查连接与服务端是否可响应。
+  rpc CreateWorkspace(CreateWorkspaceRequest) returns (Workspace); // 创建工作区并返回其状态。
+  rpc RenameWorkspace(RenameWorkspaceRequest) returns (Workspace); // 修改工作区显示名称。
+  rpc RemoveWorkspace(RemoveWorkspaceRequest) returns (google.protobuf.Empty); // 删除工作区并关闭其中的终端。
+  rpc SetWorkspaceGroups(SetWorkspaceGroupsRequest) returns (Workspace); // 更新工作区分组设置与标签页分配。
+  rpc CreateTab(CreateTabRequest) returns (Tab); // 使用新建或已有窗格创建标签页。
+  rpc RenameTab(RenameTabRequest) returns (Tab); // 修改标签页显示名称。
+  rpc MoveTab(MoveTabRequest) returns (google.protobuf.Empty); // 调整标签页在所属工作区中的位置。
+  rpc SetTabOrder(SetTabOrderRequest) returns (google.protobuf.Empty); // 设置工作区内标签页的完整顺序。
+  rpc MergeTabs(MergeTabsRequest) returns (Tab); // 将源标签页布局合入目标并返回目标标签页。
+  rpc SetTabGroup(SetTabGroupRequest) returns (Tab); // 设置或清除标签页的固定分组。
+  rpc CloseTab(CloseTabRequest) returns (google.protobuf.Empty); // 关闭标签页及其中的终端窗格。
+  rpc SpawnPane(SpawnPaneRequest) returns (Pane); // 启动一个尚未放入标签页布局的终端窗格。
+  rpc SplitPane(SplitPaneRequest) returns (Tab); // 在指定窗格旁新建终端并返回更新后的标签页。
+  rpc ClosePane(ClosePaneRequest) returns (google.protobuf.Empty); // 关闭终端窗格并移除其布局节点。
+  rpc MovePane(MovePaneRequest) returns (google.protobuf.Empty); // 将窗格移动到目标布局旁。
+  rpc SwapPanes(SwapPanesRequest) returns (google.protobuf.Empty); // 交换两个窗格的布局位置。
+  rpc SetSplitRatios(SetSplitRatiosRequest) returns (google.protobuf.Empty); // 批量更新布局节点的分割比例。
+  rpc RestorePane(RestorePaneRequest) returns (Pane); // 重新启动已保存的终端窗格。
+  rpc GetPaneProcesses(GetPaneProcessesRequest) returns (PaneProcesses); // 获取窗格进程树与监听端口。
+  rpc SendInput(SendInputRequest) returns (google.protobuf.Empty); // 向终端写入原始输入字节。
+  rpc SendKey(SendKeyRequest) returns (google.protobuf.Empty); // 按终端当前模式编码并发送按键。
+  rpc PasteInput(PasteInputRequest) returns (google.protobuf.Empty); // 按终端粘贴协议发送内容。
+  rpc ExecuteCommand(ExecuteCommandRequest) returns (stream ExecuteCommandResponse); // 在空闲且支持命令边界报告的 shell 中执行命令并流式返回输出。
+  rpc RunCommand(RunCommandRequest) returns (stream RunCommandResponse); // 启动独立进程并分别流式返回标准输出与标准错误。
+  rpc GetServerSettings(GetServerSettingsRequest) returns (ServerSettings); // 获取当前共享配置。
+  rpc SetServerSettings(SetServerSettingsRequest) returns (ServerSettings); // 保存完整共享配置并返回生效值。
+  rpc ListShells(ListShellsRequest) returns (stream ShellInfo); // 逐项返回可启动的 shell，清单中标记当前默认项。
+  rpc ListInstalledAgents(ListInstalledAgentsRequest) returns (ListInstalledAgentsResponse); // 获取服务端检测到的已安装 agent。
+  rpc ListHooks(ListHooksRequest) returns (ListHooksResponse); // 获取受支持 agent 的 hook 安装状态。
+  rpc SetHook(SetHookRequest) returns (SetHookResponse); // 安装或移除指定 agent 的 hook。
+  rpc RefreshHooks(RefreshHooksRequest) returns (google.protobuf.Empty); // 更新已安装且版本过期的 hook。
+  rpc ReportAgentEvent(ReportAgentEventRequest) returns (google.protobuf.Empty); // 接收 hook 事件并更新窗格中的 agent 状态。
+  rpc SetRemoteAccessEnabled(SetRemoteAccessEnabledRequest) returns (RemoteAccessState); // 启用或停止远程访问并返回状态。
+  rpc CreatePairing(CreatePairingRequest) returns (PairingInfo); // 创建临时配对密钥与主机连接信息。
+  rpc CancelPairing(CancelPairingRequest) returns (google.protobuf.Empty); // 取消指定密钥对应的待配对请求。
+  rpc Pair(PairRequest) returns (google.protobuf.Empty); // 使用临时密钥授权当前连接设备。
+  rpc RevokeDevice(RevokeDeviceRequest) returns (RemoteAccessState); // 撤销设备授权并断开其连接。
+  rpc OpenWindow(OpenWindowRequest) returns (OpenWindowResponse); // 向已连接的图形客户端投递打开窗口请求。
+  rpc WatchState(WatchStateRequest) returns (stream StateEvent); // 先发送完整快照，再持续发送状态变更批次。
+  rpc WatchWindowRequests(WatchWindowRequestsRequest) returns (stream OpenWindowRequest); // 订阅需要图形客户端处理的打开窗口请求。
+  rpc Terminal(stream TerminalInput) returns (stream TerminalEvent); // 建立终端双向流，接收输入并发送屏幕与状态事件。
+  rpc Upload(stream UploadRequest) returns (stream UploadStarted); // 上传文件或目录，返回目标路径并在流结束时报告最终结果。
 }
 
+// 获取完整共享状态，无需请求参数。
 message GetStateRequest {}
+// 获取服务端信息，无需请求参数。
 message GetServerInfoRequest {}
-message GetServerStatsRequest {}
+// 检查服务端响应，无需请求参数。
 message PingRequest {}
 
+// 创建工作区时使用的显示名称。
 message CreateWorkspaceRequest {
-  optional string name = 1;
+  optional string name = 1; // 新工作区的显示名称。
 }
 
+// 修改指定工作区的显示名称。
 message RenameWorkspaceRequest {
-  optional string workspace_id = 1;
-  optional string name = 2;
+  optional string workspace_id = 1; // 待重命名的工作区标识。
+  optional string name = 2; // 新的显示名称。
 }
 
+// 删除指定工作区及其中的终端。
 message RemoveWorkspaceRequest {
-  optional string workspace_id = 1;
+  optional string workspace_id = 1; // 待删除的工作区标识。
 }
 
+// 一次更新工作区分组设置及相关标签页的固定分组分配。
 message SetWorkspaceGroupsRequest {
-  optional string workspace_id = 1;
-  WorkspaceGroups groups = 2;
-  repeated SetTabGroupRequest assignments = 3;
+  optional string workspace_id = 1; // 待更新的工作区标识。
+  WorkspaceGroups groups = 2; // 替换原有设置的完整分组配置。
+  repeated SetTabGroupRequest assignments = 3; // 同批应用的标签页分组分配，标签页须属于此工作区。
 }
 
+// 设置工作区内所有标签页的显示顺序。
 message SetTabOrderRequest {
-  optional string workspace_id = 1;
-  repeated string tab_ids = 2;
+  optional string workspace_id = 1; // 待排序的工作区标识。
+  repeated string tab_ids = 2; // 新顺序，须完整包含该工作区的标签页且不重复。
 }
 
+// 在工作区中创建标签页并指定其初始窗格来源。
 message CreateTabRequest {
-  optional string workspace_id = 1;
-  optional uint32 at = 2;
-  TabSource source = 3;
-  optional string group_id = 4;
-  AutoGroupKey auto_group = 5;
+  optional string workspace_id = 1; // 新标签页所属的工作区标识。
+  optional uint32 at = 2; // 从 0 开始的插入位置；未设置时追加到末尾。
+  TabSource source = 3; // 初始窗格的创建或复用方式。
+  optional string group_id = 4; // 所属固定分组的标识；未设置时不分配固定分组。
+  AutoGroupKey auto_group = 5; // 初始自动分组键；未设置时根据窗格信息推导。
 }
 
+// 创建标签页时使用的新建终端或已有窗格。
 message TabSource {
+  // 初始窗格的来源类型。
   oneof source {
-    PaneStart start = 1;
-    ExistingPane existing = 2;
+    PaneStart start = 1; // 启动新的 shell 进程。
+    ExistingPane existing = 2; // 将已有窗格放入新标签页。
   }
 }
 
+// 启动终端窗格所需的工作目录、shell 与网格尺寸。
 message PaneStart {
-  optional string cwd = 1;
-  ShellLaunch shell = 2;
-  TerminalSize size = 3;
+  optional string cwd = 1; // 初始工作目录，~ 表示服务端用户主目录；省略时由调用场景与目录策略决定。
+  ShellInfo shell = 2; // shell 信息；未设置时由调用场景与共享配置决定。
+  TerminalSize size = 3; // 终端初始字符网格与单元格尺寸。
 }
 
+// 复用已有窗格，并可更新其记录的工作目录。
 message ExistingPane {
-  optional string pane_id = 1;
-  optional string cwd = 2;
+  optional string pane_id = 1; // 待复用的窗格标识。
+  optional string cwd = 2; // 更新窗格元数据使用的目录；未设置时保留原值。
 }
 
+// 修改指定标签页的显示名称。
 message RenameTabRequest {
-  optional string tab_id = 1;
-  optional string name = 2;
+  optional string tab_id = 1; // 待重命名的标签页标识。
+  optional string name = 2; // 新的显示名称。
 }
 
+// 调整标签页在当前工作区中的显示位置。
 message MoveTabRequest {
-  optional string tab_id = 1;
-  optional uint32 to = 2;
+  optional string tab_id = 1; // 待移动的标签页标识。
+  optional uint32 to = 2; // 移动后的目标位置，从 0 开始计数。
 }
 
+// 将同一工作区中源标签页的完整布局合入目标，源标签页随后移除。
 message MergeTabsRequest {
-  optional string tab_id = 1;
+  optional string tab_id = 1; // 待合并的源标签页标识。
+  // 与源布局共同组成新分割的目标区域。
   oneof target {
-    string to_pane_id = 2;
-    string to_tab_id = 3;
+    string to_pane_id = 2; // 目标窗格所在的叶节点区域。
+    string to_tab_id = 3; // 目标标签页的整个布局区域。
   }
-  optional SplitAxis axis = 4;
-  optional bool first = 5;
+  optional SplitAxis axis = 4; // 合并后两个布局的排列方向。
+  optional bool first = 5; // true 将源布局放在左侧或上方，否则放在右侧或下方。
 }
 
+// 设置或清除单个标签页所属的固定分组。
 message SetTabGroupRequest {
-  optional string tab_id = 1;
-  optional string group_id = 2;
+  optional string tab_id = 1; // 待更新的标签页标识。
+  optional string group_id = 2; // 固定分组标识；未设置时清除固定分组。
 }
 
+// 关闭指定标签页及其中的全部终端窗格。
 message CloseTabRequest {
-  optional string tab_id = 1;
+  optional string tab_id = 1; // 待关闭的标签页标识。
 }
 
+// 启动独立终端窗格，供后续加入标签页布局。
 message SpawnPaneRequest {
-  PaneStart start = 1;
-  optional string workspace_id = 2;
+  PaneStart start = 1; // 终端启动参数。
+  optional string workspace_id = 2; // 启动时关联的工作区标识。
 }
 
+// 在指定窗格旁启动新终端并创建分割布局。
 message SplitPaneRequest {
-  optional string pane_id = 1;
-  optional SplitAxis axis = 2;
-  optional float ratio = 3;
-  optional bool first = 4;
-  PaneStart start = 5;
+  optional string pane_id = 1; // 被分割的现有窗格标识。
+  optional SplitAxis axis = 2; // 新旧窗格的排列方向。
+  optional float ratio = 3; // 左侧或上方子布局占用的比例，范围为 0.05～0.95。
+  optional bool first = 4; // true 将新窗格放在左侧或上方，否则放在右侧或下方。
+  PaneStart start = 5; // 可覆盖新窗格的启动参数；目录、shell 和初始尺寸默认继承源窗格。
 }
 
+// 关闭指定终端窗格并移除其布局节点。
 message ClosePaneRequest {
-  optional string pane_id = 1;
+  optional string pane_id = 1; // 待关闭的窗格标识。
 }
 
+// 将已有窗格移出原位置并放到目标区域旁。
 message MovePaneRequest {
-  optional string pane_id = 1;
+  optional string pane_id = 1; // 待移动的窗格标识。
+  // 与移动窗格共同组成新分割的目标区域。
   oneof target {
-    string to_pane_id = 2;
-    string to_tab_id = 5;
+    string to_pane_id = 2; // 目标窗格所在的叶节点区域。
+    string to_tab_id = 5; // 目标标签页的整个布局区域。
   }
-  optional SplitAxis axis = 3;
-  optional bool first = 4;
+  optional SplitAxis axis = 3; // 移动后两个布局的排列方向。
+  optional bool first = 4; // true 将移动窗格放在左侧或上方，否则放在右侧或下方。
 }
 
+// 通过根节点起始的分支路径定位一个分割节点并修改其比例。
 message SetSplitRatioRequest {
-  optional string tab_id = 1;
-  repeated LayoutSide path = 2;
-  optional float ratio = 3;
+  optional string tab_id = 1; // 分割节点所属的标签页标识。
+  repeated LayoutSide path = 2; // 从布局根节点逐层进入的子分支；空路径表示根节点。
+  optional float ratio = 3; // 子布局 a 占用的新比例，范围为 0.05～0.95。
 }
 
+// 在同一批状态变更中修改多个分割比例。
 message SetSplitRatiosRequest {
-  repeated SetSplitRatioRequest changes = 1;
+  repeated SetSplitRatioRequest changes = 1; // 按顺序应用的分割比例修改。
 }
 
+// 交换两个已有窗格的布局位置。
 message SwapPanesRequest {
-  optional string pane_id = 1;
-  optional string other_pane_id = 2;
+  optional string pane_id = 1; // 第一个窗格标识。
+  optional string other_pane_id = 2; // 与其交换位置的另一个窗格标识。
 }
 
+// 使用保存的会话信息重新启动终端窗格。
 message RestorePaneRequest {
-  optional string pane_id = 1;
-  TerminalSize size = 2;
+  optional string pane_id = 1; // 待恢复的窗格标识。
+  TerminalSize size = 2; // 恢复后使用的终端尺寸。
 }
 
+// 查询指定窗格的进程树与监听端口。
 message GetPaneProcessesRequest {
-  optional string pane_id = 1;
+  optional string pane_id = 1; // 待查询的窗格标识。
 }
 
+// 将原始输入字节直接写入终端。
 message SendInputRequest {
-  optional string pane_id = 1;
-  bytes data = 2;
+  optional string pane_id = 1; // 接收输入的窗格标识。
+  bytes data = 2; // 待写入伪终端的原始字节。
 }
 
+// 按终端当前粘贴模式写入剪贴板内容。
 message PasteInputRequest {
-  optional string pane_id = 1;
-  bytes data = 2;
+  optional string pane_id = 1; // 接收粘贴内容的窗格标识。
+  bytes data = 2; // 待粘贴的文本字节。
 }
 
+// 使用 Ghostty 终端输入 API 的按键与修饰键编码发送按键。
+message SendKeyRequest {
+  optional string pane_id = 1; // 接收按键的窗格标识。
+  int32 key = 2; // GhosttyKey 按键值。
+  uint32 mods = 3; // GhosttyMods 修饰键位掩码。
+  string text = 4; // 此按键产生的文本。
+}
+
+// 在支持命令边界报告且当前空闲的 shell 中执行一条命令。
 message ExecuteCommandRequest {
-  optional string pane_id = 1;
-  optional string command = 2;
+  optional string pane_id = 1; // 执行命令的窗格标识。
+  optional string command = 2; // 写入 shell 并提交执行的命令文本。
 }
 
+// 已有终端中执行命令时返回的尺寸、输出或完成事件。
 message ExecuteCommandResponse {
+  // 当前流消息承载的事件类型。
   oneof event {
-    TerminalSize size = 1;
-    bytes output = 2;
-    ExecuteCommandResult finished = 3;
+    TerminalSize size = 1; // 终端初始尺寸或执行期间的尺寸变化。
+    bytes output = 2; // 命令开始后产生的终端原始输出。
+    ExecuteCommandResult finished = 3; // 命令完成或终端退出后的最终结果。
   }
 }
 
+// 已有终端中的命令执行结果。
 message ExecuteCommandResult {
-  bool ran = 1;
-  optional int32 exit_code = 2;
+  bool ran = 1; // 是否在终端退出前收到了命令开始标记。
+  optional int32 exit_code = 2; // 命令或终端进程报告的退出码。
 }
 
-message GetConfigRequest {}
+// 获取共享配置，无需请求参数。
+message GetServerSettingsRequest {}
 
+// 在服务端启动独立进程，通过管道接收其输出。
 message RunCommandRequest {
-  optional string program = 1;
-  repeated string args = 2;
-  optional string cwd = 3;
-  optional string workspace_id = 4;
+  optional string program = 1; // 待执行的程序路径或命令名。
+  repeated string args = 2; // 传给程序的参数，不包含程序名。
+  optional string cwd = 3; // 进程工作目录；未设置时使用服务端目录策略。
+  optional string workspace_id = 4; // 传给进程的关联工作区标识。
 }
 
+// 独立进程的标准输出、标准错误或完成事件。
 message RunCommandResponse {
+  // 当前流消息承载的事件类型。
   oneof event {
-    bytes stdout = 1;
-    bytes stderr = 2;
-    RunCommandResult finished = 3;
+    bytes stdout = 1; // 标准输出的原始字节。
+    bytes stderr = 2; // 标准错误的原始字节。
+    RunCommandResult finished = 3; // 进程退出后的最终结果。
   }
 }
 
+// 独立进程退出后的执行结果。
 message RunCommandResult {
-  optional int32 exit_code = 1;
+  optional int32 exit_code = 1; // 进程退出码；未取得正常退出码时不设置。
 }
 
-message SetConfigRequest {
-  ServerConfig config = 1;
+// 使用完整配置替换并保存服务端共享配置。
+message SetServerSettingsRequest {
+  ServerSettings settings = 1; // 待保存的完整共享配置。
 }
 
-message SetAppearanceRequest {
-  optional bool dark = 1;
-}
-
+// 查询服务端可用 shell，无需请求参数。
 message ListShellsRequest {}
 
-message ListShellsResponse {
-  repeated ShellInfo shells = 1;
-  optional string default_name = 2;
-}
-
+// 查询服务端已安装的 agent，无需请求参数。
 message ListInstalledAgentsRequest {}
 
+// 服务端检测到的已安装 agent 类型。
 message ListInstalledAgentsResponse {
-  repeated AgentKind agents = 1;
+  repeated AgentKind agents = 1; // 已检测到可用启动程序的 agent。
 }
 
+// 查询 agent hook 安装状态，无需请求参数。
 message ListHooksRequest {}
 
+// 服务端支持的各类 agent hook 及其安装状态。
 message ListHooksResponse {
-  repeated AgentHook hooks = 1;
+  repeated AgentHook hooks = 1; // 各 agent 的 hook 安装状态与配置位置。
 }
 
+// 安装或移除指定 agent 的 hook。
 message SetHookRequest {
-  optional AgentKind agent = 1;
-  optional bool installed = 2;
+  optional AgentKind agent = 1; // 待操作的 agent 类型。
+  optional bool installed = 2; // true 安装 hook，false 移除 hook。
 }
 
+// hook 操作的结果及操作后的实际安装状态。
 message SetHookResponse {
-  AgentHook hook = 6;
+  AgentHook hook = 6; // 操作后的 hook 状态与配置位置。
+  // 本次安装或移除操作的结果类型。
   oneof result {
-    google.protobuf.Empty installed = 1;
-    string enable_failed = 2;
-    google.protobuf.Empty removed = 3;
-    google.protobuf.Empty no_config = 4;
-    google.protobuf.Empty no_hooks = 5;
+    google.protobuf.Empty installed = 1; // hook 已安装。
+    string enable_failed = 2; // hook 启用失败的原因说明。
+    google.protobuf.Empty removed = 3; // hook 已移除。
+    google.protobuf.Empty no_config = 4; // 未找到可操作的 agent 配置。
+    google.protobuf.Empty no_hooks = 5; // 配置中没有可移除的 tty7 hook。
   }
 }
 
+// 更新已安装且过期的 hook，无需请求参数。
 message RefreshHooksRequest {}
 
+// agent hook 上报的事件及用于定位所属窗格的会话信息。
 message ReportAgentEventRequest {
-  optional string pane_id = 1;
-  optional uint32 pid = 2;
-  optional AgentKind agent = 3;
-  optional AgentEventKind event = 4;
-  optional string session_id = 5;
-  optional string message = 6;
-  optional string cwd = 7;
-  optional string source = 8;
-  AgentSettings settings = 9;
+  optional string pane_id = 1; // hook 提供的窗格标识；后台 hook 另按会话或目录定位归属。
+  optional uint32 pid = 2; // hook 进程标识，用于校验其与窗格 shell 的进程关系。
+  optional AgentKind agent = 3; // 上报事件的 agent 类型。
+  optional AgentEventKind event = 4; // 本次上报的事件类型。
+  optional string session_id = 5; // agent 会话标识，用于关联后台事件与恢复会话。
+  optional string message = 6; // 事件附带的等待、通知或完成信息。
+  optional string cwd = 7; // agent 当前工作目录，也用于定位后台 hook 所属窗格。
+  optional string source = 8; // hook 事件来源标识。
 }
 
+// 切换服务端远程访问的启用状态。
 message SetRemoteAccessEnabledRequest {
-  optional bool enabled = 1;
+  optional bool enabled = 1; // true 启用远程访问，false 停止远程访问。
 }
 
+// 创建临时配对信息，无需请求参数。
 message CreatePairingRequest {}
 
+// 取消指定临时密钥对应的待配对请求。
 message CancelPairingRequest {
-  optional string secret = 1;
+  optional string secret = 1; // 待取消的配对密钥。
 }
 
+// 使用临时密钥将当前远程连接设备加入授权列表。
 message PairRequest {
-  optional string secret = 1;
-  optional string device_name = 2;
+  optional string secret = 1; // 主机创建且仍有效的配对密钥。
+  optional string device_name = 2; // 设备提供的显示名称。
 }
 
+// 撤销已配对设备的访问授权。
 message RevokeDeviceRequest {
-  optional string device_id = 1;
+  optional string device_id = 1; // 待撤销授权的设备端点标识。
 }
 
+// 由图形客户端处理的打开窗口请求。
 message OpenWindowRequest {
-  optional string path = 1;
-  optional string workspace_id = 2;
+  optional string path = 1; // 新窗口需要打开的目录路径。
+  optional string workspace_id = 2; // 新窗口需要显示的工作区标识。
 }
 
+// 打开窗口请求向图形客户端的投递结果。
 message OpenWindowResponse {
-  bool delivered = 1;
+  bool delivered = 1; // 是否成功投递给已连接的图形客户端，不表示窗口已经打开。
 }
 
-message HandoffRequest {
-  optional string exe = 1;
-}
-
+// 订阅完整状态及后续变更，无需请求参数。
 message WatchStateRequest {}
 
+// 共享状态订阅事件，首条为快照，后续为变更批次。
 message StateEvent {
+  // 当前流消息承载的状态事件类型。
   oneof event {
-    State snapshot = 1;
-    StateChanges changes = 2;
+    State snapshot = 1; // 订阅开始时的完整共享状态。
+    StateChanges changes = 2; // 在上一修订状态上应用的变更批次。
   }
 }
 
+// 同一状态修订中的全部变更。
 message StateChanges {
-  repeated StateChange changes = 1;
-  uint64 revision = 2;
+  repeated StateChange changes = 1; // 本批需要应用的状态变更。
+  uint64 revision = 2; // 应用整批变更后的状态修订号。
 }
 
+// 单项共享状态变更；实体与配置更新均携带完整值。
 message StateChange {
+  // 当前变更替换或移除的状态对象。
   oneof change {
-    Workspace workspace = 1;
-    Tab tab = 2;
-    Pane pane = 3;
-    string removed_workspace_id = 4;
-    string removed_tab_id = 5;
-    string removed_pane_id = 6;
-    ServerConfig config = 7;
-    RemoteAccessState access = 8;
+    Workspace workspace = 1; // 按标识新增或替换工作区。
+    Tab tab = 2; // 按标识新增或替换标签页。
+    Pane pane = 3; // 按标识新增或替换终端窗格。
+    string removed_workspace_id = 4; // 待移除的工作区标识。
+    string removed_tab_id = 5; // 待移除的标签页标识。
+    string removed_pane_id = 6; // 待移除的终端窗格标识。
+    ServerSettings settings = 7; // 替换当前完整的服务端设置。
+    RemoteAccessState access = 8; // 替换当前完整远程访问状态。
   }
 }
 
+// 图形客户端订阅打开窗口请求，无需请求参数。
 message WatchWindowRequestsRequest {}
 
-message WindowRequest {
-  optional string path = 1;
-  optional string workspace_id = 2;
-}
-
+// 客户端发往终端双向流的操作；首条消息必须为 open。
 message TerminalInput {
+  // 当前输入消息承载的操作类型。
   oneof payload {
-    TerminalOpen open = 1;
-    bytes input = 2;
-    TerminalSize resize = 3;
-    TerminalLeaseRequest lease = 4;
+    TerminalOpen open = 1; // 建立终端会话，仅用于流的首条消息。
+    bytes input = 2; // 用户产生的原始输入字节，仅控制模式可发送。
+    TerminalSize resize = 3; // 更新尺寸并主动取得尺寸控制权，仅控制模式可发送。
+    uint64 history = 4; // 请求指定 generation 快照的下一个历史分段。
+    bool focus = 5; // 当前客户端是否获得焦点，仅控制模式下的尺寸控制方转发给终端。
+    TerminalSize preferred_size = 6; // 更新期望尺寸且不主动接管尺寸控制权，仅控制模式可发送。
+    bytes automatic_input = 7; // 终端查询等产生的自动回复，仅控制模式下的尺寸控制方可写入。
+    bytes paste = 8; // 按终端粘贴协议写入的文本字节，仅控制模式可发送。
+    google.protobuf.Empty release_size = 9; // 将尺寸控制权让给其他可写会话，仅当前控制方生效。
   }
 }
 
+// 选择已有窗格或创建新终端，并配置本次流会话的权限与尺寸。
 message TerminalOpen {
+  // 本次流会话连接的终端来源。
   oneof target {
-    string pane_id = 1;
-    CreateTabRequest create_tab = 4;
-    SplitPaneRequest split_pane = 5;
+    string pane_id = 1; // 连接已运行的终端窗格。
+    CreateTabRequest create_tab = 4; // 创建标签页并连接其中的新终端，来源须为新建 shell。
+    SplitPaneRequest split_pane = 5; // 分割已有窗格并连接新终端。
   }
-  optional TerminalMode mode = 2;
-  bool allow_remote_clipboard_write = 3;
+  optional TerminalMode mode = 2; // 本次会话的控制或只读模式，必须显式指定。
+  bool allow_remote_clipboard_write = 3; // 是否允许终端程序请求写入此客户端的剪贴板。
+  TerminalSize size = 6; // 此会话的期望尺寸；未设置时使用终端当前尺寸。
+  bool resumed = 7; // 是否为恢复连接；true 时不主动接管已有的尺寸控制权。
 }
 
+// 终端流会话可执行操作的权限模式。
 enum TerminalMode {
-  TERMINAL_MODE_UNSPECIFIED = 0;
-  TERMINAL_MODE_CONTROL = 1;
-  TERMINAL_MODE_OBSERVE = 2;
+  TERMINAL_MODE_UNSPECIFIED = 0; // 未指定模式，不能用于建立会话。
+  TERMINAL_MODE_CONTROL = 1; // 可发送输入、粘贴与尺寸等控制操作。
+  TERMINAL_MODE_OBSERVE = 2; // 只接收终端事件并按需请求快照历史。
 }
 
-message TerminalLeaseRequest {
-  oneof request {
-    TakeTerminalLeaseRequest take = 1;
-    google.protobuf.Empty release = 2;
-    google.protobuf.Empty watch = 3;
-    google.protobuf.Empty take_back = 4;
-  }
-}
-
-message TakeTerminalLeaseRequest {
-  TerminalSize size = 1;
-  optional string by = 2;
-}
-
+// 服务端发往终端双向流的屏幕、shell 与会话状态事件。
 message TerminalEvent {
+  // 当前流消息承载的终端事件类型。
   oneof event {
-    TerminalSize size = 1;
-    TerminalSnapshot snapshot = 2;
-    bytes output = 3;
-    TerminalImage image = 4;
-    ImageSelector delete_image = 5;
-    ClipboardWrite clipboard_write = 6;
-    PromptState prompt = 7;
-    CommandResult command_finished = 8;
-    TerminalNotification notification = 9;
-    ShellMark shell_mark = 10;
-    TerminalExit exited = 11;
-    TerminalLeaseState lease = 12;
-    google.rpc.Status error = 13;
-    TerminalCreated created = 14;
+    TerminalSize size = 1; // 终端当前生效的尺寸。
+    TerminalSnapshot snapshot = 2; // 用于初始化或重置客户端屏幕的快照。
+    bytes output = 3; // 需要继续送入终端解码器的原始输出字节。
+    TerminalSnapshot history = 4; // 与指定快照代号关联的后续历史分段。
+    ClipboardWrite clipboard_write = 6; // 终端程序请求写入客户端剪贴板。
+    PromptState prompt = 7; // shell 提示符与编辑模式状态。
+    CommandResult command_finished = 8; // shell 中一次命令执行完成。
+    TerminalNotification notification = 9; // 终端程序请求展示的通知。
+    ShellMark shell_mark = 10; // shell 提示符或命令边界标记。
+    TerminalExit exited = 11; // 终端进程已退出。
+    TerminalControl control = 12; // 本次会话标识与当前尺寸控制方。
+    google.rpc.Status error = 13; // 单次终端操作的错误状态。
+    TerminalCreated created = 14; // 通过此流新建终端后的实体与状态修订信息。
   }
 }
 
+// 在建立终端流时新建的标签页与窗格状态。
 message TerminalCreated {
-  Tab tab = 1;
-  Pane pane = 2;
-  uint64 revision = 3;
+  Tab tab = 1; // 新建或分割后更新的标签页。
+  Pane pane = 2; // 本次启动的新终端窗格。
+  uint64 revision = 3; // 创建完成后的共享状态修订号。
 }
 
+// 终端 shell 进程退出时的状态。
 message TerminalExit {
-  optional int32 exit_code = 1;
+  optional int32 exit_code = 1; // 终端进程退出码；无法取得时不设置。
 }
 
-message TerminalLeaseState {
-  optional string holder = 1;
+// 终端流会话标识与尺寸、焦点报告和自动回复的控制归属。
+message TerminalControl {
+  string session = 1; // 首次通知提供本次会话标识；后续为空时保留已有值。
+  string leader = 2; // 当前控制方的会话标识；为空时表示没有控制方。
 }
 
+// 上传流中的开始、条目或内容消息；首条必须为 start。
 message UploadRequest {
+  // 当前上传消息承载的请求类型。
   oneof request {
-    UploadStart start = 1;
-    UploadEntry entry = 2;
-    bytes chunk = 3;
+    UploadStart start = 1; // 声明顶层名称与上传类型，仅用于首条消息。
+    UploadEntry entry = 2; // 目录上传中的下一个文件或子目录条目。
+    bytes chunk = 3; // 当前文件的后续内容，不得超过其声明大小。
   }
 }
 
+// 声明上传的顶层文件或目录；内容先写入暂存位置，成功后移至目标路径。
 message UploadStart {
-  optional string name = 1;
-  optional uint64 size = 2;
-  bool directory = 3;
+  optional string name = 1; // 顶层文件或目录的单个名称，不能包含路径分隔符。
+  optional uint64 size = 2; // 必须提供；文件上传时为字节数，目录上传时不用于内容计数。
+  bool directory = 3; // true 上传目录树，false 上传单个文件。
 }
 
+// 目录上传中的一个条目；父目录须先于子条目创建。
 message UploadEntry {
-  repeated string path = 1;
-  optional uint64 size = 2;
+  repeated string path = 1; // 相对顶层目录的路径分量，每项为单个名称且不能包含路径分隔符。
+  optional uint64 size = 2; // 文件大小，单位为字节；未设置时表示目录。
 }
 
+// 上传开始时返回的最终目标路径；上传是否成功以响应流结束状态为准。
 message UploadStarted {
-  optional string path = 1;
+  optional string path = 1; // 服务端保存上传内容的最终路径。
 }
 

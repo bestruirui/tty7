@@ -7,4 +7,4 @@ pub mod state;
 pub mod terminal;
 pub mod upload;
 pub use connection::Client;
-pub use tty7_proto::v1;
+pub use tty7_proto::{API_VERSION, v1};

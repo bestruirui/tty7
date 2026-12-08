@@ -4,79 +4,15 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use russh_sftp::client::SftpSession;
-use russh_sftp::protocol::{FileAttributes, OpenFlags};
+use russh_sftp::protocol::OpenFlags;
 use tokio::io::AsyncWriteExt;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SftpEntryKind {
-    File,
-    Dir,
-    Symlink,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SftpEntry {
-    pub name: String,
-    pub kind: SftpEntryKind,
-    pub permissions: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SftpOp {
-    Stat { path: String },
-    Mkdir { path: String },
-    RemoveFile { path: String },
-    Rename { from: String, to: String },
-    Chmod { path: String, mode: u32 },
-    Realpath { path: String },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SftpOpResult {
-    Done,
-    Stat(SftpEntry),
-    Link(String),
-}
 
 use crate::core::ssh::{ConnectionKey, SshConnection, SshManager};
 
 const CHUNK: usize = 256 * 1024;
 
 #[cfg(test)]
-use tty7_common::path_spelling::{remote_join, safe_local_name};
-
-pub fn remote_basename(path: &str) -> String {
-    let trimmed = path.trim_end_matches('/');
-    if trimmed.is_empty() {
-        return "/".to_string();
-    }
-    match trimmed.rfind('/') {
-        Some(idx) => trimmed[idx + 1..].to_string(),
-        None => trimmed.to_string(),
-    }
-}
-
-fn classify(attrs: &FileAttributes) -> SftpEntryKind {
-    if attrs.is_symlink() {
-        SftpEntryKind::Symlink
-    } else if attrs.is_dir() {
-        SftpEntryKind::Dir
-    } else {
-        SftpEntryKind::File
-    }
-}
-
-fn entry_from_attrs(name: &str, attrs: &FileAttributes) -> SftpEntry {
-    SftpEntry {
-        name: name.to_string(),
-        kind: classify(attrs),
-        permissions: attrs.permissions.unwrap_or(0),
-    }
-}
-
-struct SessionSlot {
-    inner: tokio::sync::Mutex<Option<CachedSession>>,
-}
+use tty7_common::path::{remote_join, safe_local_name};
 
 struct CachedSession {
     conn: Weak<SshConnection>,
@@ -84,7 +20,7 @@ struct CachedSession {
 }
 
 pub struct SftpManager {
-    sessions: Mutex<HashMap<ConnectionKey, Arc<SessionSlot>>>,
+    sessions: Mutex<HashMap<ConnectionKey, Arc<tokio::sync::Mutex<Option<CachedSession>>>>>,
 }
 
 impl SftpManager {
@@ -95,10 +31,15 @@ impl SftpManager {
         })
     }
 
-    pub fn list(&self, conn: &Arc<SshConnection>, path: &str) -> Result<Vec<SftpEntry>, String> {
-        SshManager::global().handle().block_on(async {
-            self.with_session(conn, |sftp| async move { list_dir(&sftp, path).await })
-                .await
+    pub fn list(&self, conn: &Arc<SshConnection>, path: &str) -> anyhow::Result<Vec<String>> {
+        self.op(conn, |sftp| async move {
+            Ok(sftp
+                .read_dir(path)
+                .await?
+                .into_iter()
+                .map(|entry| entry.file_name())
+                .filter(|name| name != "." && name != "..")
+                .collect())
         })
     }
 
@@ -108,39 +49,39 @@ impl SftpManager {
         path: &str,
         bytes: &[u8],
         on_progress: &(dyn Fn(u64) + Send + Sync),
-    ) -> Result<(), String> {
+    ) -> anyhow::Result<()> {
         SshManager::global().handle().block_on(async {
             self.with_session(conn, |sftp| async move {
                 let flags = OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::TRUNCATE;
-                let mut file = sftp
-                    .open_with_flags(path.to_string(), flags)
-                    .await
-                    .map_err(|e| format!("{e}"))?;
+                let mut file = sftp.open_with_flags(path.to_string(), flags).await?;
                 let mut written = 0u64;
                 for chunk in bytes.chunks(CHUNK) {
-                    file.write_all(chunk).await.map_err(|e| format!("{e}"))?;
+                    file.write_all(chunk).await?;
                     written += chunk.len() as u64;
                     on_progress(written);
                 }
-                file.flush().await.map_err(|e| format!("{e}"))?;
-                file.shutdown().await.map_err(|e| format!("{e}"))?;
+                file.flush().await?;
+                file.shutdown().await?;
                 Ok(())
             })
             .await
         })
     }
 
-    pub fn op(&self, conn: &Arc<SshConnection>, op: &SftpOp) -> Result<SftpOpResult, String> {
-        SshManager::global().handle().block_on(async {
-            self.with_session(conn, |sftp| async move { run_op(&sftp, op).await })
-                .await
-        })
-    }
-
-    async fn with_session<T, F, Fut>(&self, conn: &Arc<SshConnection>, f: F) -> Result<T, String>
+    pub fn op<T, F, Fut>(&self, conn: &Arc<SshConnection>, operation: F) -> anyhow::Result<T>
     where
         F: Fn(Arc<SftpSession>) -> Fut,
-        Fut: Future<Output = Result<T, String>>,
+        Fut: Future<Output = anyhow::Result<T>>,
+    {
+        SshManager::global()
+            .handle()
+            .block_on(self.with_session(conn, operation))
+    }
+
+    async fn with_session<T, F, Fut>(&self, conn: &Arc<SshConnection>, f: F) -> anyhow::Result<T>
+    where
+        F: Fn(Arc<SftpSession>) -> Fut,
+        Fut: Future<Output = anyhow::Result<T>>,
     {
         let sftp = self.session_for(conn).await?;
         match f(sftp).await {
@@ -154,25 +95,19 @@ impl SftpManager {
         }
     }
 
-    async fn session_for(&self, conn: &Arc<SshConnection>) -> Result<Arc<SftpSession>, String> {
+    async fn session_for(&self, conn: &Arc<SshConnection>) -> anyhow::Result<Arc<SftpSession>> {
         let slot = {
             let mut map = self.sessions.lock().unwrap();
-            map.entry(conn.key().clone())
-                .or_insert_with(|| {
-                    Arc::new(SessionSlot {
-                        inner: tokio::sync::Mutex::new(None),
-                    })
-                })
-                .clone()
+            map.entry(conn.key().clone()).or_default().clone()
         };
-        let mut guard = slot.inner.lock().await;
+        let mut guard = slot.lock().await;
         if let Some(cached) = guard.as_ref() {
             let same = cached.conn.upgrade().is_some_and(|c| Arc::ptr_eq(&c, conn));
             if same && conn.is_alive() {
                 return Ok(cached.sftp.clone());
             }
         }
-        let sftp = open_sftp(conn).await?;
+        let sftp = open_sftp(conn).await.map_err(anyhow::Error::msg)?;
         *guard = Some(CachedSession {
             conn: Arc::downgrade(conn),
             sftp: sftp.clone(),
@@ -185,16 +120,33 @@ impl SftpManager {
     }
 }
 
-fn is_transport_failure(msg: &str) -> bool {
-    const MARKERS: &[&str] = &[
-        "I/O:",
-        "Unexpected EOF",
-        "Timeout",
-        "Unexpected packet",
-        "SendError",
-        "RecvError",
-    ];
-    MARKERS.iter().any(|m| msg.contains(m))
+fn is_transport_failure(error: &anyhow::Error) -> bool {
+    use russh_sftp::client::error::Error;
+    use russh_sftp::protocol::StatusCode;
+    if let Some(error) = error.downcast_ref::<Error>() {
+        return match error {
+            Error::IO(_)
+            | Error::Timeout
+            | Error::UnexpectedPacket
+            | Error::UnexpectedBehavior(_) => true,
+            Error::Status(status) => matches!(
+                status.status_code,
+                StatusCode::NoConnection | StatusCode::ConnectionLost | StatusCode::BadMessage
+            ),
+            Error::Limited(_) => false,
+        };
+    }
+    error.downcast_ref::<std::io::Error>().is_some_and(|error| {
+        matches!(
+            error.kind(),
+            std::io::ErrorKind::BrokenPipe
+                | std::io::ErrorKind::ConnectionAborted
+                | std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::NotConnected
+                | std::io::ErrorKind::TimedOut
+                | std::io::ErrorKind::UnexpectedEof
+        )
+    })
 }
 
 #[cfg(not(test))]
@@ -379,65 +331,6 @@ impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for FirstPacketProb
     }
 }
 
-async fn list_dir(sftp: &SftpSession, path: &str) -> Result<Vec<SftpEntry>, String> {
-    let read_dir = sftp.read_dir(path).await.map_err(|e| format!("{e}"))?;
-    let mut out = Vec::new();
-    for entry in read_dir {
-        let name = entry.file_name();
-        if name == "." || name == ".." {
-            continue;
-        }
-        let attrs = entry.metadata();
-        out.push(entry_from_attrs(&name, &attrs));
-    }
-    Ok(out)
-}
-
-async fn run_op(sftp: &SftpSession, op: &SftpOp) -> Result<SftpOpResult, String> {
-    Ok(match op {
-        SftpOp::Stat { path } => {
-            let attrs = sftp
-                .metadata(path.clone())
-                .await
-                .map_err(|e| format!("{e}"))?;
-            SftpOpResult::Stat(entry_from_attrs(&remote_basename(path), &attrs))
-        }
-        SftpOp::Mkdir { path } => {
-            sftp.create_dir(path.clone())
-                .await
-                .map_err(|e| format!("{e}"))?;
-            SftpOpResult::Done
-        }
-        SftpOp::RemoveFile { path } => {
-            sftp.remove_file(path.clone())
-                .await
-                .map_err(|e| format!("{e}"))?;
-            SftpOpResult::Done
-        }
-        SftpOp::Rename { from, to } => {
-            sftp.rename(from.clone(), to.clone())
-                .await
-                .map_err(|e| format!("rename failed: {e}"))?;
-            SftpOpResult::Done
-        }
-        SftpOp::Chmod { path, mode } => {
-            let mut attrs = FileAttributes::empty();
-            attrs.permissions = Some(*mode);
-            sftp.set_metadata(path.clone(), attrs)
-                .await
-                .map_err(|e| format!("{e}"))?;
-            SftpOpResult::Done
-        }
-        SftpOp::Realpath { path } => {
-            let resolved = sftp
-                .canonicalize(path.clone())
-                .await
-                .map_err(|e| format!("{e}"))?;
-            SftpOpResult::Link(resolved)
-        }
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -497,14 +390,6 @@ mod tests {
     }
 
     #[test]
-    fn remote_basename_extracts_final_component() {
-        assert_eq!(remote_basename("/a/b/c"), "c");
-        assert_eq!(remote_basename("/a/b/"), "b");
-        assert_eq!(remote_basename("/"), "/");
-        assert_eq!(remote_basename("/项目/子"), "子");
-    }
-
-    #[test]
     fn safe_local_name_rejects_traversal_and_accepts_plain_names() {
         assert!(!safe_local_name(""));
         assert!(!safe_local_name("."));
@@ -521,43 +406,20 @@ mod tests {
 
     #[test]
     fn is_transport_failure_distinguishes_channel_from_logical_errors() {
-        assert!(is_transport_failure("I/O: broken pipe"));
-        assert!(is_transport_failure("rename failed: I/O: connection reset"));
-        assert!(is_transport_failure("Unexpected EOF on stream"));
-        assert!(is_transport_failure("Timeout"));
-        assert!(is_transport_failure("SendError: channel closed"));
-        assert!(!is_transport_failure("3: Permission denied"));
-        assert!(!is_transport_failure("2: No such file or directory"));
-        assert!(!is_transport_failure(
-            "remote path is a directory (enable recursive)"
+        use russh_sftp::client::error::Error;
+        use russh_sftp::protocol::{Status, StatusCode};
+        assert!(is_transport_failure(&Error::Timeout.into()));
+        assert!(is_transport_failure(
+            &std::io::Error::from(std::io::ErrorKind::BrokenPipe).into()
         ));
-    }
-
-    #[test]
-    fn classify_prefers_symlink_over_regular_bit() {
-        let mut link = FileAttributes::empty();
-        link.permissions = Some(0o120777);
-        assert_eq!(classify(&link), SftpEntryKind::Symlink);
-
-        let mut dir = FileAttributes::empty();
-        dir.permissions = Some(0o040755);
-        assert_eq!(classify(&dir), SftpEntryKind::Dir);
-
-        let mut file = FileAttributes::empty();
-        file.permissions = Some(0o100644);
-        assert_eq!(classify(&file), SftpEntryKind::File);
-
-        assert_eq!(classify(&FileAttributes::empty()), SftpEntryKind::File);
-    }
-
-    #[test]
-    fn entry_from_attrs_maps_fields() {
-        let mut attrs = FileAttributes::empty();
-        attrs.mtime = Some(1_700_000_000);
-        attrs.permissions = Some(0o100644);
-        let e = entry_from_attrs("readme", &attrs);
-        assert_eq!(e.name, "readme");
-        assert_eq!(e.kind, SftpEntryKind::File);
-        assert_eq!(e.permissions, 0o100644);
+        for status_code in [StatusCode::NoSuchFile, StatusCode::PermissionDenied] {
+            let error = Error::Status(Status {
+                id: 0,
+                status_code,
+                error_message: "Timeout".into(),
+                language_tag: String::new(),
+            });
+            assert!(!is_transport_failure(&error.into()));
+        }
     }
 }

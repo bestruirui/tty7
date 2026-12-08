@@ -8,8 +8,8 @@ use gpui::{Axis, Entity, InteractiveElement as _, prelude::*, px};
 use crate::terminal::view::TerminalView;
 use crate::ui::pending_pane::PendingPane;
 
-const MIN_RATIO: f32 = 0.1;
-const MAX_RATIO: f32 = 0.9;
+const MIN_RATIO: f32 = 0.05;
+const MAX_RATIO: f32 = 0.95;
 const DIVIDER_THICKNESS: f32 = 5.;
 
 /// How opaque a dragged (lifted) pane's terminal paints, blended toward the
@@ -37,10 +37,10 @@ impl PartialEq for PaneSlot {
 }
 
 impl PaneSlot {
-    pub fn pane_id(&self, cx: &App) -> Option<uuid::Uuid> {
+    pub fn pane_id(&self, cx: &App) -> uuid::Uuid {
         match self {
-            PaneSlot::Ready(view) => Some(view.read(cx).pane_id),
-            PaneSlot::Connecting(pending) => Some(pending.read(cx).pane_id()),
+            PaneSlot::Ready(view) => view.read(cx).pane_id,
+            PaneSlot::Connecting(pending) => pending.read(cx).pane_id(),
         }
     }
 
@@ -179,7 +179,7 @@ impl<L: Clone> Pane<L> {
             axis,
             a: Box::new(a),
             b: Box::new(b),
-            ratio: Rc::new(Cell::new(ratio.clamp(MIN_RATIO, MAX_RATIO))),
+            ratio: Rc::new(Cell::new(ratio)),
             dragging: Rc::new(Cell::new(false)),
         }
     }
@@ -396,7 +396,7 @@ impl<L: Clone> Pane<L> {
             Pane::Split {
                 axis, a, b, ratio, ..
             } => {
-                let r = ratio.get().clamp(MIN_RATIO, MAX_RATIO);
+                let r = ratio.get();
                 match axis {
                     Axis::Horizontal => {
                         let aw = area.w * r;
@@ -672,7 +672,7 @@ impl Pane<PaneSlot> {
                 dragging,
             } => {
                 let row = *axis == Axis::Horizontal;
-                let r = ratio.get().clamp(MIN_RATIO, MAX_RATIO);
+                let r = ratio.get();
 
                 // At rest the split is a v4 hairline in the divider tone — the
                 // line between two panes that already carry their own content,
@@ -872,19 +872,12 @@ mod tests {
     }
 
     #[test]
-    fn split_node_clamps_restored_ratio_into_legal_band() {
-        for (given, expected) in [
-            (0.0, MIN_RATIO),
-            (-1.0, MIN_RATIO),
-            (1.0, MAX_RATIO),
-            (7.5, MAX_RATIO),
-            (0.3, 0.3),
-        ] {
-            let node = TestPane::split_node(Axis::Vertical, given, Pane::Leaf(1), Pane::Leaf(2));
-            match &node {
-                Pane::Split { ratio, .. } => assert_eq!(ratio.get(), expected),
-                _ => unreachable!(),
-            }
+    fn split_geometry_preserves_server_ratios() {
+        for ratio in [0.05, 0.07, 0.3, 0.93, 0.95] {
+            let node = TestPane::split_node(Axis::Vertical, ratio, Pane::Leaf(1), Pane::Leaf(2));
+            let rects = node.leaf_rects();
+            assert_eq!(rects[0].1.h, ratio);
+            assert_eq!(rects[1].1.y, ratio);
         }
     }
 

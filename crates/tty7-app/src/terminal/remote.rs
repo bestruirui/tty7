@@ -1,43 +1,41 @@
 use std::borrow::Cow;
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::io::{Cursor, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-pub(crate) use super::notifications::notify_desktop_for_pane;
 use super::size::TermSize;
 use crate::core::ssh::SshSpec;
-use crate::terminal::command_cursor::{CommandCursorStyle, CommandMark};
-use alacritty_terminal::event::{Event as AlacEvent, EventListener};
-use alacritty_terminal::sync::FairMutex;
-use alacritty_terminal::term::{Config, Term};
-use alacritty_terminal::vte::ansi;
-use tty7_client::v1::{self as rpc, terminal_event, terminal_input, terminal_replay_event};
+use parking_lot::Mutex as TerminalMutex;
+use tty7_client::v1::{self as rpc, terminal_event, terminal_input};
+use tty7_ghostty::*;
 
-#[derive(Clone)]
-pub struct EventProxy {
-    tx: smol::channel::Sender<AlacEvent>,
-    replaying: Arc<AtomicBool>,
+pub enum Event {
+    Wakeup,
+    Title(String),
+    Bell,
+    Exit,
 }
-impl EventListener for EventProxy {
-    fn send_event(&self, event: AlacEvent) {
-        if matches!(event, AlacEvent::Title(_) | AlacEvent::ResetTitle) {
-            return;
+
+struct OutputCallbacks(
+    smol::channel::Sender<Event>,
+    Arc<TerminalMutex<RenderState>>,
+);
+impl Callbacks for OutputCallbacks {
+    fn bell(&mut self) {
+        let _ = self.0.try_send(Event::Bell);
+    }
+    unsafe fn render_hold(&mut self, terminal: GhosttyTerminal, held: bool) {
+        if let Err(error) = unsafe { self.1.lock().hold(terminal, held) } {
+            log::warn!("terminal render hold: {error}");
         }
-        if self.replaying.load(Ordering::Relaxed)
-            && matches!(
-                event,
-                AlacEvent::PtyWrite(_)
-                    | AlacEvent::ColorRequest(..)
-                    | AlacEvent::TextAreaSizeRequest(_)
-                    | AlacEvent::ClipboardStore(..)
-                    | AlacEvent::ClipboardLoad(..)
-                    | AlacEvent::Bell
-            )
-        {
-            return;
-        }
-        let _ = self.tx.try_send(event);
+    }
+}
+
+struct SnapshotInput(Arc<Mutex<Cursor<Vec<u8>>>>);
+impl Read for SnapshotInput {
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().read(bytes)
     }
 }
 
@@ -111,10 +109,6 @@ impl PaneRoute {
         }
     }
 
-    pub fn is_local(&self) -> bool {
-        matches!(self, PaneRoute::Local)
-    }
-
     pub(crate) async fn client(&self) -> anyhow::Result<tty7_client::Client> {
         Ok(match self {
             Self::Local => tty7_client::Client::local().await?,
@@ -125,9 +119,10 @@ impl PaneRoute {
 }
 
 pub struct RemoteTerminal {
-    pub term: Arc<FairMutex<Term<EventProxy>>>,
-    pub events: smol::channel::Receiver<AlacEvent>,
-    pub palette: [ansi::Rgb; 256],
+    pub term: Arc<TerminalMutex<Terminal>>,
+    pub(super) render_state: Arc<TerminalMutex<RenderState>>,
+    pub(super) animation_clock: std::time::Instant,
+    pub events: smol::channel::Receiver<Event>,
     pub exited: bool,
     size: TermSize,
     cell: (u16, u16),
@@ -136,42 +131,39 @@ pub struct RemoteTerminal {
     commands: Arc<Mutex<Vec<rpc::CommandResult>>>,
     notes: Arc<Mutex<Vec<rpc::TerminalNotification>>>,
     clipboard: Arc<Mutex<VecDeque<rpc::ClipboardWrite>>>,
-    lease: Arc<Mutex<Option<String>>>,
+    control: Arc<Mutex<rpc::TerminalControl>>,
     input: tokio::sync::mpsc::UnboundedSender<rpc::TerminalInput>,
     task: tokio::task::JoinHandle<()>,
     closed: Arc<AtomicBool>,
     child_exited: Arc<AtomicBool>,
-    images: crate::terminal::images::ImageStore,
-    proxy: EventProxy,
+    notifier: smol::channel::Sender<Event>,
     initial_agent: Mutex<bool>,
-    local_conpty: bool,
-    color_updates: Arc<AtomicBool>,
     reattached: bool,
+    pub(super) generation: Arc<std::sync::atomic::AtomicU64>,
+    history_pending: Arc<AtomicBool>,
+    history_finished: Arc<AtomicBool>,
 }
 
 impl RemoteTerminal {
     #[cfg(test)]
     pub(crate) fn quiet(
         id: uuid::Uuid,
-        config: Config,
     ) -> (
         Self,
         tokio::sync::mpsc::UnboundedReceiver<rpc::TerminalInput>,
     ) {
-        let (tx, events) = smol::channel::unbounded();
-        let proxy = EventProxy {
-            tx,
-            replaying: Arc::new(AtomicBool::new(false)),
-        };
-        let size = TermSize::new(80, 24);
+        let (notifier, events) = smol::channel::unbounded();
         let (input, receiver) = tokio::sync::mpsc::unbounded_channel();
+        let mut terminal = Terminal::new(80, 24).unwrap();
+        terminal.write(b"\x1b[2 q");
         (
             Self {
-                term: Arc::new(FairMutex::new(Term::new(config, &size, proxy.clone()))),
+                term: Arc::new(TerminalMutex::new(terminal)),
+                render_state: Arc::new(TerminalMutex::new(RenderState::new().unwrap())),
+                animation_clock: std::time::Instant::now(),
                 events,
-                palette: super::palette::build(),
                 exited: false,
-                size,
+                size: TermSize::new(80, 24),
                 cell: (8, 16),
                 pane: Arc::new(Mutex::new(rpc::Pane {
                     id: Some(id.to_string()),
@@ -181,28 +173,26 @@ impl RemoteTerminal {
                 commands: Default::default(),
                 notes: Default::default(),
                 clipboard: Default::default(),
-                lease: Default::default(),
+                control: Default::default(),
                 input,
                 task: crate::core::server::runtime().spawn(std::future::pending()),
                 closed: Default::default(),
                 child_exited: Default::default(),
-                images: crate::terminal::images::ImageStore::new(),
-                proxy,
+                notifier,
                 initial_agent: Mutex::new(false),
-                local_conpty: cfg!(windows),
-                color_updates: Default::default(),
                 reattached: false,
+                generation: Default::default(),
+                history_pending: Default::default(),
+                history_finished: Default::default(),
             },
             receiver,
         )
     }
-
     pub async fn attach_on(
         mut client: tty7_client::Client,
         route: &PaneRoute,
         size: TermSize,
         pane: rpc::Pane,
-        config: Config,
     ) -> anyhow::Result<Self> {
         let session = tty7_client::terminal::Session::open(
             &mut client,
@@ -212,201 +202,211 @@ impl RemoteTerminal {
                 allow_remote_clipboard_write: route
                     .spec()
                     .is_none_or(|spec| spec.remote_clipboard_write),
+                size: Some(rpc::TerminalSize {
+                    cols: Some(size.cols as u32),
+                    rows: Some(size.rows as u32),
+                    cell_w: 8,
+                    cell_h: 16,
+                }),
+                resumed: true,
             },
         )
         .await?;
-        Ok(Self::from_session(session, route, size, pane, config))
+        Self::from_session(session, size, pane)
     }
 
     pub(crate) fn from_session(
         session: tty7_client::terminal::Session,
-        route: &PaneRoute,
         size: TermSize,
         pane: rpc::Pane,
-        config: Config,
-    ) -> Self {
+    ) -> anyhow::Result<Self> {
         let reattached = session.created.is_none();
-        let (tx, events) = smol::channel::unbounded();
-        let proxy = EventProxy {
-            tx,
-            replaying: Arc::new(AtomicBool::new(reattached)),
-        };
-        let term = Arc::new(FairMutex::new(Term::new(config, &size, proxy.clone())));
+        let (notifier, events) = smol::channel::unbounded();
+        let source = Arc::new(Mutex::new(Cursor::new(session.snapshot.data)));
+        let mut terminal = SnapshotDecoder::new(SnapshotInput(source.clone()))?.ready()?;
+        for _ in 0..session.snapshot.records {
+            terminal.decode_next()?;
+        }
+        let render_state = Arc::new(TerminalMutex::new(RenderState::new()?));
+        unsafe {
+            render_state.lock().hold(
+                terminal.as_raw(),
+                terminal.mode(GHOSTTY_MODE_SYNCHRONIZED_OUTPUT)?,
+            )?;
+        }
+        terminal.set_callbacks(OutputCallbacks(notifier.clone(), render_state.clone()))?;
+        let term = Arc::new(TerminalMutex::new(terminal));
         let prompt = Arc::new(Mutex::new(rpc::PromptState::default()));
         let commands = Arc::new(Mutex::new(Vec::new()));
         let notes = Arc::new(Mutex::new(Vec::new()));
         let clipboard = Arc::new(Mutex::new(VecDeque::new()));
-        let lease = Arc::new(Mutex::new(None));
+        let control = Arc::new(Mutex::new(rpc::TerminalControl::default()));
         let closed = Arc::new(AtomicBool::new(false));
         let child_exited = Arc::new(AtomicBool::new(false));
-        let images = crate::terminal::images::ImageStore::new();
-        let color_updates = Arc::new(AtomicBool::new(false));
+        let generation = Arc::new(std::sync::atomic::AtomicU64::new(
+            session.snapshot.generation,
+        ));
+        let history_pending = Arc::new(AtomicBool::new(false));
+        let history_finished = Arc::new(AtomicBool::new(false));
         let (input, mut outgoing) = tokio::sync::mpsc::unbounded_channel::<rpc::TerminalInput>();
         let task = {
-            let color_updates = color_updates.clone();
+            let render_state = render_state.clone();
             let (
                 term,
-                proxy,
                 prompt,
                 commands,
                 notes,
                 clipboard,
-                lease,
+                control,
                 closed,
                 child_exited,
-                images,
+                notifier,
+                generation,
+                history_pending,
+                history_finished,
             ) = (
                 term.clone(),
-                proxy.clone(),
                 prompt.clone(),
                 commands.clone(),
                 notes.clone(),
                 clipboard.clone(),
-                lease.clone(),
+                control.clone(),
                 closed.clone(),
                 child_exited.clone(),
-                images.clone(),
+                notifier.clone(),
+                generation.clone(),
+                history_pending.clone(),
+                history_finished.clone(),
             );
             tokio::spawn(async move {
-                let mut parser: ansi::Processor = ansi::Processor::new();
-                let mut modes = tty7_common::term_modes::TerminalModes::new();
-                let mut cursor = CommandCursorStyle::default();
                 let mut incoming = session.events;
-                let mut queued = VecDeque::from([rpc::TerminalEvent {
-                    event: Some(terminal_event::Event::Snapshot(session.snapshot)),
-                }]);
                 loop {
-                    let event = if let Some(event) = queued.pop_front() {
-                        event
-                    } else {
-                        tokio::select! {
-                            input = outgoing.recv() => {
-                                let Some(input) = input else { break };
-                                if session.input.send(input).await.is_err() { break; }
-                                continue;
+                    let hold_remaining = render_state.lock().hold_remaining();
+                    let event = tokio::select! {
+                        _ = async {
+                            match hold_remaining {
+                                Some(delay) => tokio::time::sleep(delay).await,
+                                None => std::future::pending::<()>().await,
                             }
-                            event = incoming.message() => match event {
-                                Ok(Some(event)) => event,
-                                Ok(None) => break,
-                                Err(error) => { log::warn!("terminal connection ended: {error}"); break; }
+                        } => {
+                            let mut terminal = term.lock();
+                            if let Err(error) = render_state.lock().update(&mut terminal) {
+                                log::warn!("terminal render hold: {error}");
                             }
+                            let _ = notifier.try_send(Event::Wakeup);
+                            continue;
+                        }
+                        input = outgoing.recv() => {
+                            let Some(input) = input else { break };
+                            if session.input.send(input).await.is_err() { break; }
+                            continue;
+                        }
+                        event = incoming.message() => match event {
+                            Ok(Some(event)) => event,
+                            Ok(None) => break,
+                            Err(error) => { log::warn!("terminal connection ended: {error}"); break; }
                         }
                     };
-                    match event.event.unwrap() {
-                        terminal_event::Event::Snapshot(snapshot) => {
-                            proxy.replaying.store(reattached, Ordering::Relaxed);
-                            for event in snapshot.events {
-                                let event = match event.event.unwrap() {
-                                    terminal_replay_event::Event::Output(bytes) => {
-                                        terminal_event::Event::Output(bytes)
-                                    }
-                                    terminal_replay_event::Event::Size(size) => {
-                                        terminal_event::Event::Size(size)
-                                    }
-                                    terminal_replay_event::Event::ShellMark(mark) => {
-                                        terminal_event::Event::ShellMark(mark)
-                                    }
-                                    terminal_replay_event::Event::Image(image) => {
-                                        terminal_event::Event::Image(image)
-                                    }
-                                    terminal_replay_event::Event::DeleteImage(image) => {
-                                        terminal_event::Event::DeleteImage(image)
-                                    }
-                                };
-                                queued.push_back(rpc::TerminalEvent { event: Some(event) });
-                            }
-                        }
-                        terminal_event::Event::Output(bytes) => {
-                            modes.feed(&bytes);
-                            color_updates.store(
-                                modes.is_on(tty7_common::term_modes::COLOR_SCHEME_UPDATES),
-                                Ordering::Relaxed,
-                            );
-                            for query in modes.take_queries() {
-                                if matches!(query, tty7_common::term_modes::Query::ColorScheme) {
-                                    proxy.send_event(super::color_scheme::query_reply());
+                    let result = (|| -> Result<(), Error> {
+                        match event.event.unwrap() {
+                            terminal_event::Event::Snapshot(snapshot) => {
+                                *source.lock().unwrap() = Cursor::new(snapshot.data);
+                                let mut restored =
+                                    SnapshotDecoder::new(SnapshotInput(source.clone()))?.ready()?;
+                                for _ in 0..snapshot.records {
+                                    restored.decode_next()?;
                                 }
-                            }
-                            parser.advance(&mut *term.lock(), &bytes);
-                        }
-                        terminal_event::Event::Size(size) => {
-                            term.lock().resize(TermSize::new(
-                                size.cols.unwrap() as usize,
-                                size.rows.unwrap() as usize,
-                            ));
-                        }
-                        terminal_event::Event::ShellMark(mark) => {
-                            match rpc::ShellMark::try_from(mark).unwrap() {
-                                rpc::ShellMark::CommandStart => {
-                                    cursor.apply(&mut *term.lock(), CommandMark::Started)
+                                restored.set_callbacks(OutputCallbacks(
+                                    notifier.clone(),
+                                    render_state.clone(),
+                                ))?;
+                                let mut terminal = term.lock();
+                                let mut state = render_state.lock();
+                                let held = restored.mode(GHOSTTY_MODE_SYNCHRONIZED_OUTPUT)?;
+                                if !held || state.hold_remaining().is_none() {
+                                    *state = RenderState::new()?;
+                                    unsafe {
+                                        state.hold(restored.as_raw(), held)?;
+                                    }
                                 }
-                                rpc::ShellMark::CommandEnd => {
-                                    cursor.apply(&mut *term.lock(), CommandMark::Finished)
+                                *terminal = restored;
+                                generation.store(snapshot.generation, Ordering::Release);
+                                history_pending.store(false, Ordering::Release);
+                                history_finished.store(false, Ordering::Release);
+                            }
+                            terminal_event::Event::History(part) => {
+                                if part.generation != generation.load(Ordering::Acquire) {
+                                    return Ok(());
                                 }
-                                rpc::ShellMark::PromptStart | rpc::ShellMark::PromptEnd => {}
-                                rpc::ShellMark::Unspecified => unreachable!(),
+                                source.lock().unwrap().get_mut().extend(part.data);
+                                let mut terminal = term.lock();
+                                for _ in 0..part.records.max(1) {
+                                    if !terminal.decode_next()? {
+                                        history_finished.store(true, Ordering::Release);
+                                        break;
+                                    }
+                                }
+                                history_pending.store(false, Ordering::Release);
                             }
-                        }
-                        terminal_event::Event::Prompt(value) => *prompt.lock().unwrap() = value,
-                        terminal_event::Event::CommandFinished(value) => {
-                            commands.lock().unwrap().push(value)
-                        }
-                        terminal_event::Event::Notification(value) => {
-                            notes.lock().unwrap().push(value)
-                        }
-                        terminal_event::Event::ClipboardWrite(value) => {
-                            clipboard.lock().unwrap().push_back(value)
-                        }
-                        terminal_event::Event::Lease(value) => {
-                            *lease.lock().unwrap() = value.holder
-                        }
-                        terminal_event::Event::Exited(_) => {
-                            child_exited.store(true, Ordering::Release);
-                            break;
-                        }
-                        terminal_event::Event::Error(error) => {
-                            log::warn!("terminal operation failed: {}", error.message)
-                        }
-                        terminal_event::Event::Image(image) => {
-                            let mut image = image;
-                            if let Some((data, width_px, height_px)) =
-                                crate::terminal::images::decode(&mut image)
-                            {
-                                use alacritty_terminal::grid::Dimensions;
-                                let grid = term.lock();
-                                images.place(crate::terminal::images::PlacedImage {
-                                    data,
-                                    anchor_row: grid.grid().history_size() as i64
-                                        + grid.grid().cursor.point.line.0 as i64,
-                                    anchor_col: grid.grid().cursor.point.column.0,
-                                    width_px,
-                                    height_px,
-                                    cols: image.cols,
-                                    rows: image.rows,
-                                    id: image.id,
-                                    placement: image.placement,
-                                    painted: Arc::new(AtomicBool::new(false)),
-                                });
+                            terminal_event::Event::Output(bytes) => term.lock().write(&bytes),
+                            terminal_event::Event::Size(size) => term.lock().resize(
+                                size.cols.unwrap() as u16,
+                                size.rows.unwrap() as u16,
+                                size.cell_w,
+                                size.cell_h,
+                            )?,
+                            terminal_event::Event::Prompt(value) => *prompt.lock().unwrap() = value,
+                            terminal_event::Event::CommandFinished(value) => {
+                                commands.lock().unwrap().push(value)
                             }
+                            terminal_event::Event::Notification(value) => {
+                                notes.lock().unwrap().push(value)
+                            }
+                            terminal_event::Event::ClipboardWrite(value) => {
+                                clipboard.lock().unwrap().push_back(value)
+                            }
+                            terminal_event::Event::Control(value) => {
+                                let mut control = control.lock().unwrap();
+                                if !value.session.is_empty() {
+                                    control.session = value.session;
+                                }
+                                control.leader = value.leader;
+                            }
+                            terminal_event::Event::Exited(_) => {
+                                child_exited.store(true, Ordering::Release)
+                            }
+                            terminal_event::Event::Error(error) => {
+                                log::warn!("terminal operation failed: {}", error.message)
+                            }
+                            terminal_event::Event::ShellMark(_)
+                            | terminal_event::Event::Created(_) => {}
                         }
-                        terminal_event::Event::DeleteImage(image) => images.delete(&image),
-                        terminal_event::Event::Created(_) => {
-                            unreachable!("creation result precedes the snapshot")
-                        }
+                        Ok(())
+                    })();
+                    if let Err(error) = result {
+                        log::warn!("terminal decode failed: {error}");
+                        break;
                     }
-                    if queued.is_empty() {
-                        proxy.replaying.store(false, Ordering::Relaxed);
+                    let _ = notifier.try_send(Event::Wakeup);
+                    if child_exited.load(Ordering::Acquire) {
+                        break;
                     }
-                    proxy.send_event(AlacEvent::Wakeup);
+                }
+                {
+                    let mut terminal = term.lock();
+                    if let Err(error) = render_state.lock().release_hold(&mut terminal) {
+                        log::warn!("terminal render hold: {error}");
+                    }
                 }
                 closed.store(true, Ordering::Release);
-                proxy.send_event(AlacEvent::Exit);
+                let _ = notifier.try_send(Event::Exit);
             })
         };
-        Self {
+        Ok(Self {
             term,
+            render_state,
+            animation_clock: std::time::Instant::now(),
             events,
-            palette: super::palette::build(),
             exited: false,
             size,
             cell: (8, 16),
@@ -415,29 +415,33 @@ impl RemoteTerminal {
             commands,
             notes,
             clipboard,
-            lease,
+            control,
             input,
             task,
             closed,
             child_exited,
-            images,
-            proxy,
+            notifier,
             initial_agent: Mutex::new(true),
-            local_conpty: route.is_local() && cfg!(windows),
-            color_updates,
             reattached,
-        }
+            generation,
+            history_pending,
+            history_finished,
+        })
     }
 
     pub fn update_pane(&self, pane: &rpc::Pane) {
         *self.pane.lock().unwrap() = pane.clone();
-        let _ = self.proxy.tx.try_send(AlacEvent::Title(
+        let _ = self.notifier.try_send(Event::Title(
             pane.terminal_title.clone().unwrap_or_default(),
         ));
-        self.proxy.send_event(AlacEvent::Wakeup);
+        let _ = self.notifier.try_send(Event::Wakeup);
     }
     pub fn detach_link(&mut self) {
         self.task.abort();
+        let mut terminal = self.term.lock();
+        if let Err(error) = self.render_state.lock().release_hold(&mut terminal) {
+            log::warn!("terminal render hold: {error}");
+        }
         self.exited = true;
     }
     pub fn poll_exited(&mut self) {
@@ -445,11 +449,6 @@ impl RemoteTerminal {
     }
     pub fn child_exited(&self) -> bool {
         self.child_exited.load(Ordering::Acquire)
-    }
-    pub fn apply_user_config(&self, config: &crate::core::config::Config) {
-        self.term
-            .lock()
-            .set_options(terminal_config_from_user(config));
     }
     pub fn reattached(&self) -> bool {
         self.reattached
@@ -459,6 +458,28 @@ impl RemoteTerminal {
             payload: Some(terminal_input::Payload::Input(bytes.into().into_owned())),
         });
     }
+    pub fn focus(&self, focused: bool) {
+        let _ = self.input.send(rpc::TerminalInput {
+            payload: Some(terminal_input::Payload::Focus(focused)),
+        });
+    }
+    pub fn paste(&self, data: Vec<u8>) {
+        let _ = self.input.send(rpc::TerminalInput {
+            payload: Some(terminal_input::Payload::Paste(data)),
+        });
+    }
+    pub fn load_history(&self) {
+        if self.history_finished.load(Ordering::Acquire)
+            || self.history_pending.swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+        let _ = self.input.send(rpc::TerminalInput {
+            payload: Some(terminal_input::Payload::History(
+                self.generation.load(Ordering::Acquire),
+            )),
+        });
+    }
     pub fn resize(&mut self, size: TermSize, cell_w: u16, cell_h: u16) {
         if self.size == size && self.cell == (cell_w, cell_h) {
             return;
@@ -466,7 +487,7 @@ impl RemoteTerminal {
         self.size = size;
         self.cell = (cell_w, cell_h);
         let _ = self.input.send(rpc::TerminalInput {
-            payload: Some(terminal_input::Payload::Resize(rpc::TerminalSize {
+            payload: Some(terminal_input::Payload::PreferredSize(rpc::TerminalSize {
                 cols: Some(size.cols as u32),
                 rows: Some(size.rows as u32),
                 cell_w: cell_w as u32,
@@ -475,19 +496,20 @@ impl RemoteTerminal {
         });
     }
     pub fn size(&self) -> TermSize {
-        self.size
+        let (cols, rows) = self.term.lock().size().unwrap();
+        TermSize::new(cols as usize, rows as usize)
     }
     pub fn title(&self) -> Option<String> {
         self.pane.lock().unwrap().terminal_title.clone()
     }
-    pub fn shell(&self) -> Option<rpc::ShellLaunch> {
+    pub fn shell(&self) -> Option<rpc::ShellInfo> {
         self.pane.lock().unwrap().shell.clone()
     }
-    pub fn foreground_cwd(&self) -> Option<PathBuf> {
-        self.pane.lock().unwrap().cwd.clone().map(Into::into)
+    pub fn cwd(&self) -> Option<String> {
+        self.pane.lock().unwrap().cwd.clone()
     }
-    pub fn remote_context(&self) -> Option<rpc::RemoteSession> {
-        self.pane.lock().unwrap().remote.clone()
+    pub fn display_cwd(&self) -> Option<String> {
+        self.pane.lock().unwrap().display_cwd.clone()
     }
     pub fn foreground_agent(&self) -> Option<rpc::AgentKind> {
         self.pane
@@ -495,7 +517,8 @@ impl RemoteTerminal {
             .unwrap()
             .agent
             .as_ref()
-            .and_then(|agent| agent.kind.and_then(|kind| kind.try_into().ok()))
+            .and_then(|agent| agent.kind)
+            .map(|kind| kind.try_into().unwrap())
     }
     pub fn agent_session(&self) -> Option<rpc::AgentState> {
         self.pane.lock().unwrap().agent.clone()
@@ -504,7 +527,7 @@ impl RemoteTerminal {
         if std::mem::replace(&mut *self.initial_agent.lock().unwrap(), false) {
             Some(
                 self.agent_session()
-                    .and_then(|agent| agent.status.and_then(|status| status.try_into().ok())),
+                    .map(|agent| agent.status.unwrap().try_into().unwrap()),
             )
         } else {
             None
@@ -512,9 +535,6 @@ impl RemoteTerminal {
     }
     pub fn at_prompt(&self) -> bool {
         self.prompt.lock().unwrap().at_prompt
-    }
-    pub fn shell_vi_mode(&self) -> bool {
-        self.prompt.lock().unwrap().vi_mode
     }
     pub fn busy(&self) -> Option<bool> {
         self.pane.lock().unwrap().busy
@@ -528,48 +548,24 @@ impl RemoteTerminal {
     pub fn pop_clipboard_write(&self) -> Option<rpc::ClipboardWrite> {
         self.clipboard.lock().unwrap().pop_front()
     }
-    pub fn images(&self) -> crate::terminal::images::ImageStore {
-        self.images.clone()
-    }
-    pub fn leased_by(&self) -> Option<String> {
-        self.lease.lock().unwrap().clone()
+    pub fn size_taken(&self) -> bool {
+        let control = self.control.lock().unwrap();
+        control.leader != control.session
     }
     pub fn take_back(&self) {
         let _ = self.input.send(rpc::TerminalInput {
-            payload: Some(terminal_input::Payload::Lease(rpc::TerminalLeaseRequest {
-                request: Some(rpc::terminal_lease_request::Request::TakeBack(
-                    Default::default(),
-                )),
+            payload: Some(terminal_input::Payload::Resize(rpc::TerminalSize {
+                cols: Some(self.size.cols as u32),
+                rows: Some(self.size.rows as u32),
+                cell_w: self.cell.0 as u32,
+                cell_h: self.cell.1 as u32,
             })),
         });
-    }
-    pub(super) fn is_local_conpty(&self) -> bool {
-        self.local_conpty
-    }
-    pub(super) fn color_scheme_updates(&self) -> bool {
-        self.color_updates.load(Ordering::Relaxed)
     }
 }
 
 impl Drop for RemoteTerminal {
     fn drop(&mut self) {
         self.task.abort();
-    }
-}
-
-pub(crate) fn terminal_config_from_user(user_config: &crate::core::config::Config) -> Config {
-    Config {
-        scrolling_history: user_config.scrollback_limit,
-        default_cursor_style: ansi::CursorStyle {
-            shape: match user_config.cursor_style {
-                crate::core::config::CursorStyle::Block => ansi::CursorShape::Block,
-                crate::core::config::CursorStyle::Bar => ansi::CursorShape::Beam,
-                crate::core::config::CursorStyle::Underline => ansi::CursorShape::Underline,
-            },
-            blinking: user_config.cursor_blink,
-        },
-        semantic_escape_chars: user_config.word_separators.clone(),
-        kitty_keyboard: true,
-        ..Config::default()
     }
 }

@@ -35,18 +35,10 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsReplace => "置き換え",
         L10nKey::SettingsNoActionsMatch => "「{query}」に一致する操作はありません",
         L10nKey::SettingsSearchShortcuts => "操作またはキーを検索",
-        L10nKey::SettingsHostsDesc => {
-            "最近使ったホスト。検索すると保存済みのすべてのホストを探せます。"
-        }
         L10nKey::SettingsAddHost => "ホストを追加",
         L10nKey::SettingsNoHostsMatch => "「{query}」に一致するホストはありません",
-        L10nKey::SettingsHostsFromFiles => "{files} か所から {count} 台のホスト",
-        L10nKey::SettingsMoreHosts => "ほかに {count} 台のホスト",
-        L10nKey::SettingsShowRecentOnly => "最近のみ表示",
         L10nKey::SettingsShowAll => "すべて表示",
         L10nKey::SettingsUnsaved => "未保存",
-        L10nKey::SettingsNever => "未使用",
-        L10nKey::SettingsConnectInNewTab => "新しいタブで接続",
         L10nKey::SettingsCopied => "コピーしました",
         L10nKey::SettingsNavMobile => "モバイル",
         L10nKey::SettingsMobileAccess => "スマートフォンからのアクセスを許可",
@@ -97,6 +89,10 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsStoredInTty7 => "tty7 の設定に保存",
         L10nKey::SettingsClickAgainToRemove => "もう一度クリックで削除",
         L10nKey::SettingsRemoveHost => "ホストを削除",
+        L10nKey::SshTestConnection => "接続をテスト",
+        L10nKey::SshTestingConnection => "テスト中…",
+        L10nKey::SshConnectionTestPassed => "接続成功",
+        L10nKey::SshConnectionTestFailed => "接続失敗: {error}",
         L10nKey::SettingsEditHost => "編集",
         L10nKey::SettingsLive => "接続中",
         L10nKey::SettingsPressKeysShort => "キーを押してください…",
@@ -138,8 +134,6 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SearchTheme => "検索…",
         L10nKey::SearchWorkspacesAndMachines => "ワークスペース、タブ、マシンを検索…",
         L10nKey::SearchFind => "検索…",
-        L10nKey::SearchMatchCase => "大文字と小文字を区別",
-        L10nKey::SearchUseRegex => "正規表現を使用",
         L10nKey::HomeNewTab => "新規タブ",
         L10nKey::HomeReopenClosedTab => "閉じたタブをもう一度開く",
         L10nKey::HomeSwitchWorkspace => "ワークスペースを切り替える…",
@@ -199,7 +193,9 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::Connect => "接続",
         L10nKey::Download => "ダウンロード",
         L10nKey::Link => "リンク",
-        L10nKey::SettingsThemeIntroTitle => "テーマ",
+        L10nKey::SettingsThemeIntroTitle => "アプリの配色",
+        L10nKey::SettingsTerminalPalette => "ターミナルの配色",
+        L10nKey::SettingsTerminalPaletteDesc => "現在のホストのすべてのターミナルに適用します。",
         L10nKey::SettingsFontSize => "ターミナルの文字サイズ",
         L10nKey::SettingsFontSizeDesc => "ターミナルテキストのサイズ（ポイント）",
         L10nKey::SettingsUiFontSize => "画面の文字サイズ",
@@ -221,8 +217,6 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsCursor => "カーソル",
         L10nKey::SettingsCursorShape => "カーソルの形状",
         L10nKey::SettingsCursorShapeDesc => "ターミナルカーソルの描画方法",
-        L10nKey::SettingsPromptCursorShape => "プロンプトのカーソル形状",
-        L10nKey::SettingsPromptCursorShapeDesc => "シェルプロンプトでのカーソル",
         L10nKey::SettingsCursorBlink => "カーソルの点滅",
         L10nKey::SettingsCursorBlinkDesc => {
             "ターミナルがフォーカスされている間、カーソルを点滅させる"
@@ -291,8 +285,7 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsDuplicateToEdit => "複製して編集",
         L10nKey::SettingsHosts => "ホスト",
         L10nKey::SettingsNothingMatches => "「{query}」に一致する項目がありません",
-        L10nKey::SettingsInTty7 => "tty7 の設定",
-        L10nKey::SettingsImportFromSshConfig => "~/.ssh/config からインポート",
+        L10nKey::SettingsImportFromSshConfig => "SSH 設定とホストキーをインポート",
         L10nKey::SettingsNoHostsYet => "まだホストがありません",
         L10nKey::SettingsImportUnreadable => {
             "{path} を読み取れませんでした — 何もインポートされていません"
@@ -301,7 +294,7 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
             "{path} にインポートできるホストがありません — ワイルドカードや Match のルールだけです"
         }
         L10nKey::SettingsImportSummary => {
-            "ホスト {count} 件を追加 — {updated} 件を更新、{unchanged} 件は変更なし"
+            "ホスト {count} 件を追加 — 既存ホスト {skipped} 件をスキップ"
         }
         L10nKey::SettingsImportIgnored => {
             "tty7 に設定のないオプションが {count} 件あり、ファイルに残されています: {options}"
@@ -314,7 +307,7 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsSecurityIntro => "ホストは詳細設定でこれらを上書きできます",
         L10nKey::SettingsVerifyHostKeys => "ホストキーを検証",
         L10nKey::SettingsVerifyHostKeysDesc => {
-            "サーバーのキーを known_hosts と照合します。オフではなりすましに気づけません"
+            "サーバーのキーを tty7 に保存したホストキーと照合します。オフではなりすましに気づけません"
         }
         L10nKey::WarnBeforeClosing => "閉じる前に警告",
         L10nKey::SettingsWarnBeforeClosingDesc => "SSH 接続中のタブを閉じる前に確認",
@@ -348,9 +341,6 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         }
         L10nKey::SettingsDefault => "デフォルト",
         L10nKey::SettingsShell => "シェル",
-        L10nKey::SettingsShellIntro => {
-            "新しいターミナルで起動するプログラム。空欄なら{default}を使います。"
-        }
         L10nKey::SettingsProgram => "シェルプログラム",
         L10nKey::SettingsProgramDesc => "PATH 上の名前か絶対パス。例: zsh、fish",
         L10nKey::SettingsArguments => "シェル引数",
@@ -415,8 +405,6 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsBellModeAudible => "音声（効果音）",
         L10nKey::SettingsBellModeBoth => "点滅 + 音声",
         L10nKey::SettingsSelectionClipboard => "選択とクリップボード",
-        L10nKey::SettingsSmartSelection => "スマート選択",
-        L10nKey::SettingsSmartSelectionDesc => "ダブルクリックで URL やパス全体を選択",
         L10nKey::SettingsCopyOnSelect => "選択時に自動コピー",
         L10nKey::SettingsCopyOnSelectDesc => {
             if cfg!(target_os = "macos") {
@@ -475,7 +463,7 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsNewTabPositionDesc => "新しく開いたタブが挿入される場所",
         L10nKey::SettingsSidebarGrouping => "自動グループ化",
         L10nKey::SettingsSidebarGroupingDesc => {
-            "固定していないタブを git リポジトリごと、SSH タブをホストごとにまとめます"
+            "固定していないタブを git リポジトリごとにまとめます"
         }
         L10nKey::SettingsNotifications => "通知",
         L10nKey::SettingsNotifyOnCommandFinish => "コマンド終了時に通知",
@@ -504,9 +492,7 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
             "長く続く作業のためのターミナルワークベンチ。セッションはウィンドウを閉じても続き、リモートもローカルと同じように扱え、コーディングエージェントの状態はサイドバーに表示されます。"
         }
         L10nKey::SettingsDefaultTerminal => "デフォルトのターミナル",
-        L10nKey::SettingsDefaultTerminalDesc => {
-            "Unix 実行ファイル、SSH リンク、man ページを tty7 で開きます"
-        }
+        L10nKey::SettingsDefaultTerminalDesc => "Unix 実行ファイルと man ページを tty7 で開きます",
         L10nKey::SettingsDefaultTerminalSet => "デフォルトのターミナルに設定",
         L10nKey::SettingsDefaultTerminalSetSuccess => {
             "tty7 を対応するターミナルファイルとリンクのデフォルトハンドラに設定しました。"
@@ -542,11 +528,7 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsAutoDownloadDesc => {
             "更新をバックグラウンドで取得し、再起動だけで適用。確認なしにはインストールしません"
         }
-        L10nKey::SettingsUpdateChannel => "更新チャンネル",
-        L10nKey::SettingsUpdateChannelDesc => "Nightly は毎晩最新コードからビルド（未テスト）",
-        L10nKey::SettingsUpdateChannelStable => "安定版",
-        L10nKey::SettingsUpdateChannelNightly => "ナイトリー",
-        L10nKey::SettingsDaemonStale => "tty7 server は {build} のままです。",
+        L10nKey::SettingsDaemonStale => "tty7 server は {version} のままです。",
         L10nKey::SettingsDaemonStaleDesc => {
             "tty7 は更新されましたが、ペインは古い server で動いています。再起動すると新しいビルドになり、ペインのプロセスはすべて終了します"
         }
@@ -581,9 +563,6 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsUpdateUnsupportedWindows => {
             "この tty7 は認識可能な Inno Setup 版でもポータブル ZIP 版でもないため、自動更新できません。リリースページを開いて手動で更新してください"
         }
-        L10nKey::SettingsUpdateWindowsAllUsers => {
-            "tty7 はすべてのユーザー向けにインストールされており、置き換えには管理者権限が必要ですが、tty7 は自ら昇格を要求しません。リリースページからインストーラーを実行して更新してください"
-        }
         L10nKey::SettingsUpdateUnsupportedPlatform => {
             "このプラットフォームでは自動インストールを利用できません。リリースページを開いてください"
         }
@@ -615,7 +594,6 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsAgentPi => "Pi",
         L10nKey::SettingsAgentGrokBuild => "Grok Build",
         L10nKey::SettingsAgentOhMyPi => "Oh My Pi",
-        L10nKey::SettingsAgentGemini => "Gemini",
         L10nKey::SettingsAgentDroid => "Droid",
         L10nKey::SettingsAgentQwenCode => "Qwen Code",
         L10nKey::SettingsAgentGoose => "Goose",
@@ -624,11 +602,7 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsAgentCrush => "Crush",
         L10nKey::SettingsAgentCodeBuddy => "CodeBuddy",
         L10nKey::SettingsAgentCursorCli => "Cursor CLI",
-        L10nKey::SettingsAgentPrimeAgent => "Prime Agent",
         L10nKey::SettingsAgentAntigravity => "Antigravity",
-        L10nKey::SettingsAgentEmpryo => "Empryo",
-        L10nKey::SettingsAgentJcode => "jcode",
-        L10nKey::SettingsAgentMuse => "Muse Code",
         L10nKey::SettingsAgentQoderCn => "Qoder CN CLI",
         L10nKey::SettingsSearchAboutKeywords => {
             "バージョン ライセンス クレジット ビルド 更新 確認 github about version license credits update check"
@@ -678,9 +652,6 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsSearchCursorShapeKeywords => {
             "カーソル 形状 ブロック バー アンダーライン ビーム cursor shape caret block bar underline beam"
         }
-        L10nKey::SettingsSearchPromptCursorShapeKeywords => {
-            "プロンプト カーソル 形状 ブロック バー 下線 prompt cursor shape caret block bar underline beam"
-        }
         L10nKey::SettingsSearchCustomThemesKeywords => {
             "テーマ 複製 編集 色 フォルダ 背景画像 壁紙 yaml インポート custom themes duplicate edit colors folder import background image wallpaper"
         }
@@ -721,7 +692,7 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
             "カーソル ポインタ 自動非表示 hide mouse while typing cursor pointer autohide"
         }
         L10nKey::SettingsSearchHostsKeywords => {
-            "ssh ホスト 接続 保存 プロファイル インポート ssh_config 管理 追加 編集 クイック接続 hosts ssh profile import connect manage"
+            "ssh ホスト 接続 保存 プロファイル インポート ssh_config 管理 追加 編集 hosts ssh profile import connect manage"
         }
         L10nKey::SettingsSearchItalicFontKeywords => "タイプフェイス 斜体 italic oblique typeface",
         L10nKey::SettingsSearchKeybindingsKeywords => {
@@ -758,9 +729,6 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsSearchOhMyPiKeywords => {
             "エージェント 統合 拡張 インストール omp oh my pi agent integration extension install"
         }
-        L10nKey::SettingsSearchGeminiKeywords => {
-            "エージェント 統合 フック インストール gemini google agent integration hooks install"
-        }
         L10nKey::SettingsSearchDroidKeywords => {
             "エージェント 統合 フック インストール droid factory agent integration hooks install"
         }
@@ -784,18 +752,6 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         }
         L10nKey::SettingsSearchCursorCliKeywords => {
             "エージェント 統合 フック インストール cursor cursor-agent agent integration hooks install"
-        }
-        L10nKey::SettingsSearchPrimeAgentKeywords => {
-            "エージェント 統合 拡張 インストール prime prime-agent primeintellect agent integration extension install"
-        }
-        L10nKey::SettingsSearchEmpryoKeywords => {
-            "エージェント 統合 フック インストール empryo agent integration hooks install"
-        }
-        L10nKey::SettingsSearchJcodeKeywords => {
-            "エージェント 統合 フック インストール jcode agent integration hooks install"
-        }
-        L10nKey::SettingsSearchMuseKeywords => {
-            "エージェント 統合 フック プラグイン インストール muse meta agent integration hooks plugins install"
         }
         L10nKey::SettingsSearchAntigravityKeywords => {
             "エージェント 統合 フック インストール antigravity agy google agent integration hooks install"
@@ -824,9 +780,6 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsSearchSmoothScrollKeywords => {
             "スムーズ スクロール アニメーション ホイール トラックパッド smooth animation ease wheel trackpad"
         }
-        L10nKey::SettingsSearchUpdateChannelKeywords => {
-            "更新 チャンネル 安定版 ナイトリー リリース update channel stable nightly release"
-        }
         L10nKey::SettingsSearchCheckUpdatesOnLaunchKeywords => {
             "起動時 更新 確認 自動 update check launch startup automatic"
         }
@@ -841,9 +794,6 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         }
         L10nKey::SettingsSearchSidebarGroupingKeywords => {
             "タブ グループ 自動 リポジトリ git ssh ホスト 固定 未分類 サイドバー sidebar auto grouping tabs repo repository pinned pin host ungrouped"
-        }
-        L10nKey::SettingsSearchSmartSelectionKeywords => {
-            "ダブルクリック 単語 url パス 選択 セマンティック 括弧 メール smart selection double click word url path bracket email"
         }
         L10nKey::SettingsSearchStartInKeywords => {
             "cwd 作業ディレクトリ 起動 フォルダ パス ホーム 継承 カスタム start in working directory home inherit custom"
@@ -931,8 +881,6 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::PanelAgentWorking => "作業中",
         L10nKey::PanelAgentWaiting => "待機中",
         L10nKey::PanelAgentDone => "完了",
-        L10nKey::PanelRevealInFinder => "Finder で表示",
-        L10nKey::PanelOpenFolder => "フォルダを開く",
         L10nKey::PanelOpenInBrowser => "ブラウザで開く",
         L10nKey::WindowStop => "停止",
         L10nKey::WindowDelete => "削除",
@@ -1001,10 +949,10 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::RemoteMismatchReplaceServer => "サーバーを更新",
         L10nKey::RemoteMismatchDowngradeServer => "サーバーを置き換え",
         L10nKey::RemoteServerOutdated => {
-            "{machine} の tty7 serverが古く（{build}）、この tty7 からは通信できません。更新すると接続できます"
+            "{machine} の tty7 serverが古く（{version}）、この tty7 からは通信できません。更新すると接続できます"
         }
         L10nKey::RemoteServerTooNew => {
-            "{machine} の tty7 server（{build}）は、この tty7 より新しいバージョンです。このコンピューターの tty7 を更新するか、向こうのサーバーを対応するものに置き換えてください"
+            "{machine} の tty7 server（{version}）は、この tty7 より新しいバージョンです。このコンピューターの tty7 を更新するか、向こうのサーバーを対応するものに置き換えてください"
         }
         L10nKey::RemoteDaemonStartFailed => {
             "tty7 のローカルサーバーを起動できませんでした: {error}"
@@ -1037,7 +985,6 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SwitcherOffline => "オフライン",
         L10nKey::SwitcherDisconnect => "切断",
         L10nKey::SwitcherEditHost => "ホストを編集…",
-        L10nKey::SwitcherSaveAsHost => "SSH ホストとして保存…",
         L10nKey::SwitcherOpenInNewWindow => "新しいウィンドウで開く",
         L10nKey::SwitcherRename => "名前を変更…",
         L10nKey::SwitcherPickAWorkspace => "ワークスペースを選ぶとタブが表示されます",
@@ -1144,26 +1091,6 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::CmdEnterFullScreen => "全画面表示",
         L10nKey::CmdClearScrollback => "スクロールバックをクリア",
         L10nKey::CmdFindInTerminal => "ターミナル内を検索…",
-        L10nKey::CmdToggleComposer => "メッセージ入力欄の切り替え",
-        L10nKey::ComposerModeDefault => "編集前に確認",
-        L10nKey::ComposerModeAcceptEdits => "編集を自動承認",
-        L10nKey::ComposerModePlan => "プランモード",
-        L10nKey::ComposerModeBypass => "権限確認をスキップ",
-        L10nKey::ComposerModeAuto => "自動モード",
-        L10nKey::ComposerModeTip => "権限モード  ·  Shift+Tab で切り替え",
-        L10nKey::ComposerModel => "モデル",
-        L10nKey::ComposerModelTip => "モデルを切り替え",
-        L10nKey::ComposerModelDefault => "デフォルト（推奨）",
-        L10nKey::ComposerEffort => "推論の強さ",
-        L10nKey::ComposerEffortTip => "推論の強さ  ·  クリックして変更",
-        L10nKey::ComposerPlaceholder => "{agent} にメッセージ   ·   @ ファイル   / コマンド",
-        L10nKey::ComposerPlaceholderFiles => "{agent} にメッセージ   ·   @ ファイル",
-        L10nKey::ComposerSendTip => "送信（Enter）  ·  Shift+Enter で改行",
-        L10nKey::ComposerAttach => "ファイルや画像を添付",
-        L10nKey::ComposerMenuCommands => "コマンド",
-        L10nKey::ComposerAgentAsking => {
-            "{agent} が質問しています。ターミナルで答えてから送信してください。"
-        }
         L10nKey::CmdFindNext => "次を検索",
         L10nKey::CmdFindPrevious => "前を検索",
         L10nKey::CmdCopy => "コピー",
@@ -1182,7 +1109,7 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::AppRestartServerTitle => "tty7 server を再起動しますか？",
         L10nKey::AppRestartServerFailed => "tty7 server を再起動できませんでした: {error}",
         L10nKey::AppRestartServerMismatchDetail => {
-            "tty7 server はプロトコル {protocol}（ビルド v{build}）、このアプリは {ours} のため、タブを取り出せません。\n\n終了：何も変わりません。tty7 server もシェルも動き続けます。\n再起動：タブは新しいシェルで戻り、いま実行中のものは終了します"
+            "tty7 server はプロトコル {protocol}（バージョン {version}）、このアプリは {ours} のため、タブを取り出せません。\n\n終了：何も変わりません。tty7 server もシェルも動き続けます。\n再起動：タブは新しいシェルで戻り、いま実行中のものは終了します"
         }
         L10nKey::AppRestartServerDialectDetail => {
             "tty7 server は制御方言 v{dialect}（ビルド v{build}）、このアプリは v{ours} のため、ウィンドウはどれも空で開きます。\n\n終了：何も変わりません。tty7 server もシェルも動き続けます。\n再起動：タブは新しいシェルで戻り、いま実行中のものは終了します"
@@ -1219,7 +1146,6 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::AppNoAgentOnPath => "このマシンの PATH にコーディングエージェントが見つかりません",
 
         L10nKey::AppPlaceholderDescription => "説明",
-        L10nKey::AppPlaceholderLoginShell => "ログインシェル",
         L10nKey::AppPlaceholderNone => "なし",
         L10nKey::AppThemeColorBackground => "背景",
         L10nKey::AppThemeColorForeground => "前景",
@@ -1272,14 +1198,7 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsFontDefault => "デフォルト（メインに合わせる）",
         L10nKey::SettingsUiFontDefault => "デフォルト（システム UI フォント）",
         L10nKey::ForwardDescriptionPlaceholder => "用途",
-        L10nKey::SettingsShellDefaultLoginShell => "あなたのログインシェル",
         L10nKey::Replace => "置き換える",
-        L10nKey::SettingsDaemonStaleDescInPlace => {
-            "tty7 が更新されました。server はその場で入れ替わり、シェルは続きます。"
-        }
-        L10nKey::AppRestartServerBodyInPlace => {
-            "tty7 server は停止せずに自分自身をこのビルドへ置き換えます。シェルは動いたままで、ウィンドウはすぐに再接続します。"
-        }
         L10nKey::PaneRestoredScreenBanner => {
             "復元された画面 — 以下は新しいシェルで、これより上のものは動いていません"
         }
@@ -1291,7 +1210,6 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::CursorShapeBlock => "ブロック",
         L10nKey::CursorShapeBar => "バー",
         L10nKey::CursorShapeUnderline => "下線",
-        L10nKey::PromptCursorShapeFollow => "追従",
         L10nKey::CmdUpdateRemoteServer => "「{machine}」上の tty7 server を更新…",
         L10nKey::CmdUpdateRemoteServerSubtitle => {
             "このビルドのサーバーを再インストールし、そこのセッションはすべて終了"
@@ -1370,8 +1288,6 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::TabTooltipShowDetailPanel => "詳細パネルを表示",
         L10nKey::TabTooltipZoomed => "ペインを拡大中 — 他のペインは非表示",
         L10nKey::TabMenuLocalShells => "ローカル",
-        L10nKey::TabMenuAddHost => "SSH ホストを追加…",
-        L10nKey::TabMenuAllHosts => "すべての SSH ホスト…",
         L10nKey::TabMenuSplitHint => "{key} を押しながら選ぶと分割",
         L10nKey::TabUnnamedShell => "シェル {n}",
         L10nKey::ShellDefault => "デフォルト",
@@ -1395,13 +1311,6 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::TabContextMarkUnread => "未読としてマーク",
         // ---- The right panel's GitHub tab ----
         L10nKey::CmdCopyRaw => "そのままコピー",
-        L10nKey::SettingsSearchCopyJoinWrappedKeywords => {
-            "クリップボード コピー 折り返し 行 結合 clipboard copy wrap unwrap join lines claude raw"
-        }
-        L10nKey::SettingsCopyJoinWrapped => "コピー時に折り返し行をつなげる",
-        L10nKey::SettingsCopyJoinWrappedDesc => {
-            "Claude Code のペインで、Claude が画面端で折り返した行をつなげ、段落を 1 行として貼り付けます。⌘⌥C または「そのままコピー」で表示どおりにコピーします"
-        }
     })
 }
 
@@ -1413,20 +1322,17 @@ pub fn translate_variant_ja(key: L10nKey, branch: &'static str) -> Option<&'stat
         (L10nKey::SettingsRestoreChanged, "zero") => "変更を戻す",
         (L10nKey::SettingsRestoreChanged, "one") => "変更した 1 件を戻す",
         (L10nKey::SettingsRestoreChanged, "other") => "変更した {count} 件を戻す",
-        (L10nKey::SettingsMoreHosts, "zero") => "ほかのホストはありません",
-        (L10nKey::SettingsMoreHosts, "one") => "ほかに 1 台のホスト",
-        (L10nKey::SettingsMoreHosts, "other") => "ほかに {count} 台のホスト",
         (L10nKey::SettingsMoreAgents, "zero") => "ほかのエージェントはありません",
         (L10nKey::SettingsMoreAgents, "one") => "ほかに 1 件のエージェント",
         (L10nKey::SettingsMoreAgents, "other") => "ほかに {count} 件のエージェント",
         (L10nKey::SettingsImportSummary, "zero") => {
-            "新しいホストはありません — {updated} 件を更新、{unchanged} 件は変更なし"
+            "新しいホストはありません — 既存ホスト {skipped} 件をスキップ"
         }
         (L10nKey::SettingsImportSummary, "one") => {
-            "ホスト 1 件を追加 — {updated} 件を更新、{unchanged} 件は変更なし"
+            "ホスト 1 件を追加 — 既存ホスト {skipped} 件をスキップ"
         }
         (L10nKey::SettingsImportSummary, "other") => {
-            "ホスト {count} 件を追加 — {updated} 件を更新、{unchanged} 件は変更なし"
+            "ホスト {count} 件を追加 — 既存ホスト {skipped} 件をスキップ"
         }
         (L10nKey::SettingsImportIgnored, "zero") => {
             "ファイル内のすべてのオプションに tty7 側の設定があります"

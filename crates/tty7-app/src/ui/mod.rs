@@ -14,7 +14,6 @@ pub mod machine_mirror;
 pub mod notice;
 pub mod pane;
 pub mod pane_drag;
-pub mod path_display;
 pub mod pending_pane;
 pub mod perf;
 pub mod prefill;

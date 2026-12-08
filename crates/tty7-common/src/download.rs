@@ -73,6 +73,7 @@ impl HttpsFetcher {
         let response = self
             .client
             .get(url)
+            .header(reqwest::header::ACCEPT, "application/octet-stream")
             .send()
             .map_err(|error| describe(url, &format!("{:#}", anyhow::Error::new(error))))?;
 

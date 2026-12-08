@@ -8,23 +8,26 @@
 # executable as a resource (see build.rs). The payload includes tty7-app.exe,
 # the bundled ConPTY pair (loaded by the DLL search path — see below) and the
 # license/readme. Windows release artifacts are intentionally unsigned. The
-# in-app updater verifies the published SHA-256 checksum and PE file version
-# before and after waiting for the GUI to exit.
+# GUI verifies the published SHA-256 checksum and PE file version before installation.
 $ErrorActionPreference = 'Stop'
 
 $Target = $args[0]
 $Arch   = $args[1]
 $Version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
 # Inno accepts the full semantic version for AppVersion, but the PE version
-# resource only accepts numeric components. Keep both values so Nightly and
-# other prerelease builds retain their display version without breaking ISCC.
+# resource only accepts numeric components. Keep the display version separate
+# from the numeric resource version.
 $VersionCore = ($Version -split '[-+]', 2)[0]
 $VersionInfoVersion = "${VersionCore}.0"
 $Name  = "tty7-$Version-windows-$Arch"
 $Stage = "dist/$Name"
-$PackageUpdater = $env:TTY7_PACKAGE_UPDATE_HELPER -ne '0'
 
-Remove-Item -Recurse -Force dist -ErrorAction SilentlyContinue
+$Stage = [System.IO.Path]::GetFullPath($Stage)
+$Dist = [System.IO.Path]::GetFullPath('dist')
+if (-not $Stage.StartsWith($Dist + [System.IO.Path]::DirectorySeparatorChar)) {
+    throw "staging directory is outside dist: $Stage"
+}
+Remove-Item -LiteralPath $Stage -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $Stage | Out-Null
 
 Copy-Item "target/$Target/release/tty7-app.exe" "$Stage/tty7-app.exe"
@@ -33,12 +36,6 @@ Copy-Item "target/$Target/release/tty7-server.exe" "$Stage/tty7-server.exe"
 # `core::cli_install` resolves it relative to tty7-app.exe and puts that
 # directory on the user's PATH.
 Copy-Item "target/$Target/release/tty7.exe" "$Stage/tty7.exe"
-if ($PackageUpdater) {
-    # The installed copy is never executed in place during an update. The GUI
-    # first copies it to a private staging directory so Inno can replace every
-    # installed executable without colliding with Windows image locks.
-    Copy-Item "target/$Target/release/tty7-updater.exe" "$Stage/tty7-updater.exe"
-}
 Copy-Item LICENSE "$Stage/LICENSE.txt"
 Copy-Item README.md "$Stage/README.md"
 
@@ -57,43 +54,14 @@ foreach ($File in 'conpty.dll', 'OpenConsole.exe') {
 }
 Copy-Item "assets/windows/conpty/LICENSE.txt" "$Stage/LICENSE-ConPTY.txt"
 
-# The Linux musl `tty7-server`, staged at server/ so a WSL distro can be handed
-# the binary this client shipped with (WSL downloads nothing). The
-# lookup path is a contract with `tty7_app::core::install::bundled` — it searches
-# <dir of tty7-app.exe>/server/<asset> first — so this directory name is not free to
-# change on its own. A missing server makes the payload incomplete.
-#
-# The *filename* is a contract too, not just the directory: `bundled.rs` looks for
-# `<dir>/<asset name>`, so these strings have to stay whatever
-# `install::asset::ASSET_X86_64` / `ASSET_AARCH64` say they are. A WSL distro
-# runs the host's architecture, so each package carries the one that matches it.
-$ServerAsset = @{
-    'x86_64-pc-windows-msvc'  = 'tty7-server-linux-x86_64-musl'
-    'aarch64-pc-windows-msvc' = 'tty7-server-linux-aarch64-musl'
-}[$Target]
-if (-not $ServerAsset) { throw "no bundled WSL server asset known for $Target" }
-$ServerSrc = "bundled-server/$ServerAsset"
-if (Test-Path $ServerSrc) {
-    New-Item -ItemType Directory -Force -Path "$Stage/server" | Out-Null
-    Copy-Item $ServerSrc "$Stage/server/$ServerAsset"
-    Write-Host "OK bundled $ServerAsset"
-} else {
-    throw "missing $ServerAsset - the Windows payload requires its WSL server"
-}
-
 # The marker tells the in-app updater which of the two Windows layouts it is
 # running from, and therefore which release asset can replace it. It says
 # nothing about where updates come from: that is always the latest stable
 # release. The Inno payload gets the mutually exclusive marker below.
-if ($PackageUpdater) {
-    Set-Content -Path "$Stage/.tty7-portable" -Value 'portable-v1' -NoNewline -Encoding ascii
-}
+Set-Content -Path "$Stage/.tty7-portable" -Value 'portable-v1' -NoNewline -Encoding ascii
 Compress-Archive -Path "$Stage/*" -DestinationPath "dist/$Name.zip" -Force
-if ($PackageUpdater) {
-    # The Inno payload must never retain the mutually exclusive portable marker.
-    Remove-Item -LiteralPath "$Stage/.tty7-portable" -Force
-    Set-Content -Path "$Stage/.tty7-inno-install" -Value 'inno-v1' -NoNewline -Encoding ascii
-}
+Remove-Item -LiteralPath "$Stage/.tty7-portable" -Force
+Set-Content -Path "$Stage/.tty7-inno-install" -Value 'inno-v1' -NoNewline -Encoding ascii
 
 # Inno's architecture identifier for this payload. `x64compatible` also admits
 # ARM64 Windows, which runs the x64 build under emulation — so an ARM64 machine

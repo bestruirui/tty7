@@ -6,433 +6,434 @@ import "google/protobuf/duration.proto";
 import "google/protobuf/empty.proto";
 import "google/protobuf/timestamp.proto";
 
+// 服务端共享状态的完整快照；通过标识关联工作区、标签页和终端窗格。
 message State {
-  repeated Workspace workspaces = 1;
-  repeated Tab tabs = 2;
-  repeated Pane panes = 3;
-  ServerConfig config = 4;
-  RemoteAccessState access = 5;
-  uint64 revision = 6;
+  repeated Workspace workspaces = 1; // 按显示顺序排列的工作区。
+  repeated Tab tabs = 2; // 标签页集合，显示顺序由各工作区的 tab_ids 决定。
+  repeated Pane panes = 3; // 终端窗格集合，布局位置由标签页的 layout 决定。
+  ServerSettings settings = 4; // 当前服务端共享设置。
+  RemoteAccessState access = 5; // 远程访问与设备配对状态。
+  uint64 revision = 6; // 状态修订号，每批共享状态变更后递增。
+  string server_instance_id = 7; // 本次服务端运行的标识，修订号只在同一实例内比较。
 }
 
+// 工作区及其标签页顺序与分组设置。
 message Workspace {
-  optional string id = 1;
-  optional string name = 2;
-  repeated string tab_ids = 3;
-  WorkspaceGroups groups = 4;
+  optional string id = 1; // 工作区唯一标识。
+  optional string name = 2; // 工作区显示名称。
+  repeated string tab_ids = 3; // 按显示顺序排列的标签页标识。
+  WorkspaceGroups groups = 4; // 工作区内的标签页分组设置。
 }
 
+// 标签页及其终端窗格布局。
 message Tab {
-  optional string id = 1;
-  optional string name = 2;
-  optional string group_id = 3;
-  AutoGroupKey auto_group = 4;
-  PaneLayout layout = 5;
+  optional string id = 1; // 标签页唯一标识。
+  optional string name = 2; // 用户指定的显示名称；未设置时由客户端生成标题。
+  optional string group_id = 3; // 所属固定分组的标识；未设置时不属于固定分组。
+  AutoGroupKey auto_group = 4; // 按远程主机、仓库或目录确定的自动分组键。
+  PaneLayout layout = 5; // 标签页内的二叉分割布局。
 }
 
+// 递归布局节点，叶节点引用窗格，分割节点包含两个子布局。
 message PaneLayout {
+  // 当前节点的布局类型。
   oneof node {
-    string pane_id = 1;
-    Split split = 2;
+    string pane_id = 1; // 叶节点对应的窗格标识。
+    Split split = 2; // 将区域划分为两部分的分割节点。
   }
 
+  // 按指定方向和比例分配两个子布局的空间。
   message Split {
-    optional SplitAxis axis = 1;
-    optional float ratio = 2;
-    PaneLayout a = 3;
-    PaneLayout b = 4;
+    optional SplitAxis axis = 1; // 两个子布局的排列方向。
+    optional float ratio = 2; // 子布局 a 占用的比例，范围为 0.05～0.95。
+    PaneLayout a = 3; // 左侧或上方的子布局。
+    PaneLayout b = 4; // 右侧或下方的子布局。
   }
 }
 
+// 分割后两个子布局的排列方向。
 enum SplitAxis {
-  SPLIT_AXIS_UNSPECIFIED = 0;
-  SPLIT_AXIS_HORIZONTAL = 1;
-  SPLIT_AXIS_VERTICAL = 2;
+  SPLIT_AXIS_UNSPECIFIED = 0; // 未指定方向，不能用于有效分割。
+  SPLIT_AXIS_HORIZONTAL = 1; // 沿水平方向左右排列。
+  SPLIT_AXIS_VERTICAL = 2; // 沿垂直方向上下排列。
 }
 
+// 从分割节点向下定位时选择的子布局。
 enum LayoutSide {
-  LAYOUT_SIDE_UNSPECIFIED = 0;
-  LAYOUT_SIDE_A = 1;
-  LAYOUT_SIDE_B = 2;
+  LAYOUT_SIDE_UNSPECIFIED = 0; // 未指定分支，不能用于有效布局路径。
+  LAYOUT_SIDE_A = 1; // 进入左侧或上方的子布局 a。
+  LAYOUT_SIDE_B = 2; // 进入右侧或下方的子布局 b。
 }
 
+// 工作区的固定分组、自动分组开关与折叠状态。
 message WorkspaceGroups {
-  repeated TabGroup pinned = 1;
-  bool auto_grouping = 2;
-  repeated AutoGroupKey auto_collapsed = 3;
-  bool ungrouped_collapsed = 4;
+  repeated TabGroup pinned = 1; // 按显示顺序排列的固定分组。
+  bool auto_grouping = 2; // 是否将未分配固定分组的标签页自动分组。
+  repeated AutoGroupKey auto_collapsed = 3; // 当前折叠的自动分组键。
+  bool ungrouped_collapsed = 4; // 未分组标签页区域是否折叠。
 }
 
+// 用户固定的标签页分组，可关联目录。
 message TabGroup {
-  optional string id = 1;
-  optional string name = 2;
-  optional string folder = 3;
-  bool collapsed = 4;
+  optional string id = 1; // 分组唯一标识。
+  optional string name = 2; // 分组显示名称。
+  optional string folder = 3; // 分组关联的目录路径。
+  bool collapsed = 4; // 分组是否折叠。
 }
 
+// 自动分组的来源与匹配值。
 message AutoGroupKey {
+  // 用于归并标签页的来源类型。
   oneof source {
-    string ssh_host = 1;
-    string repo = 2;
-    string cwd = 3;
+    string repo = 2; // Git 主仓库根路径，用于归并同仓库的不同工作树。
+    string cwd = 3; // 终端当前工作目录。
   }
 }
 
+// 终端窗格的共享元数据；屏幕内容通过 Terminal 流传输。
 message Pane {
-  optional string id = 1;
-  optional string cwd = 2;
-  ShellLaunch shell = 3;
-  optional string terminal_title = 4;
-  optional bool busy = 5;
-  RemoteSession remote = 6;
-  GitState git = 7;
-  AgentState agent = 8;
+  optional string id = 1; // 窗格唯一标识。
+  optional string cwd = 2; // 当前工作目录，目录分隔符统一为正斜杠。
+  ShellInfo shell = 3; // 此窗格使用的 shell 信息。
+  optional string terminal_title = 4; // 终端程序报告的窗口标题。
+  optional bool busy = 5; // shell 是否正在执行命令；未设置时状态未知。
+  GitState git = 7; // 当前目录对应的 Git 状态。
+  AgentState agent = 8; // 当前运行的 agent 及其会话状态。
+  optional string display_cwd = 9; // 供界面显示的当前目录，所属主机的主目录可缩写为 ~。
 }
 
-message ShellLaunch {
-  optional string program = 1;
-  repeated string args = 2;
-  bool args_are_tty7_defaults = 3;
-}
-
+// 终端字符网格尺寸与单元格像素尺寸。
 message TerminalSize {
-  optional uint32 cols = 1;
-  optional uint32 rows = 2;
-  uint32 cell_w = 3;
-  uint32 cell_h = 4;
+  optional uint32 cols = 1; // 字符列数。
+  optional uint32 rows = 2; // 字符行数。
+  uint32 cell_w = 3; // 单个字符单元格的宽度，单位为像素。
+  uint32 cell_h = 4; // 单个字符单元格的高度，单位为像素。
 }
 
-message RemoteSession {
-  optional RemoteKind kind = 1;
-  repeated string argv = 2;
-  optional string target = 3;
-}
-
-enum RemoteKind {
-  REMOTE_KIND_UNSPECIFIED = 0;
-  REMOTE_KIND_SSH = 1;
-  REMOTE_KIND_WSL = 2;
-}
-
+// 窗格 shell 进程树及其监听端口的即时快照。
 message PaneProcesses {
-  repeated ProcessInfo processes = 1;
-  repeated ListeningPort ports = 2;
-  PortScanStatus port_scan = 3;
+  repeated ProcessInfo processes = 1; // shell 及其子进程的树形列表。
+  repeated ListeningPort ports = 2; // 进程树中进程的监听端口。
+  PortScanStatus port_scan = 3; // 端口扫描是否完整及受限原因。
 }
 
+// 进程树中的单个进程及资源使用量。
 message ProcessInfo {
-  optional uint32 pid = 1;
-  optional string name = 2;
-  uint32 depth = 3;
-  bool foreground = 4;
-  optional uint64 rss = 5;
-  google.protobuf.Duration cpu_time = 6;
-  optional uint64 started = 7;
+  optional uint32 pid = 1; // 操作系统进程标识。
+  optional string name = 2; // 进程可执行文件名或系统报告的进程名。
+  uint32 depth = 3; // 相对窗格 shell 的层级，shell 自身为 0。
+  bool foreground = 4; // 是否属于终端当前前台进程组。
+  optional uint64 rss = 5; // 驻留内存大小，单位为字节。
+  google.protobuf.Duration cpu_time = 6; // 进程累计使用的 CPU 时间。
+  optional uint64 started = 7; // 进程启动时间，以 Unix 时间戳秒数表示。
 }
 
+// 进程监听的网络端口及绑定地址。
 message ListeningPort {
-  optional uint32 port = 1;
-  optional uint32 pid = 2;
-  optional string name = 3;
-  optional string addr = 4;
+  optional uint32 port = 1; // 监听端口号。
+  optional uint32 pid = 2; // 监听进程的标识。
+  optional string name = 3; // 监听进程的名称。
+  optional string addr = 4; // 监听套接字绑定的地址。
 }
 
+// 端口扫描的完成情况，用于区分无监听端口与扫描不可用。
 message PortScanStatus {
+  // 本次扫描的结果类型。
   oneof status {
-    google.protobuf.Empty complete = 1;
-    google.protobuf.Empty restricted = 2;
-    Unavailable unavailable = 3;
+    google.protobuf.Empty complete = 1; // 扫描已完成。
+    google.protobuf.Empty restricted = 2; // 扫描受权限等限制，结果可能不完整。
+    Unavailable unavailable = 3; // 无法取得扫描结果。
   }
 
+  // 端口扫描不可用的原因。
   message Unavailable {
-    optional string reason = 1;
+    optional string reason = 1; // 扫描失败的原因说明。
   }
 }
 
+// 窗格当前目录所属的 Git 仓库与工作树状态。
 message GitState {
-  optional string worktree_root = 1;
-  optional string repo_root = 2;
-  optional string branch = 3;
-  GitLineChanges line_changes = 4;
+  optional string worktree_root = 1; // 当前工作树的根路径。
+  optional string repo_root = 2; // 主仓库工作目录的根路径；裸仓库使用 Git 目录。
+  optional string branch = 3; // 当前分支名；分离 HEAD 时为缩短的提交标识。
+  GitLineChanges line_changes = 4; // 当前工作树相对 HEAD 的行变更统计；无法统计时不设置。
 }
 
+// Git 差异中新增与删除的行数。
 message GitLineChanges {
-  uint32 added = 1;
-  uint32 removed = 2;
+  uint32 added = 1; // 新增行数。
+  uint32 removed = 2; // 删除行数。
 }
 
+// 窗格中 agent 的识别信息、活动状态与累计事件计数。
 message AgentState {
-  optional AgentKind kind = 1;
-  optional AgentStatus status = 2;
-  optional string message = 3;
-  optional string session_id = 4;
-  repeated string launch_argv = 5;
-  bool hook_reported = 6;
-  uint64 tool_completions = 7;
-  uint64 completed_turns = 8;
-  AgentSettings settings = 9;
-  google.protobuf.Timestamp status_since = 10;
+  optional AgentKind kind = 1; // 识别到的 agent 类型。
+  optional AgentStatus status = 2; // 当前会话活动状态。
+  optional string message = 3; // agent 上报的等待、通知或完成信息。
+  optional string session_id = 4; // agent 自身的会话标识，用于继续会话。
+  repeated string launch_argv = 5; // agent 启动命令及参数。
+  bool hook_reported = 6; // 是否已收到此 agent 的 hook 事件。
+  uint64 tool_completions = 7; // 累计收到的工具完成事件数。
+  uint64 completed_turns = 8; // 累计完成的交互轮次数。
+  google.protobuf.Timestamp status_since = 10; // 当前活动状态开始的时间。
 }
 
+// 可识别的 agent 类型。
 enum AgentKind {
-  AGENT_KIND_UNSPECIFIED = 0;
-  AGENT_KIND_CLAUDE = 1;
-  AGENT_KIND_CODEX = 2;
-  AGENT_KIND_GEMINI = 3;
-  AGENT_KIND_AIDER = 4;
-  AGENT_KIND_AMP = 5;
-  AGENT_KIND_OPEN_CODE = 6;
-  AGENT_KIND_COPILOT = 7;
-  AGENT_KIND_CURSOR = 8;
-  AGENT_KIND_GOOSE = 9;
-  AGENT_KIND_DROID = 10;
-  AGENT_KIND_PI = 11;
-  AGENT_KIND_AUGGIE = 12;
-  AGENT_KIND_HERMES = 13;
-  AGENT_KIND_VIBE = 14;
-  AGENT_KIND_ANTIGRAVITY = 15;
-  AGENT_KIND_GROK = 16;
-  AGENT_KIND_QWEN = 17;
-  AGENT_KIND_OH_MY_PI = 18;
-  AGENT_KIND_KIMI = 19;
-  AGENT_KIND_TRAE_CODE = 20;
-  AGENT_KIND_QODER_CLI = 21;
-  AGENT_KIND_CRUSH = 22;
-  AGENT_KIND_CODE_BUDDY = 23;
-  AGENT_KIND_EMPRYO = 24;
-  AGENT_KIND_PRIME_AGENT = 25;
-  AGENT_KIND_QODER_CLI_CN = 26;
-  AGENT_KIND_MUSE = 27;
-  AGENT_KIND_JCODE = 28;
+  AGENT_KIND_UNSPECIFIED = 0; // 未指定 agent 类型。
+  AGENT_KIND_CLAUDE = 1; // Claude Code。
+  AGENT_KIND_CODEX = 2; // Codex。
+  AGENT_KIND_AIDER = 3; // Aider。
+  AGENT_KIND_AMP = 4; // Amp。
+  AGENT_KIND_OPEN_CODE = 5; // OpenCode。
+  AGENT_KIND_COPILOT = 6; // GitHub Copilot CLI。
+  AGENT_KIND_CURSOR = 7; // Cursor agent。
+  AGENT_KIND_GOOSE = 8; // Goose。
+  AGENT_KIND_DROID = 9; // Droid。
+  AGENT_KIND_PI = 10; // Pi。
+  AGENT_KIND_AUGGIE = 11; // Auggie。
+  AGENT_KIND_HERMES = 12; // Hermes。
+  AGENT_KIND_VIBE = 13; // Vibe。
+  AGENT_KIND_ANTIGRAVITY = 14; // Antigravity。
+  AGENT_KIND_GROK = 15; // Grok。
+  AGENT_KIND_QWEN = 16; // Qwen Code。
+  AGENT_KIND_OH_MY_PI = 17; // Oh My Pi。
+  AGENT_KIND_KIMI = 18; // Kimi CLI。
+  AGENT_KIND_TRAE_CODE = 19; // Trae Code。
+  AGENT_KIND_QODER_CLI = 20; // Qoder CLI。
+  AGENT_KIND_CRUSH = 21; // Crush。
+  AGENT_KIND_CODE_BUDDY = 22; // CodeBuddy。
+  AGENT_KIND_QODER_CLI_CN = 23; // Qoder CLI 国内版。
 }
 
+// agent 当前交互轮次的活动状态。
 enum AgentStatus {
-  AGENT_STATUS_UNSPECIFIED = 0;
-  AGENT_STATUS_IDLE = 1;
-  AGENT_STATUS_WORKING = 2;
-  AGENT_STATUS_WAITING = 3;
-  AGENT_STATUS_DONE = 4;
+  AGENT_STATUS_UNSPECIFIED = 0; // 未指定活动状态。
+  AGENT_STATUS_IDLE = 1; // 会话空闲，尚未开始处理当前轮次。
+  AGENT_STATUS_WORKING = 2; // 正在处理请求或执行工具。
+  AGENT_STATUS_WAITING = 3; // 等待权限确认、问题回答或其他用户操作。
+  AGENT_STATUS_DONE = 4; // 当前交互轮次已结束。
 }
 
-message AgentSettings {
-  optional string permission_mode = 1;
-  optional string model = 2;
-  optional string effort = 3;
-}
-
+// 单种 agent 的 hook 安装状态与配置位置。
 message AgentHook {
-  optional AgentKind agent = 1;
-  optional HookStatus status = 2;
-  optional string target = 3;
+  optional AgentKind agent = 1; // hook 所属的 agent 类型。
+  optional HookStatus status = 2; // 当前安装状态。
+  optional string target = 3; // hook 配置或扩展文件的显示路径。
 }
 
+// agent hook 的安装与版本状态。
 enum HookStatus {
-  HOOK_STATUS_UNSPECIFIED = 0;
-  HOOK_STATUS_NOT_INSTALLED = 1;
-  HOOK_STATUS_INSTALLED = 2;
-  HOOK_STATUS_OUTDATED = 3;
+  HOOK_STATUS_UNSPECIFIED = 0; // 未指定安装状态。
+  HOOK_STATUS_NOT_INSTALLED = 1; // 尚未安装 hook。
+  HOOK_STATUS_INSTALLED = 2; // 已安装当前版本的 hook。
+  HOOK_STATUS_OUTDATED = 3; // 已安装的 hook 需要更新。
 }
 
+// agent hook 上报的会话与交互事件。
 enum AgentEventKind {
-  AGENT_EVENT_KIND_UNSPECIFIED = 0;
-  AGENT_EVENT_KIND_SESSION_START = 1;
-  AGENT_EVENT_KIND_PROMPT_SUBMIT = 2;
-  AGENT_EVENT_KIND_PERMISSION_REQUEST = 3;
-  AGENT_EVENT_KIND_QUESTION_ASKED = 4;
-  AGENT_EVENT_KIND_TOOL_COMPLETE = 5;
-  AGENT_EVENT_KIND_NOTIFICATION = 6;
-  AGENT_EVENT_KIND_STOP = 7;
-  AGENT_EVENT_KIND_SESSION_END = 8;
+  AGENT_EVENT_KIND_UNSPECIFIED = 0; // 未指定事件类型。
+  AGENT_EVENT_KIND_SESSION_START = 1; // agent 会话开始。
+  AGENT_EVENT_KIND_PROMPT_SUBMIT = 2; // 用户提交提示，agent 开始处理。
+  AGENT_EVENT_KIND_PERMISSION_REQUEST = 3; // agent 请求操作权限。
+  AGENT_EVENT_KIND_QUESTION_ASKED = 4; // agent 提问并等待回答。
+  AGENT_EVENT_KIND_TOOL_COMPLETE = 5; // 一次工具调用完成。
+  AGENT_EVENT_KIND_NOTIFICATION = 6; // agent 发出通知。
+  AGENT_EVENT_KIND_STOP = 7; // 当前交互轮次结束。
+  AGENT_EVENT_KIND_SESSION_END = 8; // agent 会话结束。
 }
 
-message ServerConfig {
-  ShellConfig shell = 1;
-  repeated CustomShell custom_shells = 2;
-  WorkingDirectory working_directory = 3;
-  map<string, string> env = 4;
-  map<string, string> agent_commands = 5;
-  map<string, string> agent_launch = 6;
-  optional string http_proxy = 7;
-  optional bool restore_session = 8;
-  optional bool restore_agent_sessions = 9;
+// 由客户端编辑、服务端保存到 server.json；首次连接和后续修改通过 WatchState 同步。
+message ServerSettings {
+  ShellConfig shell = 1; // 新建终端默认启动的 shell；未设置时使用服务端系统的默认 shell。
+  repeated CustomShell custom_shells = 2; // 服务端提供给客户端启动菜单的自定义 shell。
+  WorkingDirectory working_directory = 3; // 新建终端未指定目录时采用的目录策略。
+  map<string, string> env = 4; // 创建 shell 进程时设置的环境变量。
+  map<string, string> agent_commands = 5; // 命令名称到 agent 标识的映射，用于识别终端中运行的 agent。
+  map<string, string> agent_launch = 6; // agent 标识到启动命令的映射。
+  optional string http_proxy = 7; // 服务端网络请求使用的代理地址。
+  optional bool restore_session = 8; // 服务端启动时恢复保存的工作区与终端。
+  optional bool restore_agent_sessions = 9; // 恢复终端时继续保存的 agent 会话。
+  TerminalSettings terminal = 10; // 服务端终端的历史行数上限、默认配色和光标设置。
 }
 
+// 服务端应用到各个终端窗格的设置。
+message TerminalSettings {
+  uint32 max_scrollback_lines = 1; // 每个终端最多保留的历史行数，范围为 100～100000。
+  TerminalColors colors = 2; // 终端向程序报告的明暗模式和默认色值。
+  CursorShape cursor_shape = 3; // 程序未指定光标形状时使用的形状。
+  bool cursor_blink = 4; // 光标默认是否闪烁，闪烁帧由客户端绘制。
+}
+
+// 终端配色，所有色值均按 0xRRGGBB 编码。
+message TerminalColors {
+  bool dark = 1; // 终端向程序报告的明暗模式，true 表示深色。
+  uint32 foreground = 2; // 默认文字颜色。
+  uint32 background = 3; // 默认背景颜色。
+  uint32 cursor = 4; // 默认光标颜色。
+  repeated uint32 ansi_palette = 5; // ANSI 索引 0～15 的颜色，必须包含 16 项。
+}
+
+// 可配置的终端光标形状。
+enum CursorShape {
+  CURSOR_SHAPE_UNSPECIFIED = 0; // 未指定时采用服务端默认的方块光标。
+  CURSOR_SHAPE_BLOCK = 1; // 方块。
+  CURSOR_SHAPE_BAR = 2; // 竖线。
+  CURSOR_SHAPE_UNDERLINE = 3; // 下划线。
+}
+
+// 新建终端默认使用的 shell 程序与参数。
 message ShellConfig {
-  optional string program = 1;
-  repeated string args = 2;
+  optional string program = 1; // shell 可执行文件路径或命令名。
+  repeated string args = 2; // 用户配置的启动参数，不包含程序名。
 }
 
+// 启动菜单中的自定义 shell 条目。
 message CustomShell {
-  optional string label = 1;
-  optional string program = 2;
-  repeated string args = 3;
+  optional string label = 1; // 菜单显示名称；空名称使用程序文件名。
+  optional string program = 2; // shell 可执行文件路径或命令名。
+  repeated string args = 3; // 传给 shell 的启动参数，不包含程序名。
 }
 
+// 新建终端未显式指定目录时使用的目录策略。
 message WorkingDirectory {
-  optional WorkingDirectoryStrategy strategy = 1;
-  string path = 2;
+  optional WorkingDirectoryStrategy strategy = 1; // 默认工作目录的选择方式。
+  string path = 2; // 自定义目录路径，仅 CUSTOM 策略使用。
 }
 
+// 默认工作目录的选择方式。
 enum WorkingDirectoryStrategy {
-  WORKING_DIRECTORY_STRATEGY_UNSPECIFIED = 0;
-  WORKING_DIRECTORY_STRATEGY_INHERIT = 1;
-  WORKING_DIRECTORY_STRATEGY_HOME = 2;
-  WORKING_DIRECTORY_STRATEGY_CUSTOM = 3;
+  WORKING_DIRECTORY_STRATEGY_UNSPECIFIED = 0; // 未指定目录策略。
+  WORKING_DIRECTORY_STRATEGY_INHERIT = 1; // 继承当前终端的工作目录。
+  WORKING_DIRECTORY_STRATEGY_HOME = 2; // 使用服务端用户的主目录。
+  WORKING_DIRECTORY_STRATEGY_CUSTOM = 3; // 使用配置的自定义目录。
 }
 
+// shell 的显示名称、启动程序与参数。
 message ShellInfo {
-  optional string label = 1;
-  optional string program = 2;
-  repeated string args = 3;
-  bool args_are_tty7_defaults = 4;
-  bool user_authored = 5;
+  optional string label = 1; // 界面显示名称。
+  optional string program = 2; // shell 可执行文件路径或命令名。
+  repeated string args = 3; // 传给 shell 的启动参数，不包含程序名。
+  bool is_default = 4; // 仅在 ListShells 清单中标记新终端未指定 shell 时使用的条目。
 }
 
+// 服务端协议与软件版本。
 message ServerInfo {
-  optional string instance = 1;
-  optional string build = 2;
-  optional uint32 api_version = 3;
-  repeated string features = 4;
-  optional string home = 5;
-  optional string separator = 6;
+  optional uint32 api_version = 1; // 服务端支持的 API 版本。
+  optional string version = 2; // 服务端软件版本号。
 }
 
-message ServerStats {
-  optional uint32 pid = 1;
-  google.protobuf.Duration uptime = 2;
-  uint64 pane_count = 3;
-  optional string socket = 4;
-}
-
+// 远程访问的启用设置、运行状态与设备授权列表。
 message RemoteAccessState {
-  bool enabled = 1;
-  RemoteAccessStatus status = 2;
-  repeated PairedDevice devices = 3;
-  optional string pairing = 4;
+  bool enabled = 1; // 是否启用远程访问。
+  RemoteAccessStatus status = 2; // 远程访问监听服务的当前状态。
+  repeated PairedDevice devices = 3; // 已配对并获准访问此服务端的设备。
+  optional string pairing = 4; // 当前有效的配对密钥；无待配对请求时不设置。
 }
 
+// 远程访问监听服务的运行结果。
 message RemoteAccessStatus {
+  // 当前运行状态。
   oneof status {
-    Running running = 1;
-    google.protobuf.Empty stopped = 2;
-    Failed failed = 3;
+    Running running = 1; // 监听服务正在运行。
+    google.protobuf.Empty stopped = 2; // 监听服务已停止。
+    Failed failed = 3; // 监听服务启动或运行失败。
   }
 
+  // 正在运行的远程访问端点。
   message Running {
-    optional string id = 1;
-    google.protobuf.Timestamp since = 2;
+    optional string id = 1; // 远程访问端点标识。
+    google.protobuf.Timestamp since = 2; // 进入运行状态的时间。
   }
 
+  // 远程访问失败的原因。
   message Failed {
-    optional string error = 1;
+    optional string error = 1; // 失败原因说明。
   }
 }
 
+// 已授权访问本服务端的远程设备。
 message PairedDevice {
-  optional string id = 1;
-  optional string name = 2;
-  google.protobuf.Timestamp paired_at = 3;
+  optional string id = 1; // 设备的远程访问端点标识。
+  optional string name = 2; // 设备在配对时提供的显示名称。
+  google.protobuf.Timestamp paired_at = 3; // 设备完成配对的时间。
 }
 
+// 发起远程配对所需的主机地址与临时密钥。
 message PairingInfo {
-  optional string host_id = 1;
-  optional string host_name = 2;
-  optional string relay = 3;
-  repeated string addrs = 4;
-  optional string secret = 5;
-  optional string machine = 6;
+  optional string host_id = 1; // 待连接主机的远程访问端点标识。
+  optional string host_name = 2; // 待连接主机的显示名称。
+  optional string relay = 3; // 主机使用的中继服务器地址。
+  repeated string addrs = 4; // 可用于直连主机的网络地址。
+  optional string secret = 5; // 临时配对密钥，有效期为 10 分钟。
+  optional string machine = 6; // 服务端持久保存的机器标识。
 }
 
+// 客户端保存的已配对主机及连接地址。
 message PairedHost {
-  optional string id = 1;
-  optional string name = 2;
-  optional string relay = 3;
-  repeated string addrs = 4;
-  optional string machine = 5;
-  google.protobuf.Timestamp paired_at = 6;
+  optional string id = 1; // 主机的远程访问端点标识。
+  optional string name = 2; // 主机显示名称。
+  optional string relay = 3; // 主机使用的中继服务器地址。
+  repeated string addrs = 4; // 可用于直连主机的网络地址。
+  optional string machine = 5; // 服务端持久保存的机器标识。
+  google.protobuf.Timestamp paired_at = 6; // 客户端完成配对的时间。
 }
 
+// 客户端到远程主机的连接路径与延迟。
 message LinkState {
-  LinkPath path = 1;
-  google.protobuf.Duration rtt = 2;
+  LinkPath path = 1; // 当前连接采用的传输路径。
+  google.protobuf.Duration rtt = 2; // 当前连接的往返延迟。
 }
 
+// 远程连接的传输路径类型。
 enum LinkPath {
-  LINK_PATH_UNSPECIFIED = 0;
-  LINK_PATH_DIRECT = 1;
-  LINK_PATH_RELAY = 2;
-  LINK_PATH_CONNECTING = 3;
+  LINK_PATH_UNSPECIFIED = 0; // 未指定传输路径。
+  LINK_PATH_DIRECT = 1; // 通过网络地址直接连接。
+  LINK_PATH_RELAY = 2; // 通过中继服务器连接。
+  LINK_PATH_CONNECTING = 3; // 尚未确定可用连接路径。
 }
 
+// shell 集成报告的提示符、命令退出与编辑模式状态。
 message PromptState {
-  bool active = 1;
-  bool at_prompt = 2;
-  optional int32 last_exit = 3;
-  bool vi_mode = 4;
+  bool active = 1; // 是否已收到 shell 的命令边界标记。
+  bool at_prompt = 2; // 是否处于提示符阶段而非命令执行阶段。
+  optional int32 last_exit = 3; // 最近一次命令的退出码；未报告时不设置。
+  bool vi_mode = 4; // shell 是否报告启用了 vi 编辑模式。
 }
 
+// shell 集成报告的一次命令执行结果。
 message CommandResult {
-  string command = 1;
-  google.protobuf.Duration elapsed = 2;
-  optional int32 exit_code = 3;
-  optional AgentKind agent = 4;
+  string command = 1; // 执行的命令文本。
+  google.protobuf.Duration elapsed = 2; // 从命令开始到结束的耗时。
+  optional int32 exit_code = 3; // shell 报告的退出码。
+  optional AgentKind agent = 4; // 此命令对应的 agent 类型；普通命令不设置。
 }
 
+// 终端程序请求客户端展示的通知。
 message TerminalNotification {
-  optional string title = 1;
-  optional string body = 2;
+  optional string title = 1; // 通知标题。
+  optional string body = 2; // 通知正文。
 }
 
+// Ghostty 二进制屏幕快照或其历史分段；同次快照的分段共享 generation。
 message TerminalSnapshot {
-  repeated TerminalReplayEvent events = 1;
+  bytes data = 1; // 供 Ghostty 快照解码器读取的原始数据。
+  uint64 generation = 2; // 快照代号，用于匹配后续历史分段请求。
+  uint32 records = 3; // 本段需继续解码的记录数；历史分段为 0 时表示传输结束。
 }
 
-message TerminalReplayEvent {
-  oneof event {
-    TerminalSize size = 1;
-    bytes output = 2;
-    TerminalImage image = 3;
-    ImageSelector delete_image = 4;
-    ShellMark shell_mark = 5;
-  }
-}
-
+// shell 集成上报的提示符与命令边界标记。
 enum ShellMark {
-  SHELL_MARK_UNSPECIFIED = 0;
-  SHELL_MARK_PROMPT_START = 1;
-  SHELL_MARK_PROMPT_END = 2;
-  SHELL_MARK_COMMAND_START = 3;
-  SHELL_MARK_COMMAND_END = 4;
+  SHELL_MARK_UNSPECIFIED = 0; // 未指定边界类型。
+  SHELL_MARK_PROMPT_START = 1; // shell 开始输出提示符。
+  SHELL_MARK_PROMPT_END = 2; // 提示符输出结束，进入命令输入区域。
+  SHELL_MARK_COMMAND_START = 3; // 命令开始执行并输出结果。
+  SHELL_MARK_COMMAND_END = 4; // 命令执行结束。
 }
 
-message TerminalImage {
-  uint32 id = 1;
-  uint32 number = 2;
-  uint32 placement = 3;
-  optional uint32 width = 4;
-  optional uint32 height = 5;
-  uint32 cols = 6;
-  uint32 rows = 7;
-  bytes data = 8;
-  optional ImageFormat format = 9;
-  bool compressed = 10;
-}
-
-enum ImageFormat {
-  IMAGE_FORMAT_UNSPECIFIED = 0;
-  IMAGE_FORMAT_RGB = 1;
-  IMAGE_FORMAT_RGBA = 2;
-  IMAGE_FORMAT_PNG = 3;
-}
-
-message ImageSelector {
-  optional uint32 target = 1;
-  uint32 id = 2;
-  uint32 placement = 3;
-}
-
+// 终端程序发给客户端的剪贴板写入请求。
 message ClipboardWrite {
-  optional string mime = 1;
-  bytes data = 2;
-  optional string id = 3;
+  optional string mime = 1; // 剪贴板内容的 MIME 类型。
+  bytes data = 2; // 待写入剪贴板的原始内容。
+  optional string id = 3; // 剪贴板请求标识；服务端未提供时不设置。
 }

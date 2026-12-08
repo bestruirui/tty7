@@ -11,23 +11,19 @@ import type {
   AgentEventKind,
   AgentHook,
   AgentKind,
-  AgentSettings,
   AutoGroupKey,
   ClipboardWrite,
   CommandResult,
-  ImageSelector,
   LayoutSide,
   Pane,
   PromptState,
   RemoteAccessState,
-  ServerConfig,
+  ServerSettings,
   ShellInfo,
-  ShellLaunch,
   ShellMark,
   SplitAxis,
   State,
   Tab,
-  TerminalImage,
   TerminalNotification,
   TerminalSize,
   TerminalSnapshot,
@@ -50,9 +46,6 @@ export interface GetStateRequest {
 }
 
 export interface GetServerInfoRequest {
-}
-
-export interface GetServerStatsRequest {
 }
 
 export interface PingRequest {
@@ -97,7 +90,7 @@ export interface TabSource {
 
 export interface PaneStart {
   cwd?: string | undefined;
-  shell?: ShellLaunch | undefined;
+  shell?: ShellInfo | undefined;
   size?: TerminalSize | undefined;
 }
 
@@ -208,7 +201,7 @@ export interface ExecuteCommandResult {
   exitCode?: number | undefined;
 }
 
-export interface GetConfigRequest {
+export interface GetServerSettingsRequest {
 }
 
 export interface RunCommandRequest {
@@ -228,20 +221,11 @@ export interface RunCommandResult {
   exitCode?: number | undefined;
 }
 
-export interface SetConfigRequest {
-  config?: ServerConfig | undefined;
-}
-
-export interface SetAppearanceRequest {
-  dark?: boolean | undefined;
+export interface SetServerSettingsRequest {
+  settings?: ServerSettings | undefined;
 }
 
 export interface ListShellsRequest {
-}
-
-export interface ListShellsResponse {
-  shells?: ShellInfo[] | undefined;
-  defaultName?: string | undefined;
 }
 
 export interface ListInstalledAgentsRequest {
@@ -284,7 +268,6 @@ export interface ReportAgentEventRequest {
   message?: string | undefined;
   cwd?: string | undefined;
   source?: string | undefined;
-  settings?: AgentSettings | undefined;
 }
 
 export interface SetRemoteAccessEnabledRequest {
@@ -316,10 +299,6 @@ export interface OpenWindowResponse {
   delivered?: boolean | undefined;
 }
 
-export interface HandoffRequest {
-  exe?: string | undefined;
-}
-
 export interface WatchStateRequest {
 }
 
@@ -340,23 +319,22 @@ export interface StateChange {
   removedWorkspaceId?: string | undefined;
   removedTabId?: string | undefined;
   removedPaneId?: string | undefined;
-  config?: ServerConfig | undefined;
+  settings?: ServerSettings | undefined;
   access?: RemoteAccessState | undefined;
 }
 
 export interface WatchWindowRequestsRequest {
 }
 
-export interface WindowRequest {
-  path?: string | undefined;
-  workspaceId?: string | undefined;
-}
-
 export interface TerminalInput {
   open?: TerminalOpen | undefined;
   input?: string | undefined;
   resize?: TerminalSize | undefined;
-  lease?: TerminalLeaseRequest | undefined;
+  history?: string | undefined;
+  focus?: boolean | undefined;
+  preferredSize?: TerminalSize | undefined;
+  automaticInput?: string | undefined;
+  releaseSize?: Empty | undefined;
 }
 
 export interface TerminalOpen {
@@ -365,33 +343,22 @@ export interface TerminalOpen {
   splitPane?: SplitPaneRequest | undefined;
   mode?: TerminalMode | undefined;
   allowRemoteClipboardWrite?: boolean | undefined;
-}
-
-export interface TerminalLeaseRequest {
-  take?: TakeTerminalLeaseRequest | undefined;
-  release?: Empty | undefined;
-  watch?: Empty | undefined;
-  takeBack?: Empty | undefined;
-}
-
-export interface TakeTerminalLeaseRequest {
   size?: TerminalSize | undefined;
-  by?: string | undefined;
+  resumed?: boolean | undefined;
 }
 
 export interface TerminalEvent {
   size?: TerminalSize | undefined;
   snapshot?: TerminalSnapshot | undefined;
   output?: string | undefined;
-  image?: TerminalImage | undefined;
-  deleteImage?: ImageSelector | undefined;
+  history?: TerminalSnapshot | undefined;
   clipboardWrite?: ClipboardWrite | undefined;
   prompt?: PromptState | undefined;
   commandFinished?: CommandResult | undefined;
   notification?: TerminalNotification | undefined;
   shellMark?: ShellMark | undefined;
   exited?: TerminalExit | undefined;
-  lease?: TerminalLeaseState | undefined;
+  control?: TerminalControl | undefined;
   error?: Status | undefined;
   created?: TerminalCreated | undefined;
 }
@@ -406,8 +373,9 @@ export interface TerminalExit {
   exitCode?: number | undefined;
 }
 
-export interface TerminalLeaseState {
-  holder?: string | undefined;
+export interface TerminalControl {
+  session?: string | undefined;
+  leader?: string | undefined;
 }
 
 export interface UploadRequest {

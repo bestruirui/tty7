@@ -336,7 +336,6 @@ fn handle_external_opens(urls: Vec<String>, cx: &mut App) {
                     tty7_common::shell_quote::quote_for_shell(&path.to_string_lossy(), None);
                 crate::ui::windows::run_local_command(cx, parent, command);
             }
-            ExternalOpen::Ssh(ssh) => crate::ui::windows::quick_connect_from_url(cx, ssh),
             ExternalOpen::ManPage { section, page } => {
                 let mut command = String::from("man");
                 for argument in section.iter().chain(std::iter::once(&page)) {
@@ -383,8 +382,16 @@ fn main() {
         return;
     }
 
-    let open_path = open_path_from(args.into_iter());
-    if forward_open_path(open_path.as_deref()) {
+    let toast_activated = cfg!(target_os = "windows")
+        && args
+            .iter()
+            .any(|arg| arg == std::ffi::OsStr::new("--toast-activated"));
+    let relaunch_after_update = args.iter().any(|arg| arg == "--relaunch-after-update");
+    let open_path = open_path_from(
+        args.into_iter()
+            .filter(|arg| arg != "--relaunch-after-update"),
+    );
+    if !toast_activated && !relaunch_after_update && forward_open_path(open_path.as_deref()) {
         return;
     }
 
@@ -397,16 +404,11 @@ fn main() {
     // here: after the forward above, so a second launch that is really a
     // request to an existing window never replaces the bundle out from under
     // it, and before everything below, so there is no daemon to strand and no
-    // window to flash. On success the updater takes over and this process is
-    // done; on failure it has already discarded the plan and we start normally.
-    if crate::core::update::apply_pending_at_launch() {
+    // window to flash. On success the replacement is launched and this process
+    // exits; on failure startup continues with the error recorded.
+    if !toast_activated && crate::core::update::apply_pending_at_launch() {
         return;
     }
-    // If this launch *is* the relaunch an updater just performed, its outcome
-    // file is waiting; fold it into the update state before the first window
-    // reads it. Also covers the recovery relaunch after a failed install.
-    crate::core::update::absorb_update_outcome_at_launch();
-
     let (config, config_outcome) = crate::core::config::Config::load_with_outcome();
     let gui_language = config.gui_language.clone();
 
@@ -416,22 +418,25 @@ fn main() {
     // carry the CLI's directory in its environment.
     crate::core::cli_install::install(config.install_cli_on_path);
 
-    // Give desktop toasts the tty7 icon and name instead of notify-rust's
-    // PowerShell fallback. Best-effort; no-op off Windows.
+    // Register notification delivery and click activation for this executable.
     #[cfg(target_os = "windows")]
-    crate::core::aumid::init();
+    crate::terminal::init_notifications();
 
-    let daemon_result =
-        crate::core::server::runtime().block_on(crate::core::launch::ensure_running());
+    let client = crate::core::server::runtime()
+        .block_on(crate::core::launch::ensure_running())
+        .unwrap_or_else(|error| {
+            log::error!("failed to ensure daemon is running: {error}");
+            None
+        });
     // A pathless launch that found a GUI already registered hands the request
     // to it — the GUI may be sitting in the tray with no window — and exits.
     // The forward above cannot do this: it runs before the daemon exists, and
     // routing through a daemon that is not up yet would fail on every cold
     // start. Here the daemon is known to be running, so the probe is cheap and
     // a `Bool(true)` means a GUI actually received the request.
-    if open_path.is_none()
-        && daemon_result.is_ok()
-        && let Some((mut client, _)) = crate::core::launch::local_connection()
+    if let Some(mut client) = client
+        && !toast_activated
+        && open_path.is_none()
         && crate::core::server::runtime().block_on(async {
             client
                 .rpc
@@ -445,24 +450,10 @@ fn main() {
     {
         return;
     }
-    match &daemon_result {
-        Ok(()) => {
-            if let Err(e) =
-                crate::core::server::runtime().block_on(crate::core::launch::adopt_this_build())
-            {
-                log::warn!("the daemon stays on its old build: {e}");
-            }
-        }
-        Err(e) => log::error!("failed to ensure daemon is running: {e}"),
-    }
 
     let local_host = crate::core::server::runtime()
         .block_on(async {
-            let (client, info) = crate::core::launch::local_connection()
-                .filter(|(_, info)| info.api_version == Some(1))
-                .ok_or_else(|| {
-                    tonic::Status::unavailable("compatible local server is not connected")
-                })?;
+            let (client, info) = tty7_client::Client::open_local().await?;
             crate::core::server::Host::subscribe(crate::core::server::HostId::LOCAL, client, info)
                 .await
         })
@@ -517,6 +508,8 @@ fn main() {
         cx.activate(true);
         #[cfg(target_os = "macos")]
         set_dock_icon_for_bare_binary();
+        #[cfg(target_os = "macos")]
+        crate::terminal::init_notifications();
         crate::ui::i18n::set_locale(&gui_language);
         // The load above is reused rather than re-read: reading the same
         // file twice at launch would report the same failure twice.
@@ -549,11 +542,12 @@ fn main() {
         crate::core::session::WorkspaceStore::init(cx);
         crate::ui::windows::WindowRegistry::init(cx);
         crate::ui::presets::load_registry(cx);
+        crate::ui::theme::apply_theme(None, cx);
         crate::ui::theme::apply_cursor_hide_mode(cx);
         crate::core::update::spawn_check(cx);
         keymap::init(cx);
         if let Some(host) = local_host {
-            crate::ui::local_link::LocalLink::connected(cx, host);
+            crate::ui::host_registry::HostRegistry::insert(cx, host);
         }
         crate::ui::local_link::LocalLink::install(cx);
 

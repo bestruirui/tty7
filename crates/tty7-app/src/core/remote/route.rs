@@ -6,6 +6,7 @@ use super::RemoteOps;
 use crate::core::server::{Host, HostId};
 use tty7_client::{Client, transport::Loopback};
 use tty7_common::config::ForwardedServer;
+use tty7_common::shell_quote::{Quoting, quote_literal};
 
 use crate::core::ssh::{
     AuthResponder, ConnectionKey, SshConnection, SshManager, SshSpec,
@@ -110,7 +111,7 @@ pub async fn connect(
                 let fetch = super::download::HttpsFetcher::new(proxy.as_deref())
                     .map_err(io::Error::other)?;
                 let confirm = super::install_confirm();
-                let source = super::BundledOrRelease::discover(&fetch);
+                let source = super::ReleaseDownload { fetch: &fetch };
                 let installer = super::Installer::with_source(
                     &install_ssh,
                     &source,
@@ -136,8 +137,8 @@ pub async fn connect(
         .map_err(io::Error::other)??;
         let tunnel = LocalForward::loopback(ssh.clone(), port).await?;
         let connected = async {
-            let connection = Client::connect(Loopback(tunnel.port), Some(token)).await?;
-            Host::connect(host_id, connection).await
+            let (client, info) = Client::open(Loopback(tunnel.port), Some(token)).await?;
+            Host::subscribe(host_id, client, info).await
         }
         .await;
         match connected {
@@ -251,7 +252,7 @@ pub async fn shutdown_remote_servers() -> io::Result<()> {
                 let command = if super::asset::is_windows_sftp_path(&binary) {
                     super::windows_host::stop_command(&binary)
                 } else {
-                    format!("{} --stop", super::shell_quote(&binary))
+                    format!("{} --stop", quote_literal(&binary, Quoting::PosixOrFish))
                 };
                 let output = ssh.run(&command).map_err(io::Error::other)?;
                 if !output.success() {

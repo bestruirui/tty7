@@ -1,7 +1,7 @@
 //! The scrollback bar down the right edge of a terminal pane (issue #432).
 //!
 //! A pane's scroll position does not live in a [`gpui::ScrollHandle`]: it is
-//! alacritty's `display_offset`, counted in rows of scrollback rather than in
+//! Ghostty's viewport offset, counted in rows of scrollback rather than in
 //! pixels of laid-out content. This handle translates between the two, so the
 //! pane can hand the grid to the same [`gpui::component::scroll::Scrollbar`] the
 //! sidebar and every list in the app already draw, and get their behaviour for

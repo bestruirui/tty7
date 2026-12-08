@@ -290,7 +290,6 @@ tty7 ws tree api           # one workspace as a tree — tabs, splits, panes, cw
 tty7 pane ls               # panes with their workspace, tab, cwd, live flag
 tty7 pane ls --all         # + orphans: panes the server runs that no workspace holds
 tty7 agents                # every coding agent on the machine and its status
-tty7 status                # server pid, uptime, pane count, build, socket
 tty7 machine ls            # this machine plus any linked remotes
 tty7 events                # stream server events, one per line, until interrupted
 ```

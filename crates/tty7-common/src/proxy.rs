@@ -39,6 +39,16 @@ pub fn resolve(target_url: &str, manual: Option<&str>) -> Option<Proxy> {
 
 /// Turn a manual proxy value into a full URL, or `None` if it is unusable.
 pub fn normalize_manual(value: &str) -> Option<String> {
+    manual_url(value)?;
+    let value = value.trim();
+    Some(if value.contains("://") {
+        value.to_owned()
+    } else {
+        format!("http://{value}")
+    })
+}
+
+fn manual_url(value: &str) -> Option<Url> {
     let value = value.trim();
     if value.is_empty() {
         return None;
@@ -59,16 +69,16 @@ pub fn normalize_manual(value: &str) -> Option<String> {
     {
         return None;
     }
-    Some(url)
+    Some(parsed)
 }
 
 /// Whether `value` would be accepted as a manual proxy, for input validation.
 pub fn is_valid_manual(value: &str) -> bool {
-    normalize_manual(value).is_some()
+    manual_url(value).is_some()
 }
 
-fn parse_manual(value: &str) -> Option<Url> {
-    let mut url = Url::parse(&normalize_manual(value)?).ok()?;
+pub fn parse_manual(value: &str) -> Option<Url> {
+    let mut url = manual_url(value)?;
     if url.port().is_none()
         && matches!(
             url.scheme(),

@@ -2,7 +2,6 @@ use std::io;
 use std::io::{IsTerminal as _, Read as _};
 use std::path::{Path, PathBuf};
 
-use crate::agent::AgentExt;
 #[cfg(test)]
 use crate::agent::AgentKind as CLIAgent;
 #[cfg(test)]
@@ -23,7 +22,6 @@ pub async fn run_agent_hook(agent: &str, event: &str) {
     if !std::io::stdin().is_terminal() {
         let _ = std::io::stdin().take(MAX_STDIN).read_to_string(&mut input);
     }
-    let input = hook_payload(agent, input, |k| std::env::var(k).ok());
     let Some(event) = effective_event(agent, event, &input) else {
         return;
     };
@@ -55,7 +53,6 @@ async fn report_to_daemon(body: &str) -> io::Result<()> {
         .map_err(std::io::Error::other)?;
     let mut client = Tty7ServiceClient::new(channel);
     event.pane_id = Some(pane);
-    event.pid = Some(std::process::id());
     let mut request = tonic::Request::new(event);
     request.set_timeout(std::time::Duration::from_secs(2));
     request
@@ -66,20 +63,6 @@ async fn report_to_daemon(body: &str) -> io::Result<()> {
         .await
         .map_err(io::Error::other)?;
     Ok(())
-}
-
-/// The event's payload: what the agent wrote on stdin, or — for jcode, which
-/// leaves stdin closed and describes the event in its environment instead —
-/// the JSON mirror it exports as `JCODE_HOOK_PAYLOAD` (`session_id`, `cwd`,
-/// and the event's own fields).
-fn hook_payload(agent: &str, stdin: String, env: impl Fn(&str) -> Option<String>) -> String {
-    if agent == "jcode"
-        && stdin.trim().is_empty()
-        && let Some(payload) = env("JCODE_HOOK_PAYLOAD").filter(|p| !p.trim().is_empty())
-    {
-        return payload;
-    }
-    stdin
 }
 
 fn effective_agent(agent: &str, ran_by_grok: bool) -> &str {
@@ -130,12 +113,9 @@ fn effective_event<'a>(agent: &str, event: &'a str, stdin_json: &str) -> Option<
     {
         return None;
     }
-    if matches!(agent, "copilot" | "grok" | "droid" | "gemini") && event == "notification" {
+    if matches!(agent, "copilot" | "grok" | "droid") && event == "notification" {
         let blocks = stdin_json.contains("elicitation_dialog")
-            || (matches!(agent, "copilot" | "droid") && stdin_json.contains("permission_prompt"))
-            // Gemini's only notification kind so far, but naming it keeps a
-            // future non-blocking one from being read as a block.
-            || (agent == "gemini" && stdin_json.contains("ToolPermission"));
+            || (matches!(agent, "copilot" | "droid") && stdin_json.contains("permission_prompt"));
         return blocks.then_some("permission-request");
     }
     Some(event)
@@ -202,227 +182,7 @@ fn build_hook_body(agent: &str, event: &str, stdin_json: &str) -> String {
     {
         body["cwd"] = serde_json::Value::String(root.to_string());
     }
-    if agent == "claude" {
-        claude_readout(event, &payload, &mut body);
-    }
     body.to_string()
-}
-
-/// How much of the end of a transcript is read for the latest reply. One
-/// assistant entry is a few KiB; this is room for a long tool result after it.
-const TRANSCRIPT_TAIL: u64 = 512 * 1024;
-
-/// How long `Stop` waits for its turn's reply to reach the transcript, and
-/// how often it looks meanwhile.
-const TRANSCRIPT_CATCH_UP: std::time::Duration = std::time::Duration::from_millis(600);
-const TRANSCRIPT_POLL: std::time::Duration = std::time::Duration::from_millis(40);
-
-/// What Claude Code says about its settings, for the composer's toolbar:
-/// permission mode, model, the effort level.
-///
-/// Worked out here, in the hook, because the hook runs where the agent runs —
-/// on a remote host its transcript and settings are only readable there.
-fn claude_readout(event: &str, payload: &serde_json::Value, body: &mut serde_json::Value) {
-    let str_of = |v: Option<&serde_json::Value>| {
-        v.and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-    };
-    if let Some(mode) = str_of(payload.get("permission_mode")) {
-        body["permission_mode"] = mode.into();
-    }
-    // A new session names its model. After that only a finished turn says
-    // which it is: the model that wrote the reply `Stop` carries. Any other
-    // reply in the transcript may be from before a `/model`, or from before
-    // a resume under another `--model` — and saying nothing beats that.
-    let model = str_of(payload.get("model")).or_else(|| {
-        if event != "stop" {
-            return None;
-        }
-        let reply = str_of(payload.get("last_assistant_message"))?;
-        let path = str_of(payload.get("transcript_path"))?;
-        let prompt_id = str_of(payload.get("prompt_id"));
-        turn_reply_model(Path::new(&path), &reply, prompt_id.as_deref())
-    });
-    if let Some(model) = &model {
-        body["model"] = model.clone().into();
-    }
-    // Claude says the level it is running at, when it says it — and at the
-    // end of a turn it says it whenever the model takes one, so a finished
-    // turn without it ran on a model that does not: that is reported as an
-    // empty level. So is one for a model Claude's own model catalog lists
-    // without effort levels. Otherwise the environment wins over the settings
-    // file, as it does for Claude — read only for a model this event names,
-    // since the file may set it per model.
-    let effort = str_of(payload.get("effort").and_then(|e| e.get("level"))).or_else(|| {
-        let model = model.as_deref()?;
-        if event == "stop" || catalog_says_no_effort(&claude_model_catalogs(), model) {
-            return Some(String::new());
-        }
-        std::env::var("CLAUDE_CODE_EFFORT_LEVEL")
-            .ok()
-            .filter(|e| !e.is_empty())
-            .or_else(|| configured_effort(&claude_settings(), Some(model)))
-    });
-    if let Some(effort) = effort {
-        body["effort"] = effort.into();
-    }
-}
-
-/// The effort level Claude's settings give a model: the one set for that
-/// model if there is one, the general one otherwise.
-fn configured_effort(settings: &serde_json::Value, model: Option<&str>) -> Option<String> {
-    let level = |v: Option<&serde_json::Value>| {
-        v.and_then(|v| v.get("effortLevel"))
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-    };
-    let per_model = settings.get("modelSettings");
-    model
-        .and_then(|m| {
-            let per_model = per_model?;
-            level(
-                per_model
-                    .get(m)
-                    .or_else(|| per_model.get(m.trim_end_matches("[1m]"))),
-            )
-        })
-        .or_else(|| level(Some(settings)))
-}
-
-fn claude_config_dir() -> Option<PathBuf> {
-    std::env::var_os("CLAUDE_CONFIG_DIR")
-        .filter(|d| !d.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| home_dir().map(|h| h.join(".claude")))
-}
-
-fn claude_settings() -> serde_json::Value {
-    claude_config_dir()
-        .and_then(|d| std::fs::read(d.join("settings.json")).ok())
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or(serde_json::json!({}))
-}
-
-/// The model catalogs Claude Code keeps in its cache, one per account it
-/// has signed in with, as parsed JSON. None, if it has not fetched any.
-fn claude_model_catalogs() -> Vec<serde_json::Value> {
-    let Some(dir) = claude_config_dir().map(|d| d.join("cache").join("model-catalog")) else {
-        return Vec::new();
-    };
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    entries
-        .flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-        .filter(|e| e.metadata().is_ok_and(|m| m.len() <= MAX_CONFIG_BYTES))
-        .filter_map(|e| std::fs::read(e.path()).ok())
-        .filter_map(|b| serde_json::from_slice(&b).ok())
-        .collect()
-}
-
-/// Whether Claude's model catalogs list `model` as taking no effort level —
-/// Haiku, say. Only a model they list counts, and only when every catalog
-/// that lists it agrees: a model they do not know may well take one.
-fn catalog_says_no_effort(catalogs: &[serde_json::Value], model: &str) -> bool {
-    let model = model.trim_end_matches("[1m]");
-    let mut listed = catalogs
-        .iter()
-        .filter_map(|c| c.pointer("/catalog/config/models")?.as_array())
-        .flatten()
-        .filter(|m| m.get("id").and_then(|id| id.as_str()) == Some(model))
-        .peekable();
-    listed.peek().is_some()
-        && listed.all(|m| {
-            m.pointer("/thinking/effort_options")
-                .and_then(|o| o.as_array())
-                .is_none_or(|o| o.is_empty())
-        })
-}
-
-/// The model that wrote `reply` to the prompt `prompt_id`, once the
-/// transcript has it as its latest words. Claude Code runs `Stop` before
-/// that write is always on disk, so this waits a little for it — reading
-/// the tail again only once the transcript has grown.
-fn turn_reply_model(path: &Path, reply: &str, prompt_id: Option<&str>) -> Option<String> {
-    let deadline = std::time::Instant::now() + TRANSCRIPT_CATCH_UP;
-    let mut read = None;
-    loop {
-        if let Some(model) =
-            transcript_tail(path, &mut read).and_then(|t| reply_model_in(&t, reply, prompt_id))
-        {
-            return Some(model);
-        }
-        if std::time::Instant::now() >= deadline {
-            return None;
-        }
-        std::thread::sleep(TRANSCRIPT_POLL);
-    }
-}
-
-/// The transcript's last [`TRANSCRIPT_TAIL`] bytes, unless it is still the
-/// length `read` last saw — then nothing new is in it.
-fn transcript_tail(path: &Path, read: &mut Option<u64>) -> Option<String> {
-    use std::io::{Seek as _, SeekFrom};
-    let mut file = std::fs::File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    if read.replace(len) == Some(len) {
-        return None;
-    }
-    file.seek(SeekFrom::Start(len.saturating_sub(TRANSCRIPT_TAIL)))
-        .ok()?;
-    let mut tail = Vec::new();
-    file.read_to_end(&mut tail).ok()?;
-    Some(String::from_utf8_lossy(&tail).into_owned())
-}
-
-/// The model of the transcript's latest main-thread words, when those words
-/// are `reply` and come after the prompt `prompt_id` names — the same words
-/// can close an earlier turn too. Subagents' entries are skipped — they may
-/// run on a model of their own — and so are the notices Claude Code writes
-/// as replies.
-fn reply_model_in(jsonl: &str, reply: &str, prompt_id: Option<&str>) -> Option<String> {
-    let mut words = None;
-    let mut prompted = prompt_id.is_none();
-    for line in jsonl.lines() {
-        let Ok(entry) = serde_json::from_str::<serde_json::Value>(line) else {
-            continue;
-        };
-        let kind = entry.get("type").and_then(|t| t.as_str());
-        if kind == Some("user") {
-            if prompt_id.is_some() && entry.get("promptId").and_then(|p| p.as_str()) == prompt_id {
-                prompted = true;
-                words = None;
-            }
-            continue;
-        }
-        if kind != Some("assistant")
-            || entry.get("isSidechain").and_then(|v| v.as_bool()) == Some(true)
-        {
-            continue;
-        }
-        let Some(message) = entry.get("message") else {
-            continue;
-        };
-        let model = message.get("model").and_then(|m| m.as_str());
-        let text: String = message
-            .get("content")
-            .and_then(|c| c.as_array())
-            .into_iter()
-            .flatten()
-            .filter(|b| b.get("type").and_then(|t| t.as_str()) == Some("text"))
-            .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
-            .collect();
-        if let Some(model) = model.filter(|m| *m != "<synthetic>")
-            && !text.trim().is_empty()
-        {
-            words = Some((model.to_string(), text));
-        }
-    }
-    let (model, text) = words.filter(|_| prompted)?;
-    (text.trim() == reply.trim()).then_some(model)
 }
 
 /// How much of an agent's message is kept for the status line.
@@ -437,7 +197,7 @@ fn clip_chars(text: &str, max: usize) -> &str {
 use tty7_proto::v1::{
     AgentKind, HookStatus as HooksState, set_hook_response::Result as HookOutcome,
 };
-pub const HOOK_AGENTS: [AgentKind; 23] = [
+pub const HOOK_AGENTS: [AgentKind; 18] = [
     AgentKind::Claude,
     AgentKind::Codex,
     AgentKind::TraeCode,
@@ -446,7 +206,6 @@ pub const HOOK_AGENTS: [AgentKind; 23] = [
     AgentKind::Pi,
     AgentKind::Grok,
     AgentKind::OhMyPi,
-    AgentKind::Gemini,
     AgentKind::Droid,
     AgentKind::Qwen,
     AgentKind::Goose,
@@ -456,11 +215,7 @@ pub const HOOK_AGENTS: [AgentKind; 23] = [
     AgentKind::Crush,
     AgentKind::CodeBuddy,
     AgentKind::Cursor,
-    AgentKind::PrimeAgent,
     AgentKind::Antigravity,
-    AgentKind::Empryo,
-    AgentKind::Jcode,
-    AgentKind::Muse,
 ];
 
 fn hook_map_events(agent: AgentKind) -> Option<&'static [(&'static str, &'static str)]> {
@@ -468,25 +223,21 @@ fn hook_map_events(agent: AgentKind) -> Option<&'static [(&'static str, &'static
         AgentKind::Claude => Some(CLAUDE_HOOK_EVENTS),
         AgentKind::Codex => Some(CODEX_HOOK_EVENTS),
         AgentKind::TraeCode => Some(TRAE_CODE_HOOK_EVENTS),
-        AgentKind::Gemini => Some(GEMINI_HOOK_EVENTS),
         AgentKind::Droid => Some(DROID_HOOK_EVENTS),
         AgentKind::Qwen => Some(QWEN_HOOK_EVENTS),
-        AgentKind::QoderCli | AgentKind::QoderCliCn => Some(QODER_HOOK_EVENTS),
-        AgentKind::Empryo => Some(EMPRYO_HOOK_EVENTS),
-        AgentKind::Jcode => Some(JCODE_HOOK_EVENTS),
+        AgentKind::QoderCli | AgentKind::QoderCliCn | AgentKind::CodeBuddy => {
+            Some(QODER_CODEBUDDY_HOOK_EVENTS)
+        }
         AgentKind::Crush => Some(CRUSH_HOOK_EVENTS),
-        AgentKind::CodeBuddy => Some(CODEBUDDY_HOOK_EVENTS),
         AgentKind::Cursor => Some(CURSOR_HOOK_EVENTS),
         AgentKind::Copilot
         | AgentKind::OpenCode
         | AgentKind::Pi
         | AgentKind::Grok
         | AgentKind::OhMyPi
-        | AgentKind::PrimeAgent
         | AgentKind::Antigravity
         | AgentKind::Goose
-        | AgentKind::Kimi
-        | AgentKind::Muse => None,
+        | AgentKind::Kimi => None,
         _ => None,
     }
 }
@@ -502,13 +253,6 @@ fn flat_hook_map(agent: AgentKind) -> bool {
     matches!(agent, AgentKind::Crush | AgentKind::Cursor)
 }
 
-fn hook_entry_name(agent: AgentKind) -> Option<&'static str> {
-    match agent {
-        AgentKind::Gemini => Some("tty7"),
-        _ => None,
-    }
-}
-
 fn hook_map_version(agent: AgentKind) -> Option<u64> {
     match agent {
         AgentKind::Cursor => Some(1),
@@ -517,66 +261,81 @@ fn hook_map_version(agent: AgentKind) -> Option<u64> {
 }
 
 pub fn target_display(agent: AgentKind, target: &HookTarget) -> String {
-    target.abbreviate_home(&target_path(agent, target))
+    let path = target_path(agent, target);
+    let text = path.to_string_lossy();
+    let wire = tty7_common::path::wire_path(&text, cfg!(windows));
+    tty7_common::path::display_path(&wire, Some(&target.home), cfg!(windows))
 }
 
 fn target_path(agent: AgentKind, target: &HookTarget) -> PathBuf {
-    match agent {
-        AgentKind::Claude => target.claude_settings_path(),
-        AgentKind::Codex => target.codex_hooks_path(),
-        AgentKind::TraeCode => target.traecli_hooks_path(),
-        AgentKind::Copilot => target.under_home(&[".copilot", "hooks", OWNED_FILE_STEM_JSON]),
-        AgentKind::OpenCode => target.under(
-            &target.xdg_config_dir(),
-            &["opencode", "plugins", OWNED_FILE_STEM_JS],
+    let (overrides, home_parts): (&[(&str, &[&str])], &[&str]) = match agent {
+        AgentKind::Claude => (
+            &[("CLAUDE_CONFIG_DIR", &["settings.json"])],
+            &[".claude", "settings.json"],
         ),
-        AgentKind::Pi => target.under_home(&[".pi", "agent", "extensions", "tty7", "index.ts"]),
-        AgentKind::PrimeAgent => {
-            target.under_home(&[".prime", "agent", "extensions", "tty7", "index.ts"])
-        }
-        AgentKind::Antigravity => target.under_home(&[".gemini", "config", "hooks.json"]),
-        AgentKind::Empryo => target.under_home(&[".empryo", "hooks.json"]),
-        AgentKind::Jcode => target.jcode_config_path(),
-        AgentKind::Muse => target.under_home(if cfg!(debug_assertions) {
+        AgentKind::Codex => (
+            &[("CODEX_HOME", &["hooks.json"])],
+            &[".codex", "hooks.json"],
+        ),
+        AgentKind::TraeCode => (
             &[
-                ".tty7",
-                "dev",
-                "agent-hooks",
-                "muse",
-                ".muse-plugin",
-                "plugin.json",
-            ]
-        } else {
+                ("TRAECLI_HOME", &["hooks.json"]),
+                ("TRAE_HOME", &["cli", "hooks.json"]),
+            ],
+            &[".trae", "cli", "hooks.json"],
+        ),
+        AgentKind::Copilot => (&[], &[".copilot", "hooks", OWNED_FILE_STEM_JSON]),
+        AgentKind::OpenCode => (
+            &[(
+                "XDG_CONFIG_HOME",
+                &["opencode", "plugins", OWNED_FILE_STEM_JS],
+            )],
+            &[".config", "opencode", "plugins", OWNED_FILE_STEM_JS],
+        ),
+        AgentKind::Pi => (&[], &[".pi", "agent", "extensions", "tty7", "index.ts"]),
+        AgentKind::Antigravity => (&[], &[".gemini", "config", "hooks.json"]),
+        AgentKind::Grok => (&[], &[".grok", "hooks", OWNED_FILE_STEM_JSON]),
+        AgentKind::OhMyPi => (&[], &[".omp", "agent", "extensions", "tty7", "index.ts"]),
+        AgentKind::Droid => (&[], &[".factory", "settings.json"]),
+        AgentKind::Qwen => (&[], &[".qwen", "settings.json"]),
+        // Goose discovers plugins through the Open Plugins layout.
+        AgentKind::Goose => (&[], &[".agents", "plugins", "tty7", "hooks", "hooks.json"]),
+        AgentKind::Kimi => (
+            &[("KIMI_CODE_HOME", &["config.toml"])],
+            &[".kimi-code", "config.toml"],
+        ),
+        AgentKind::QoderCli => (
+            &[("QODER_CONFIG_DIR", &["settings.json"])],
+            &[".qoder", "settings.json"],
+        ),
+        // Only QODERCN_CONFIG_DIR is honoured; other CLI home overrides are not used.
+        AgentKind::QoderCliCn => (
+            &[("QODERCN_CONFIG_DIR", &["settings.json"])],
+            &[".qoder-cn", "settings.json"],
+        ),
+        AgentKind::Crush => (
             &[
-                ".tty7",
-                "agent-hooks",
-                "muse",
-                ".muse-plugin",
-                "plugin.json",
-            ]
-        }),
-        AgentKind::Grok => target.under_home(&[".grok", "hooks", OWNED_FILE_STEM_JSON]),
-        AgentKind::OhMyPi => {
-            target.under_home(&[".omp", "agent", "extensions", "tty7", "index.ts"])
-        }
-        AgentKind::Gemini => target.gemini_settings_path(),
-        AgentKind::Droid => target.under_home(&[".factory", "settings.json"]),
-        AgentKind::Qwen => target.under_home(&[".qwen", "settings.json"]),
-        // The Open Plugins layout, which Goose implements rather than
-        // inventing its own: any `.agents/plugins/<name>/hooks/hooks.json`
-        // is picked up at startup.
-        AgentKind::Goose => {
-            target.under_home(&[".agents", "plugins", "tty7", "hooks", "hooks.json"])
-        }
-        AgentKind::Kimi => target.kimi_config_path(),
-        AgentKind::QoderCli => target.qoder_settings_path(),
-        AgentKind::QoderCliCn => target.qoder_cn_settings_path(),
-        AgentKind::Crush => target.crush_settings_path(),
-        AgentKind::CodeBuddy => target.codebuddy_settings_path(),
+                ("CRUSH_GLOBAL_CONFIG", &["crush.json"]),
+                ("XDG_CONFIG_HOME", &["crush", "crush.json"]),
+            ],
+            &[".config", "crush", "crush.json"],
+        ),
+        AgentKind::CodeBuddy => (
+            &[("CODEBUDDY_CONFIG_DIR", &["settings.json"])],
+            &[".codebuddy", "settings.json"],
+        ),
         // The user-level file; Cursor merges it under any project one.
-        AgentKind::Cursor => target.under_home(&[".cursor", "hooks.json"]),
+        AgentKind::Cursor => (&[], &[".cursor", "hooks.json"]),
         _ => unreachable!("agent hook support is checked at the RPC boundary"),
+    };
+    for (name, parts) in overrides {
+        if let Some(dir) = target.config_dirs.get(name).filter(|dir| {
+            *name != "CODEBUDDY_CONFIG_DIR" || !dir.to_string_lossy().trim().is_empty()
+        }) {
+            return target.under(dir, parts);
+        }
     }
+    target.under_home(home_parts)
 }
 
 fn marker(agent: AgentKind) -> String {
@@ -594,14 +353,12 @@ pub struct HookTarget {
 impl HookTarget {
     pub fn local() -> Option<HookTarget> {
         Some(HookTarget {
-            home: home_dir()?,
+            home: std::env::home_dir()?,
             exe: std::env::current_exe().ok()?,
             config_dirs: [
                 "CLAUDE_CONFIG_DIR",
                 "CODEX_HOME",
-                "GEMINI_CLI_HOME",
                 "XDG_CONFIG_HOME",
-                "JCODE_HOME",
                 "KIMI_CODE_HOME",
                 "QODER_CONFIG_DIR",
                 "QODERCN_CONFIG_DIR",
@@ -639,105 +396,6 @@ impl HookTarget {
 
     fn under_home(&self, parts: &[&str]) -> PathBuf {
         self.under(&self.home, parts)
-    }
-
-    fn claude_settings_path(&self) -> PathBuf {
-        if let Some(dir) = self.config_dirs.get("CLAUDE_CONFIG_DIR") {
-            return dir.join("settings.json");
-        }
-        self.under_home(&[".claude", "settings.json"])
-    }
-
-    /// Codex keeps its whole home, `hooks.json` included, in `CODEX_HOME`
-    /// when that is set.
-    fn codex_hooks_path(&self) -> PathBuf {
-        if let Some(dir) = self.config_dirs.get("CODEX_HOME") {
-            return dir.join("hooks.json");
-        }
-        self.under_home(&[".codex", "hooks.json"])
-    }
-
-    /// Gemini CLI roots its user-level `.gemini` directory, settings included,
-    /// at `GEMINI_CLI_HOME` in place of the user's home when that is set.
-    fn gemini_settings_path(&self) -> PathBuf {
-        if let Some(dir) = self.config_dirs.get("GEMINI_CLI_HOME") {
-            return dir.join(".gemini").join("settings.json");
-        }
-        self.under_home(&[".gemini", "settings.json"])
-    }
-
-    fn xdg_config_dir(&self) -> PathBuf {
-        if let Some(dir) = self.config_dirs.get("XDG_CONFIG_HOME") {
-            return dir.clone();
-        }
-        self.under_home(&[".config"])
-    }
-
-    fn jcode_config_path(&self) -> PathBuf {
-        if let Some(dir) = self.config_dirs.get("JCODE_HOME") {
-            return dir.join("config.toml");
-        }
-        self.under_home(&[".jcode", "config.toml"])
-    }
-
-    fn kimi_config_path(&self) -> PathBuf {
-        if let Some(dir) = self.config_dirs.get("KIMI_CODE_HOME") {
-            return dir.join("config.toml");
-        }
-        self.under_home(&[".kimi-code", "config.toml"])
-    }
-
-    fn qoder_settings_path(&self) -> PathBuf {
-        if let Some(dir) = self.config_dirs.get("QODER_CONFIG_DIR") {
-            return dir.join("settings.json");
-        }
-        self.under_home(&[".qoder", "settings.json"])
-    }
-
-    /// The China build keeps its settings in `~/.qoder-cn`. It resolves the
-    /// directory the same way the global build does, under a `-cn` name:
-    /// `QODERCN_CONFIG_DIR` wins, otherwise the home falls back through
-    /// `QODERCN_CLI_HOME` and `GEMINI_CLI_HOME` before the user's own, with
-    /// `.qoder-cn` as the directory name. Only the first is honoured here.
-    fn qoder_cn_settings_path(&self) -> PathBuf {
-        if let Some(dir) = self.config_dirs.get("QODERCN_CONFIG_DIR") {
-            return dir.join("settings.json");
-        }
-        self.under_home(&[".qoder-cn", "settings.json"])
-    }
-
-    /// The global `crush.json`. Crush resolves it through `CRUSH_GLOBAL_CONFIG`
-    /// when set, otherwise `$XDG_CONFIG_HOME/crush/crush.json` (and `~/.config`
-    /// when that is unset) — which is exactly what [`Self::xdg_config_dir`]
-    /// answers.
-    fn crush_settings_path(&self) -> PathBuf {
-        if let Some(dir) = self.config_dirs.get("CRUSH_GLOBAL_CONFIG") {
-            return dir.join("crush.json");
-        }
-        self.under(&self.xdg_config_dir(), &["crush", "crush.json"])
-    }
-
-    /// CodeBuddy moves its whole home, `settings.json` included, to
-    /// `CODEBUDDY_CONFIG_DIR` when that is set and not blank.
-    fn codebuddy_settings_path(&self) -> PathBuf {
-        if let Some(dir) = self
-            .config_dirs
-            .get("CODEBUDDY_CONFIG_DIR")
-            .filter(|d| !d.to_string_lossy().trim().is_empty())
-        {
-            return dir.join("settings.json");
-        }
-        self.under_home(&[".codebuddy", "settings.json"])
-    }
-
-    fn traecli_hooks_path(&self) -> PathBuf {
-        if let Some(dir) = self.config_dirs.get("TRAECLI_HOME") {
-            return dir.join("hooks.json");
-        }
-        if let Some(dir) = self.config_dirs.get("TRAE_HOME") {
-            return dir.join("cli").join("hooks.json");
-        }
-        self.under_home(&[".trae", "cli", "hooks.json"])
     }
 
     fn hook_command(&self, agent: AgentKind, event: &str) -> String {
@@ -802,29 +460,12 @@ impl HookTarget {
         tty7_common::config::write_atomic(p, bytes)?;
         Ok(())
     }
-
-    fn abbreviate_home(&self, path: &Path) -> String {
-        match path.strip_prefix(&self.home) {
-            Ok(rest) => format!(
-                "~/{}",
-                rest.to_string_lossy()
-                    .replace(std::path::MAIN_SEPARATOR, "/")
-            ),
-            Err(_) => path.display().to_string(),
-        }
-    }
 }
 
 pub fn hooks_state(target: &HookTarget, agent: AgentKind) -> HooksState {
     let path = target_path(agent, target);
-    if agent == AgentKind::Muse {
-        return muse_hooks_state(target);
-    }
     if agent == AgentKind::Antigravity {
         return named_hook_set_state(target, &path, &antigravity_hook_set(target));
-    }
-    if agent == AgentKind::Jcode {
-        return jcode_hooks_state(target, &path);
     }
     if let Some(events) = toml_hook_events(agent) {
         return toml_hooks_state(target, &path, agent, events);
@@ -840,15 +481,8 @@ pub fn hooks_state(target: &HookTarget, agent: AgentKind) -> HooksState {
 
 pub fn install_hooks(target: &HookTarget, agent: AgentKind) -> anyhow::Result<HookOutcome> {
     let path = target_path(agent, target);
-    if agent == AgentKind::Muse {
-        return muse_install_with(target, &path, muse_cli);
-    }
     if agent == AgentKind::Antigravity {
         named_hook_set_install(target, &path, antigravity_hook_set(target))?;
-        return Ok(HookOutcome::Installed(Default::default()));
-    }
-    if agent == AgentKind::Jcode {
-        jcode_hooks_install(target, &path)?;
         return Ok(HookOutcome::Installed(Default::default()));
     }
     if let Some(events) = toml_hook_events(agent) {
@@ -873,14 +507,8 @@ pub fn install_hooks(target: &HookTarget, agent: AgentKind) -> anyhow::Result<Ho
 
 pub fn uninstall_hooks(target: &HookTarget, agent: AgentKind) -> anyhow::Result<HookOutcome> {
     let path = target_path(agent, target);
-    if agent == AgentKind::Muse {
-        return muse_hooks_uninstall(target, &path);
-    }
     if agent == AgentKind::Antigravity {
         return named_hook_set_uninstall(target, &path);
-    }
-    if agent == AgentKind::Jcode {
-        return jcode_hooks_uninstall(target, &path);
     }
     if toml_hook_events(agent).is_some() {
         return toml_hooks_uninstall(target, &path, agent);
@@ -913,17 +541,6 @@ pub fn refresh_hooks(target: &HookTarget) -> usize {
         }
     }
     refreshed
-}
-
-fn home_dir() -> Option<PathBuf> {
-    #[cfg(unix)]
-    {
-        std::env::var_os("HOME").map(PathBuf::from)
-    }
-    #[cfg(not(unix))]
-    {
-        std::env::var_os("USERPROFILE").map(PathBuf::from)
-    }
 }
 
 const OWNED_FILE_STEM_JSON: &str = "tty7.json";
@@ -968,28 +585,6 @@ const TRAE_CODE_HOOK_EVENTS: &[(&str, &str)] = &[
     ("SessionEnd", "session-end"),
 ];
 
-/// Gemini names the turn boundaries after the agent rather than the user, and
-/// omitting `matcher` matches everything (`hookPlanner.ts`, `!entry.matcher`),
-/// so the bare entries [`hook_map_install`] already writes are enough.
-const GEMINI_HOOK_EVENTS: &[(&str, &str)] = &[
-    ("SessionStart", "session-start"),
-    ("BeforeAgent", "prompt-submit"),
-    ("Notification", "notification"),
-    ("AfterTool", "tool-complete"),
-    ("AfterAgent", "stop"),
-    ("SessionEnd", "session-end"),
-];
-
-/// Empryo uses Claude-compatible lifecycle hooks in ~/.empryo/hooks.json.
-const EMPRYO_HOOK_EVENTS: &[(&str, &str)] = &[
-    ("SessionStart", "session-start"),
-    ("UserPromptSubmit", "prompt-submit"),
-    ("PostToolUse", "tool-complete"),
-    ("Stop", "stop"),
-    ("StopFailure", "stop"),
-    ("SessionEnd", "session-end"),
-];
-
 const DROID_HOOK_EVENTS: &[(&str, &str)] = &[
     ("SessionStart", "session-start"),
     ("UserPromptSubmit", "prompt-submit"),
@@ -1010,18 +605,6 @@ const QWEN_HOOK_EVENTS: &[(&str, &str)] = &[
     ("PostToolUse", "tool-complete"),
     ("Stop", "stop"),
     ("SessionEnd", "session-end"),
-];
-
-/// jcode's lifecycle keys under `[hooks]` in its `config.toml`, each holding
-/// one command or an ordered list of them. jcode runs these as detached
-/// observers and describes the event in `JCODE_HOOK_*` environment variables
-/// rather than on stdin — see [`hook_payload`].
-const JCODE_HOOK_EVENTS: &[(&str, &str)] = &[
-    ("turn_start", "prompt-submit"),
-    ("turn_end", "stop"),
-    ("session_start", "session-start"),
-    ("session_end", "session-end"),
-    ("post_tool", "tool-complete"),
 ];
 
 /// Kimi Code's hooks live as `[[hooks]]` entries in its main `config.toml` —
@@ -1059,24 +642,9 @@ const GROK_HOOK_EVENTS: &[(&str, &str, Option<&str>)] = &[
     ("SessionEnd", "session-end", None),
 ];
 
-const QODER_HOOK_EVENTS: &[(&str, &str)] = &[
-    ("SessionStart", "session-start"),
-    ("UserPromptSubmit", "prompt-submit"),
-    ("PermissionRequest", "permission-request"),
-    // An authorized MCP tool can still pause for user input mid-call.
-    ("Elicitation", "question-asked"),
-    ("PostToolUse", "tool-complete"),
-    ("Stop", "stop"),
-    ("StopFailure", "stop"),
-    ("SessionEnd", "session-end"),
-];
-
-/// CodeBuddy's hooks are Claude Code's, file layout and event names alike, but
-/// like Qoder it has a first-class `PermissionRequest`, so it takes Qoder's
-/// table rather than Claude's `Notification` sniffing. A turn that dies on an
-/// API error reports `StopFailure` instead of `Stop`; without it the pane
-/// would stay on working.
-const CODEBUDDY_HOOK_EVENTS: &[(&str, &str)] = &[
+// Qoder and CodeBuddy report permission requests directly and use StopFailure
+// when a turn ends on an API error.
+const QODER_CODEBUDDY_HOOK_EVENTS: &[(&str, &str)] = &[
     ("SessionStart", "session-start"),
     ("UserPromptSubmit", "prompt-submit"),
     ("PermissionRequest", "permission-request"),
@@ -1152,7 +720,7 @@ fn hook_map_state(
                 let command = hook.get("command").and_then(|c| c.as_str());
                 let name = hook.get("name").and_then(|n| n.as_str());
                 if command != Some(target.hook_command(agent, tty7_event).as_str())
-                    || name != hook_entry_name(agent)
+                    || name.is_some()
                 {
                     complete = false;
                 }
@@ -1224,11 +792,7 @@ fn hook_map_install(
         if flat_hook_map(agent) {
             list.push(serde_json::json!({ "command": command }));
         } else {
-            let mut hook = serde_json::json!({ "type": "command", "command": command });
-            if let Some(name) = hook_entry_name(agent) {
-                hook["name"] = serde_json::Value::String(name.to_string());
-            }
-            list.push(serde_json::json!({ "hooks": [hook] }));
+            list.push(serde_json::json!({ "hooks": [{ "type": "command", "command": command }] }));
         }
     }
 
@@ -1300,295 +864,6 @@ fn marker_hook<'a>(entry: &'a serde_json::Value, marker: &str) -> Option<&'a ser
         .and_then(|h| h.as_array())?
         .iter()
         .find(|h| ours(h))
-}
-
-const MUSE_PLUGIN_ID: &str = "tty7-presence";
-const MUSE_HOOK_EVENTS: &[(&str, &str, &str)] = &[
-    ("session-start", "SessionStart", "session-start"),
-    ("prompt-submit", "UserPromptSubmit", "prompt-submit"),
-    (
-        "permission-request",
-        "PermissionRequest",
-        "permission-request",
-    ),
-    ("tool-complete", "PostToolUse", "tool-complete"),
-    ("stop", "Stop", "stop"),
-    ("stop-failure", "StopFailure", "stop"),
-    ("interrupt", "Interrupt", "stop"),
-    ("session-end", "SessionEnd", "session-end"),
-];
-
-fn muse_plugin_manifest(target: &HookTarget) -> serde_json::Value {
-    let hooks: Vec<_> = MUSE_HOOK_EVENTS
-        .iter()
-        .map(|(id, event, tty7_event)| {
-            serde_json::json!({
-                "id": id, "event": event,
-                "command": [target.exe.to_string_lossy(), "agent-hook", "muse", tty7_event],
-                "timeoutMs": 5000, "async": *event == "Interrupt",
-            })
-        })
-        .collect();
-    serde_json::json!({
-        "schemaVersion": 1, "name": MUSE_PLUGIN_ID, "displayName": "tty7 presence",
-        "version": "1.0.0", "description": "tty7 agent-hook muse presence",
-        "compat": {"source": "native", "manifestDir": ".muse-plugin"},
-        "capabilities": {"hooks": hooks},
-    })
-}
-
-/// Muse's native CLI owns its cache and approval records; do not write those directly.
-fn muse_cli(args: &[String]) -> anyhow::Result<serde_json::Value> {
-    let mut cmd = std::process::Command::new("muse");
-    cmd.env("MUSE_NO_AUTO_UPDATE", "1")
-        .args(["plugins"])
-        .args(args)
-        .arg("--json");
-    // Settings and `tty7 doctor` both wait on this; a Muse that hangs (a
-    // login prompt, a stuck update check) must not take either down with it.
-    let out = tty7_common::proc::output_within(
-        tty7_common::proc::hide_console(&mut cmd),
-        std::time::Duration::from_secs(30),
-    )?;
-    if !out.status.success() {
-        anyhow::bail!(
-            "muse plugins {} failed ({}): {}",
-            args.first().map(String::as_str).unwrap_or(""),
-            out.status,
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    Ok(serde_json::from_slice(&out.stdout)?)
-}
-
-fn muse_inspected_state(target: &HookTarget, inspected: &serde_json::Value) -> HooksState {
-    if inspected["plugin"]["id"] != MUSE_PLUGIN_ID {
-        return HooksState::NotInstalled;
-    }
-    let expected = muse_plugin_manifest(target);
-    let complete = inspected["active"] == true
-        && inspected["valid"] == true
-        && expected["capabilities"]["hooks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|hook| {
-                let declared = inspected["plugin"]["capabilities"]["hooks"]
-                    .as_array()
-                    .is_some_and(|hooks| {
-                        hooks.iter().any(|installed| {
-                            installed["id"] == hook["id"]
-                                && installed["event"] == hook["event"]
-                                && installed["command"] == hook["command"]
-                                && installed["async"] == hook["async"]
-                        })
-                    });
-                let approved =
-                    inspected["runtime_capabilities"]
-                        .as_array()
-                        .is_some_and(|entries| {
-                            entries.iter().any(|entry| {
-                                entry["candidate"]["kind"] == "hook"
-                                    && entry["candidate"]["capability_id"] == hook["id"]
-                                    && entry["status"] == "trusted_enabled"
-                            })
-                        });
-                declared && approved
-            });
-    if complete {
-        HooksState::Installed
-    } else {
-        HooksState::Outdated
-    }
-}
-
-fn muse_hooks_state(target: &HookTarget) -> HooksState {
-    muse_cli(&["inspect".into(), MUSE_PLUGIN_ID.into()])
-        .map(|value| muse_inspected_state(target, &value))
-        .unwrap_or(HooksState::NotInstalled)
-}
-
-fn muse_install_with(
-    target: &HookTarget,
-    path: &Path,
-    mut run: impl FnMut(&[String]) -> anyhow::Result<serde_json::Value>,
-) -> anyhow::Result<HookOutcome> {
-    let bundle = path
-        .parent()
-        .and_then(Path::parent)
-        .ok_or_else(|| anyhow::anyhow!("invalid Muse bundle path"))?;
-    let content = serde_json::to_string_pretty(&muse_plugin_manifest(target))?;
-    owned_file_install(target, path, &content, &marker(AgentKind::Muse))?;
-    run(&[
-        "install".into(),
-        bundle.to_string_lossy().into_owned(),
-        "--scope".into(),
-        "user".into(),
-    ])?;
-    run(&["approve".into(), MUSE_PLUGIN_ID.into()])?;
-    run(&["enable".into(), MUSE_PLUGIN_ID.into()])?;
-    let inspected = run(&["inspect".into(), MUSE_PLUGIN_ID.into()])?;
-    if muse_inspected_state(target, &inspected) != HooksState::Installed {
-        anyhow::bail!("Muse plugin was not activated; inspect {MUSE_PLUGIN_ID} before retrying");
-    }
-    Ok(HookOutcome::Installed(Default::default()))
-}
-
-fn muse_hooks_uninstall(target: &HookTarget, path: &Path) -> anyhow::Result<HookOutcome> {
-    if muse_hooks_state(target) != HooksState::NotInstalled {
-        muse_cli(&["remove".into(), MUSE_PLUGIN_ID.into()])?;
-    }
-    owned_file_uninstall(target, path, &marker(AgentKind::Muse))
-}
-
-/// jcode accepts either one command or an ordered list (HookCommands).
-fn jcode_commands(item: &toml_edit::Item) -> anyhow::Result<Vec<String>> {
-    if let Some(command) = item.as_str() {
-        return Ok(vec![command.to_owned()]);
-    }
-    if let Some(array) = item.as_array() {
-        return array
-            .iter()
-            .map(|value| {
-                value.as_str().map(str::to_owned).ok_or_else(|| {
-                    anyhow::anyhow!("jcode hook commands must be strings; not touching it")
-                })
-            })
-            .collect();
-    }
-    anyhow::bail!("jcode hook must be a string or an array of strings; not touching it")
-}
-
-fn set_jcode_commands(table: &mut toml_edit::Table, key: &str, commands: &[String]) {
-    match commands {
-        [] => {
-            table.remove(key);
-        }
-        [command] => {
-            table[key] = toml_edit::value(command.clone());
-        }
-        _ => {
-            let mut array = toml_edit::Array::new();
-            for command in commands {
-                array.push(command.as_str());
-            }
-            table[key] = toml_edit::value(array);
-        }
-    }
-}
-
-fn jcode_hooks_state(target: &HookTarget, path: &Path) -> HooksState {
-    let Ok(text) = target.read(path) else {
-        return HooksState::NotInstalled;
-    };
-    let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
-        return HooksState::NotInstalled;
-    };
-    let Some(table) = doc.get("hooks").and_then(|item| item.as_table()) else {
-        return HooksState::NotInstalled;
-    };
-    let marker = marker(AgentKind::Jcode);
-    let commands: Vec<_> = JCODE_HOOK_EVENTS
-        .iter()
-        .map(|(key, _)| {
-            table
-                .get(*key)
-                .map(jcode_commands)
-                .transpose()
-                .ok()
-                .flatten()
-                .unwrap_or_default()
-        })
-        .collect();
-    let ours = commands
-        .iter()
-        .flatten()
-        .any(|command| command.contains(&marker));
-    let complete = JCODE_HOOK_EVENTS
-        .iter()
-        .zip(&commands)
-        .all(|((_, event), list)| {
-            let expected = target.hook_command(AgentKind::Jcode, event);
-            let marked: Vec<_> = list
-                .iter()
-                .filter(|command| command.contains(&marker))
-                .collect();
-            marked.len() == 1 && marked[0] == &expected
-        });
-    if complete {
-        HooksState::Installed
-    } else if ours {
-        HooksState::Outdated
-    } else {
-        HooksState::NotInstalled
-    }
-}
-
-fn jcode_hooks_install(target: &HookTarget, path: &Path) -> anyhow::Result<()> {
-    let mut doc: toml_edit::DocumentMut = match target.read(path) {
-        Ok(text) => text.parse().map_err(|e| {
-            anyhow::anyhow!(
-                "{} is not valid TOML ({e}); not touching it",
-                path.display()
-            )
-        })?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => toml_edit::DocumentMut::new(),
-        Err(e) => return Err(anyhow::anyhow!("read {}: {e}", path.display())),
-    };
-    let hooks = doc.entry("hooks").or_insert(toml_edit::table());
-    let table = hooks.as_table_mut().ok_or_else(|| {
-        anyhow::anyhow!("{} hooks is not a table; not touching it", path.display())
-    })?;
-    let marker = marker(AgentKind::Jcode);
-    for (key, event) in JCODE_HOOK_EVENTS {
-        let mut commands = table
-            .get(*key)
-            .map(jcode_commands)
-            .transpose()?
-            .unwrap_or_default();
-        commands.retain(|command| !command.contains(&marker));
-        commands.push(target.hook_command(AgentKind::Jcode, event));
-        set_jcode_commands(table, key, &commands);
-    }
-    target.write(path, doc.to_string().as_bytes())
-}
-
-fn jcode_hooks_uninstall(target: &HookTarget, path: &Path) -> anyhow::Result<HookOutcome> {
-    let text = match target.read(path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return Ok(HookOutcome::NoConfig(Default::default()));
-        }
-        Err(e) => return Err(anyhow::anyhow!("read {}: {e}", path.display())),
-    };
-    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| {
-        anyhow::anyhow!(
-            "{} is not valid TOML ({e}); not touching it",
-            path.display()
-        )
-    })?;
-    let Some(table) = doc.get_mut("hooks").and_then(|v| v.as_table_mut()) else {
-        return Ok(HookOutcome::NoHooks(Default::default()));
-    };
-    let marker = marker(AgentKind::Jcode);
-    let mut removed = false;
-    for (key, _) in JCODE_HOOK_EVENTS {
-        let Some(item) = table.get(*key) else {
-            continue;
-        };
-        let mut commands = jcode_commands(item)?;
-        let before = commands.len();
-        commands.retain(|command| !command.contains(&marker));
-        if commands.len() != before {
-            set_jcode_commands(table, key, &commands);
-            removed = true;
-        }
-    }
-    if !removed {
-        return Ok(HookOutcome::NoHooks(Default::default()));
-    }
-    target.write(path, doc.to_string().as_bytes())?;
-    Ok(HookOutcome::Removed(Default::default()))
 }
 
 fn toml_hooks_state(
@@ -1744,18 +1019,12 @@ fn path_resolvable_name(exe: &Path) -> Option<String> {
         let Ok(candidate_canonical) = std::fs::canonicalize(&candidate) else {
             continue;
         };
-        if same_windows_path(&candidate_canonical, &exe_canonical) {
+        if tty7_common::path::same_local_path(&candidate_canonical, &exe_canonical) {
             return Some(name.to_string());
         }
         return None;
     }
     None
-}
-
-#[cfg(windows)]
-fn same_windows_path(a: &Path, b: &Path) -> bool {
-    a.to_string_lossy()
-        .eq_ignore_ascii_case(&b.to_string_lossy())
 }
 
 fn enable_codex_hooks_feature() -> Result<(), String> {
@@ -1764,7 +1033,7 @@ fn enable_codex_hooks_feature() -> Result<(), String> {
         PathBuf::from("/usr/local/bin/codex"),
     ]
     .into_iter()
-    .chain(home_dir().map(|h| h.join(".local/bin/codex")))
+    .chain(std::env::home_dir().map(|h| h.join(".local/bin/codex")))
     .find(|p| p.exists());
     let program = candidates.unwrap_or_else(|| PathBuf::from("codex"));
     let mut cmd = std::process::Command::new(&program);
@@ -1881,13 +1150,12 @@ fn owned_file_content(target: &HookTarget, agent: AgentKind) -> Option<String> {
     match agent {
         AgentKind::Copilot => copilot_hooks_json(target),
         AgentKind::OpenCode => opencode_plugin_js(target),
-        AgentKind::Pi | AgentKind::OhMyPi | AgentKind::PrimeAgent => pi_extension_ts(target, agent),
+        AgentKind::Pi | AgentKind::OhMyPi => pi_extension_ts(target, agent),
         AgentKind::Grok => grok_hooks_json(target),
         AgentKind::Goose => goose_hooks_json(target),
         AgentKind::Claude
         | AgentKind::Codex
         | AgentKind::TraeCode
-        | AgentKind::Gemini
         | AgentKind::Droid
         | AgentKind::Qwen
         | AgentKind::QoderCli
@@ -1896,10 +1164,7 @@ fn owned_file_content(target: &HookTarget, agent: AgentKind) -> Option<String> {
         | AgentKind::CodeBuddy
         | AgentKind::Cursor
         | AgentKind::Antigravity
-        | AgentKind::Kimi
-        | AgentKind::Empryo
-        | AgentKind::Jcode
-        | AgentKind::Muse => None,
+        | AgentKind::Kimi => None,
         _ => None,
     }
 }
@@ -2209,7 +1474,6 @@ fn pi_extension_ts(target: &HookTarget, agent: AgentKind) -> Option<String> {
         // it is erased before an older Pi that knows only the old name runs it.
         AgentKind::Pi => ("pi", "@earendil-works/pi-coding-agent"),
         AgentKind::OhMyPi => ("omp", "@oh-my-pi/pi-coding-agent"),
-        AgentKind::PrimeAgent => ("prime-agent", "@earendil-works/pi-coding-agent"),
         _ => return None,
     };
     let exe = serde_json::to_string(&target.exe.display().to_string()).ok()?;
@@ -2313,163 +1577,6 @@ export default function (pi: ExtensionAPI) {{
 mod tests {
     use super::*;
 
-    /// The turn's reply names the model: a subagent's entry after it and
-    /// Claude Code's own synthetic notices are not the conversation's, and
-    /// the thinking entry before the words carries none.
-    #[test]
-    fn the_readout_takes_the_model_that_wrote_the_turns_reply() {
-        let jsonl = [
-            r#"{"type":"assistant","message":{"model":"claude-haiku-4-5","content":[{"type":"text","text":"Earlier."}]}}"#,
-            r#"{"type":"user","promptId":"p2","message":{"content":"hi"}}"#,
-            r#"{"type":"assistant","message":{"model":"claude-opus-5-5","content":[{"type":"thinking","thinking":""}]}}"#,
-            r#"{"type":"assistant","message":{"model":"claude-opus-5-5","content":[{"type":"text","text":"Hi there!\n"}]}}"#,
-            r#"{"type":"assistant","isSidechain":true,"message":{"model":"claude-haiku-4-5","content":[{"type":"text","text":"Hi there!"}]}}"#,
-            r#"{"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"No response requested."}]}}"#,
-            "not json",
-        ]
-        .join("\n");
-        assert_eq!(
-            reply_model_in(&jsonl, "Hi there!", Some("p2")).as_deref(),
-            Some("claude-opus-5-5")
-        );
-        assert_eq!(
-            reply_model_in(&jsonl, "Hi there!", None).as_deref(),
-            Some("claude-opus-5-5")
-        );
-        assert_eq!(reply_model_in("", "Hi there!", Some("p2")), None);
-    }
-
-    /// Until the reply is written, the transcript's latest words are the
-    /// previous turn's — possibly under another model, possibly the very
-    /// same words — and say nothing.
-    #[test]
-    fn a_transcript_behind_the_turn_names_no_model() {
-        let jsonl = [
-            r#"{"type":"user","promptId":"p1","message":{"content":"say hi"}}"#,
-            r#"{"type":"assistant","message":{"model":"claude-haiku-4-5","content":[{"type":"text","text":"Hi!"}]}}"#,
-        ]
-        .join("\n");
-        assert_eq!(reply_model_in(&jsonl, "Hello.", Some("p1")), None);
-        assert_eq!(reply_model_in(&jsonl, "Hi!", Some("p2")), None);
-        let asked =
-            jsonl + "\n" + r#"{"type":"user","promptId":"p2","message":{"content":"say hi"}}"#;
-        assert_eq!(reply_model_in(&asked, "Hi!", Some("p2")), None);
-    }
-
-    #[test]
-    fn the_readout_rides_the_hook_body() {
-        let dir = std::env::temp_dir().join(format!("tty7-readout-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let transcript = dir.join("t.jsonl");
-        std::fs::write(
-            &transcript,
-            r#"{"type":"assistant","message":{"model":"claude-opus-5-5","content":[{"type":"text","text":"Done."}]}}"#,
-        )
-        .unwrap();
-        let stdin = |extra: serde_json::Value| {
-            let mut payload = serde_json::json!({
-                "session_id": "s",
-                "permission_mode": "plan",
-                "transcript_path": transcript,
-            });
-            payload
-                .as_object_mut()
-                .unwrap()
-                .extend(extra.as_object().unwrap().clone());
-            payload.to_string()
-        };
-        let readout =
-            |event: &str, stdin: &str| round_trip("claude", event, stdin).settings.unwrap();
-        let stop = readout(
-            "stop",
-            &stdin(serde_json::json!({
-                "last_assistant_message": "Done.",
-                "effort": { "level": "xhigh" },
-            })),
-        );
-        let submit = readout("prompt-submit", &stdin(serde_json::json!({})));
-        let no_effort = readout(
-            "stop",
-            &stdin(serde_json::json!({ "last_assistant_message": "Done." })),
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(stop.permission_mode.as_deref(), Some("plan"));
-        assert_eq!(stop.model.as_deref(), Some("claude-opus-5-5"));
-        assert_eq!(
-            stop.effort.as_deref(),
-            Some("xhigh"),
-            "the level Claude reports is the one it runs at"
-        );
-        assert_eq!(
-            (submit.model, submit.effort),
-            (None, None),
-            "before its reply a turn says nothing of the model it runs on"
-        );
-        assert_eq!(
-            no_effort.effort.as_deref(),
-            Some(""),
-            "a turn that ends without a level ran on a model that takes none"
-        );
-    }
-
-    #[test]
-    fn a_model_the_catalog_lists_without_effort_levels_takes_none() {
-        let catalog = serde_json::json!({
-            "version": 2,
-            "catalog": { "config": { "models": [
-                {
-                    "id": "claude-opus-5-5",
-                    "thinking": {
-                        "type": "effort",
-                        "effort_options": [{ "id": "low" }, { "id": "high" }],
-                    },
-                },
-                { "id": "claude-haiku-4-5-20251001", "thinking": { "type": "none" } },
-            ] } },
-        });
-        let catalogs = [catalog];
-        assert!(catalog_says_no_effort(
-            &catalogs,
-            "claude-haiku-4-5-20251001"
-        ));
-        assert!(!catalog_says_no_effort(&catalogs, "claude-opus-5-5"));
-        assert!(!catalog_says_no_effort(&catalogs, "claude-opus-5-5[1m]"));
-        assert!(
-            !catalog_says_no_effort(&catalogs, "claude-new-model"),
-            "a model the catalog does not know may take a level"
-        );
-        assert!(!catalog_says_no_effort(&[], "claude-haiku-4-5-20251001"));
-    }
-
-    #[test]
-    fn an_effort_set_for_the_model_wins_over_the_general_one() {
-        let settings = serde_json::json!({
-            "effortLevel": "high",
-            "modelSettings": { "claude-opus-5-5": { "effortLevel": "medium" } },
-        });
-        assert_eq!(
-            configured_effort(&settings, Some("claude-opus-5-5")).as_deref(),
-            Some("medium")
-        );
-        assert_eq!(
-            configured_effort(&settings, Some("claude-opus-5-5[1m]")).as_deref(),
-            Some("medium")
-        );
-        assert_eq!(
-            configured_effort(&settings, Some("claude-sonnet-5-5")).as_deref(),
-            Some("high")
-        );
-        assert_eq!(configured_effort(&settings, None).as_deref(), Some("high"));
-        assert_eq!(configured_effort(&serde_json::json!({}), None), None);
-    }
-
-    #[test]
-    fn other_agents_carry_no_readout() {
-        let stdin = r#"{"session_id":"s","permission_mode":"plan"}"#;
-        let ev = round_trip("codex", "stop", stdin);
-        assert_eq!(ev.settings.clone().unwrap(), Default::default());
-    }
-
     /// The exhaustive match keeps every detected agent mapped; this keeps the
     /// other direction honest, so a hooked agent cannot become unreachable
     /// from detection and silently stop being diagnosed.
@@ -2551,7 +1658,7 @@ mod tests {
     #[test]
     fn a_long_message_is_cut_on_a_character_boundary() {
         let ev = round_trip(
-            "gemini",
+            "claude",
             "permission-request",
             &serde_json::json!({ "message": "允许".repeat(1000) }).to_string(),
         );
@@ -2613,14 +1720,12 @@ mod tests {
             .iter()
             .chain(CODEX_HOOK_EVENTS)
             .chain(TRAE_CODE_HOOK_EVENTS)
-            .chain(GEMINI_HOOK_EVENTS)
             .chain(DROID_HOOK_EVENTS)
-            .chain(QODER_HOOK_EVENTS)
+            .chain(QODER_CODEBUDDY_HOOK_EVENTS)
             .chain(QWEN_HOOK_EVENTS)
             .chain(GOOSE_HOOK_EVENTS)
             .chain(KIMI_HOOK_EVENTS)
             .chain(CRUSH_HOOK_EVENTS)
-            .chain(CODEBUDDY_HOOK_EVENTS)
             .chain(CURSOR_HOOK_EVENTS)
             .map(|(_, e)| *e)
             .chain(GROK_HOOK_EVENTS.iter().map(|(_, e, _)| *e))
@@ -2650,7 +1755,6 @@ mod tests {
         let t = HookTarget::at_home(PathBuf::from("/home/me"));
 
         for (agent, want) in [
-            (AgentKind::Gemini, "/home/me/.gemini/settings.json"),
             (AgentKind::Droid, "/home/me/.factory/settings.json"),
             (AgentKind::Qwen, "/home/me/.qwen/settings.json"),
             (AgentKind::TraeCode, "/home/me/.trae/cli/hooks.json"),
@@ -2664,12 +1768,6 @@ mod tests {
             (AgentKind::Crush, "/home/me/.config/crush/crush.json"),
             (AgentKind::CodeBuddy, "/home/me/.codebuddy/settings.json"),
             (AgentKind::Cursor, "/home/me/.cursor/hooks.json"),
-            (AgentKind::Empryo, "/home/me/.empryo/hooks.json"),
-            (AgentKind::Jcode, "/home/me/.jcode/config.toml"),
-            (
-                AgentKind::PrimeAgent,
-                "/home/me/.prime/agent/extensions/tty7/index.ts",
-            ),
         ] {
             assert_eq!(
                 target_path(agent, &t),
@@ -2685,7 +1783,6 @@ mod tests {
         let real = HookTarget::at_home(dir.clone());
 
         for agent in [
-            AgentKind::Gemini,
             AgentKind::Droid,
             AgentKind::Qwen,
             AgentKind::Goose,
@@ -3117,79 +2214,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// Gemini shows a running hook by its `name`, else by its whole command,
-    /// so tty7's entries carry a short one — and an install from before they
-    /// did reads as outdated, for the launch-time refresh to name it.
-    #[test]
-    fn gemini_hooks_carry_a_short_name_and_unnamed_ones_are_refreshed() {
-        let base = std::env::temp_dir().join(format!("tty7-gemini-names-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let target = HookTarget::at_home(base.clone());
-        let config = target_path(AgentKind::Gemini, &target);
-        let read = || -> serde_json::Value {
-            serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap()
-        };
-
-        install_hooks(&target, AgentKind::Gemini).expect("install succeeds");
-        for (hook, event) in GEMINI_HOOK_EVENTS {
-            assert_eq!(
-                read()["hooks"][*hook][0]["hooks"][0],
-                serde_json::json!({
-                    "type": "command",
-                    "command": target.hook_command(AgentKind::Gemini, event),
-                    "name": "tty7",
-                }),
-                "{hook}"
-            );
-        }
-
-        // What an earlier tty7 wrote: the same commands, no name.
-        let mut unnamed = serde_json::json!({ "ui": { "theme": "Default" }, "hooks": {} });
-        for (hook, event) in GEMINI_HOOK_EVENTS {
-            unnamed["hooks"][*hook] = serde_json::json!([{
-                "hooks": [{
-                    "type": "command",
-                    "command": target.hook_command(AgentKind::Gemini, event),
-                }]
-            }]);
-        }
-        std::fs::write(&config, unnamed.to_string()).unwrap();
-        assert_eq!(
-            hooks_state(&target, AgentKind::Gemini),
-            HooksState::Outdated
-        );
-        assert_eq!(refresh_hooks(&target), 1);
-        let refreshed = read();
-        assert_eq!(refreshed["ui"], unnamed["ui"]);
-        for (hook, _) in GEMINI_HOOK_EVENTS {
-            let entries = refreshed["hooks"][*hook].as_array().unwrap();
-            assert_eq!(entries.len(), 1, "{hook}: replaced, not doubled");
-            assert_eq!(entries[0]["hooks"][0]["name"], "tty7", "{hook}");
-        }
-        assert_eq!(
-            hooks_state(&target, AgentKind::Gemini),
-            HooksState::Installed
-        );
-
-        // Nobody else's entries get a name, and a named one of theirs is no
-        // reason to call Claude's hooks outdated.
-        install_hooks(&target, AgentKind::Claude).unwrap();
-        let claude = target_path(AgentKind::Claude, &target);
-        let written: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&claude).unwrap()).unwrap();
-        assert!(
-            written["hooks"]["Stop"][0]["hooks"][0]
-                .get("name")
-                .is_none()
-        );
-        assert_eq!(
-            hooks_state(&target, AgentKind::Claude),
-            HooksState::Installed
-        );
-
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
     /// Crush's lone `PreToolUse` has no `Stop` to close a turn behind it, so it
     /// must not open one: the pane would read as busy until Crush exits.
     #[test]
@@ -3231,15 +2255,7 @@ mod tests {
     }
 
     #[test]
-    fn gemini_and_droid_notifications_filter_to_permission_requests() {
-        assert_eq!(
-            effective_event(
-                "gemini",
-                "notification",
-                r#"{"notification_type":"ToolPermission"}"#
-            ),
-            Some("permission-request")
-        );
+    fn droid_notifications_filter_to_permission_requests() {
         assert_eq!(
             effective_event(
                 "droid",
@@ -3249,17 +2265,14 @@ mod tests {
             Some("permission-request")
         );
         // A non-blocking alert must not strand the pane on "waiting".
-        for agent in ["gemini", "droid"] {
-            assert_eq!(
-                effective_event(
-                    agent,
-                    "notification",
-                    r#"{"notification_type":"auth_success"}"#
-                ),
-                None,
-                "{agent} reported an idle notification as a block"
-            );
-        }
+        assert_eq!(
+            effective_event(
+                "droid",
+                "notification",
+                r#"{"notification_type":"auth_success"}"#
+            ),
+            None
+        );
     }
 
     #[test]
@@ -3395,8 +2408,6 @@ mod tests {
             (AgentKind::Crush, "/home/me/.config/crush/crush.json"),
             (AgentKind::CodeBuddy, "/home/me/.codebuddy/settings.json"),
             (AgentKind::Cursor, "/home/me/.cursor/hooks.json"),
-            (AgentKind::Empryo, "/home/me/.empryo/hooks.json"),
-            (AgentKind::Jcode, "/home/me/.jcode/config.toml"),
         ] {
             assert_eq!(
                 target_path(agent, &target),
@@ -3421,229 +2432,6 @@ mod tests {
             here.hook_command(AgentKind::Claude, "stop"),
             format!("{command_exe} agent-hook claude stop")
         );
-    }
-
-    fn installed_muse_fixture(target: &HookTarget) -> serde_json::Value {
-        let mut hooks = muse_plugin_manifest(target)["capabilities"]["hooks"].clone();
-        for hook in hooks.as_array_mut().unwrap() {
-            let timeout = hook.as_object_mut().unwrap().remove("timeoutMs").unwrap();
-            hook["timeout_ms"] = timeout;
-        }
-        let runtime: Vec<_> = MUSE_HOOK_EVENTS
-            .iter()
-            .map(|(id, _, _)| {
-                serde_json::json!({
-                    "candidate": {"kind": "hook", "capability_id": id}, "status": "trusted_enabled"
-                })
-            })
-            .collect();
-        serde_json::json!({"active": true, "valid": true, "plugin": {"id": MUSE_PLUGIN_ID,
-            "capabilities": {"hooks": hooks}}, "runtime_capabilities": runtime})
-    }
-
-    #[test]
-    fn muse_install_uses_native_cli_and_requires_approved_hooks() {
-        let dir = std::env::temp_dir().join(format!("tty7-muse-install-{}", std::process::id()));
-        let target = HookTarget {
-            home: dir.clone(),
-            exe: PathBuf::from("/tty7 bin/tty7-server"),
-            config_dirs: Default::default(),
-        };
-        let path = target_path(AgentKind::Muse, &target);
-        let fixture = installed_muse_fixture(&target);
-        let mut calls = Vec::new();
-        let outcome = muse_install_with(&target, &path, |args| {
-            calls.push(args.to_vec());
-            Ok(if args[0] == "inspect" {
-                fixture.clone()
-            } else {
-                serde_json::json!({})
-            })
-        })
-        .unwrap();
-        assert_eq!(outcome, HookOutcome::Installed(Default::default()));
-        let bundle = path
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
-        assert_eq!(
-            calls,
-            vec![
-                vec![
-                    "install".to_owned(),
-                    bundle,
-                    "--scope".into(),
-                    "user".into()
-                ],
-                vec!["approve".into(), "tty7-presence".into()],
-                vec!["enable".into(), "tty7-presence".into()],
-                vec!["inspect".into(), "tty7-presence".into()],
-            ]
-        );
-        assert_eq!(
-            muse_inspected_state(&target, &fixture),
-            HooksState::Installed
-        );
-        let mut unapproved = fixture.clone();
-        unapproved["runtime_capabilities"][0]["status"] = "needs_review".into();
-        assert_eq!(
-            muse_inspected_state(&target, &unapproved),
-            HooksState::Outdated
-        );
-        assert!(
-            muse_install_with(&target, &path, |args| {
-                if args[0] == "approve" {
-                    anyhow::bail!("approval failed");
-                }
-                Ok(serde_json::json!({}))
-            })
-            .is_err(),
-            "a failed approval is not reported as installed"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn muse_manifest_and_events_preserve_session_ids() {
-        let target = HookTarget::at_home(PathBuf::from("/home/me"));
-        let manifest = muse_plugin_manifest(&target);
-        let hooks = manifest["capabilities"]["hooks"].as_array().unwrap();
-        assert_eq!(hooks.len(), 8);
-        let interrupt = hooks
-            .iter()
-            .find(|hook| hook["event"] == "Interrupt")
-            .unwrap();
-        assert_eq!(
-            interrupt["async"], true,
-            "Muse admits only asynchronous cancellation hooks"
-        );
-        let permission = hooks
-            .iter()
-            .find(|hook| hook["event"] == "PermissionRequest")
-            .unwrap();
-        assert_eq!(permission["command"][3], "permission-request");
-        let event = round_trip(
-            "muse",
-            "session-start",
-            r#"{"session_id":"muse-session-42","cwd":"/workspace"}"#,
-        );
-        assert_eq!(
-            event.agent.map(|value| AgentKind::try_from(value).unwrap()),
-            Some(CLIAgent::Muse)
-        );
-        assert_eq!(event.session_id.as_deref(), Some("muse-session-42"));
-    }
-
-    #[test]
-    fn empryo_hooks_merge_with_existing_lifecycle_hooks() {
-        let dir = std::env::temp_dir().join(format!("tty7-empryo-hooks-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let target = HookTarget::at_home(dir.clone());
-        let path = target_path(AgentKind::Empryo, &target);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, r#"{"hooks":{"SessionStart":[]}}"#).unwrap();
-        assert_eq!(
-            hooks_state(&target, AgentKind::Empryo),
-            HooksState::NotInstalled
-        );
-        install_hooks(&target, AgentKind::Empryo).expect("install succeeds");
-        assert_eq!(
-            hooks_state(&target, AgentKind::Empryo),
-            HooksState::Installed
-        );
-        let root: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert!(root["hooks"]["SessionStart"].as_array().unwrap().len() >= 1);
-        assert!(
-            root["hooks"]["SessionEnd"][0]["hooks"][0]["command"]
-                .as_str()
-                .unwrap()
-                .ends_with("agent-hook empryo session-end")
-        );
-        install_hooks(&target, AgentKind::Empryo).expect("reinstall succeeds");
-        assert_eq!(
-            hooks_state(&target, AgentKind::Empryo),
-            HooksState::Installed
-        );
-        assert_eq!(
-            uninstall_hooks(&target, AgentKind::Empryo).unwrap(),
-            HookOutcome::Removed(Default::default())
-        );
-        assert_eq!(
-            uninstall_hooks(&target, AgentKind::Empryo).unwrap(),
-            HookOutcome::NoHooks(Default::default())
-        );
-        assert!(path.exists(), "uninstall preserves the shared config file");
-        let root: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(root, serde_json::json!({"hooks": {}}));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_jcode_report_reads_its_session_from_the_environment() {
-        let env = |k: &str| {
-            (k == "JCODE_HOOK_PAYLOAD").then(|| {
-                r#"{"event":"session_start","session_id":"j-7","cwd":"/work"}"#.to_string()
-            })
-        };
-        let input = hook_payload("jcode", String::new(), env);
-        let event = round_trip("jcode", "session-start", &input);
-        assert_eq!(
-            event.agent.map(|value| AgentKind::try_from(value).unwrap()),
-            Some(CLIAgent::Jcode)
-        );
-        assert_eq!(event.session_id.as_deref(), Some("j-7"));
-        assert_eq!(event.cwd.as_deref(), Some("/work"));
-        // Only jcode is read from there, and stdin still wins when it has
-        // something to say.
-        assert_eq!(hook_payload("claude", String::new(), env), "");
-        assert_eq!(hook_payload("jcode", "{}".into(), env), "{}");
-    }
-
-    #[test]
-    fn jcode_hooks_use_native_config_lifecycle_keys() {
-        let dir = std::env::temp_dir().join(format!("tty7-jcode-hooks-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let target = HookTarget::at_home(dir.clone());
-        let path = target_path(AgentKind::Jcode, &target);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, "[hooks]\nturn_start = \"user-hook\"\n").unwrap();
-        install_hooks(&target, AgentKind::Jcode).expect("install succeeds");
-        assert_eq!(
-            hooks_state(&target, AgentKind::Jcode),
-            HooksState::Installed
-        );
-        let text = std::fs::read_to_string(&path).unwrap();
-        let doc: toml_edit::DocumentMut = text.parse().unwrap();
-        let commands = jcode_commands(&doc["hooks"]["turn_start"]).unwrap();
-        assert_eq!(
-            commands,
-            vec![
-                "user-hook".to_owned(),
-                target.hook_command(AgentKind::Jcode, "prompt-submit")
-            ]
-        );
-        install_hooks(&target, AgentKind::Jcode).expect("reinstall succeeds");
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            text,
-            "reinstall adds no duplicates"
-        );
-        assert!(text.contains("agent-hook jcode prompt-submit"));
-        assert_eq!(
-            uninstall_hooks(&target, AgentKind::Jcode).unwrap(),
-            HookOutcome::Removed(Default::default())
-        );
-        assert!(
-            std::fs::read_to_string(&path)
-                .unwrap()
-                .contains("user-hook")
-        );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3919,11 +2707,6 @@ mod tests {
         for (agent, slug, package) in [
             (AgentKind::Pi, "pi", "@earendil-works/pi-coding-agent"),
             (AgentKind::OhMyPi, "omp", "@oh-my-pi/pi-coding-agent"),
-            (
-                AgentKind::PrimeAgent,
-                "prime-agent",
-                "@earendil-works/pi-coding-agent",
-            ),
         ] {
             let bridge =
                 pi_extension_ts(&target, agent).unwrap_or_else(|| panic!("{slug} content builds"));
@@ -4392,7 +3175,7 @@ mod tests {
                     ])
                     .env(CASE_ENV, case)
                     .env(ROOT_ENV, sandbox.path())
-                    // `crush_settings_path` falls back to `$XDG_CONFIG_HOME`
+                    // Crush falls back to `$XDG_CONFIG_HOME`
                     // before the sandbox home, and CI exports it. Neutralise it
                     // so the default lands under the home this test owns.
                     .env_remove("XDG_CONFIG_HOME");
@@ -4561,25 +3344,6 @@ mod tests {
         t.config_dirs.insert("CODEX_HOME", dir.clone());
         assert_eq!(target_path(AgentKind::Codex, &t), dir.join("hooks.json"));
         assert_eq!(hooks_state(&t, AgentKind::Codex), HooksState::NotInstalled);
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// A Gemini CLI moved to `GEMINI_CLI_HOME` keeps its `.gemini` directory
-    /// there, and `~/.gemini/settings.json` is a file it never reads.
-    #[test]
-    fn gemini_hooks_live_under_gemini_cli_home_when_it_is_set() {
-        let dir =
-            std::env::temp_dir().join(format!("tty7-gemini-home-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut t = HookTarget::at_home(dir.join("home"));
-        t.config_dirs.insert("GEMINI_CLI_HOME", dir.clone());
-        assert_eq!(
-            target_path(AgentKind::Gemini, &t),
-            dir.join(".gemini").join("settings.json")
-        );
-        assert_eq!(hooks_state(&t, AgentKind::Gemini), HooksState::NotInstalled);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

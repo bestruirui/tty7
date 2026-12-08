@@ -7,12 +7,7 @@ use serde_json::Value;
 fn main() {
     if std::env::var_os("TTY7_CLI_E2E_SERVER").is_some() {
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        runtime
-            .block_on(tty7_server::grpc::serve(
-                #[cfg(unix)]
-                None,
-            ))
-            .unwrap();
+        runtime.block_on(tty7_server::grpc::serve()).unwrap();
         return;
     }
     let server = Server::start();
@@ -59,7 +54,6 @@ fn main() {
     assert!(server.ok(&args).contains("streamed-output"));
     *args.last_mut().unwrap() = "exit 7";
     assert_eq!(server.run(&args).status.code(), Some(7));
-    assert!(server.json(&["server", "status"])["pid"].as_u64().is_some());
     server.ok(&["ws", "rm", workspace]);
     println!("CLI create/split/close, send/capture and command output/exit passed");
 }
@@ -101,7 +95,7 @@ impl Server {
         .unwrap();
         let mut server = Self { child, home };
         let deadline = Instant::now() + Duration::from_secs(20);
-        while !server.run(&["server", "status"]).status.success() {
+        while !server.run(&["ls"]).status.success() {
             assert!(
                 server.child.try_wait().unwrap().is_none(),
                 "test server exited"

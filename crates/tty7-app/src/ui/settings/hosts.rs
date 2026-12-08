@@ -1,22 +1,7 @@
-//! The SSH page: one column of hosts — the few used most recently, or every
-//! one grouped by where it came from, or whatever a search finds — each of
-//! which opens in place to show its details or to be edited.
+//! The SSH host list and inline profile editor.
 
 use super::kit::{self, BtnKind, Tk, fs};
 use super::*;
-
-/// How many hosts the page shows before "Show all".
-const RECENT_HOSTS: usize = 5;
-
-/// A list line: a group's heading, or a host.
-enum HostLine {
-    Head {
-        key: String,
-        count: usize,
-        collapsed: bool,
-    },
-    Host(SshProfile),
-}
 
 impl Tty7App {
     pub(crate) fn render_settings_ssh(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -65,78 +50,19 @@ impl Tty7App {
         };
         let filter = s.ssh_filter.clone();
         let query = filter.read(cx).value().trim().to_lowercase();
-        let show_all = s.ssh_show_all;
         let scroll = s.ssh_list_scroll.clone();
-        let collapsed = s.ssh_collapsed_groups.clone();
         let editing = s.ssh_form.as_ref().map(|f| f.editing);
         let cfg = cx.global::<Config>();
         let profiles = cfg.ssh_profiles.clone();
         let adding = editing.filter(|id| !profiles.iter().any(|p| p.id == *id));
-        let by_name = |a: &SshProfile, b: &SshProfile| {
-            host_title(a)
-                .to_lowercase()
-                .cmp(&host_title(b).to_lowercase())
-        };
-
-        // The recent few: the ones actually connected to, most-used first,
-        // topped up alphabetically on a fresh install.
-        let recent: Vec<SshProfile> = crate::ui::ssh_connect::ssh_profiles_by_frecency(cx)
-            .into_iter()
-            .take(RECENT_HOSTS)
-            .collect();
-        let mut lines: Vec<HostLine> = Vec::new();
-        if !query.is_empty() {
-            let mut hits: Vec<SshProfile> = profiles
-                .iter()
-                .filter(|p| ssh_row_matches(p, &query))
-                .cloned()
-                .collect();
-            hits.sort_by(by_name);
-            lines.extend(hits.into_iter().map(HostLine::Host));
-        } else if show_all {
-            let mut groups: Vec<(String, Vec<SshProfile>)> = Vec::new();
-            for p in &profiles {
-                let key = ssh_group_key(p).to_string();
-                match groups.iter_mut().find(|(k, _)| *k == key) {
-                    Some((_, bucket)) => bucket.push(p.clone()),
-                    None => groups.push((key, vec![p.clone()])),
-                }
-            }
-            groups.sort_by(|a, b| {
-                ssh_group_rank(&a.0)
-                    .cmp(&ssh_group_rank(&b.0))
-                    .then_with(|| a.0.cmp(&b.0))
-            });
-            for (key, mut bucket) in groups {
-                bucket.sort_by(by_name);
-                let is_collapsed = collapsed.contains(&key);
-                lines.push(HostLine::Head {
-                    key,
-                    count: bucket.len(),
-                    collapsed: is_collapsed,
-                });
-                if !is_collapsed {
-                    lines.extend(bucket.into_iter().map(HostLine::Host));
-                }
-            }
-        } else {
-            lines.extend(recent.iter().cloned().map(HostLine::Host));
-        }
-        let visible: Vec<Uuid> = lines
+        let mut hosts: Vec<_> = profiles
             .iter()
-            .filter_map(|l| match l {
-                HostLine::Host(p) => Some(p.id),
-                _ => None,
-            })
+            .filter(|profile| ssh_row_matches(profile, &query))
             .collect();
-
+        hosts.sort_by_key(|profile| host_title(profile).to_lowercase());
+        let empty = hosts.is_empty() && adding.is_none();
+        let visible: Vec<Uuid> = hosts.iter().map(|profile| profile.id).collect();
         let total = profiles.len();
-        let files = profiles
-            .iter()
-            .map(|p| ssh_group_key(p).to_string())
-            .collect::<std::collections::HashSet<_>>()
-            .len();
-        let rest = total.saturating_sub(recent.len());
 
         let toolbar = h_flex()
             .gap(px(12.))
@@ -196,7 +122,7 @@ impl Tty7App {
                     t(L10nKey::SettingsAddHost),
                     BtnKind::Secondary,
                 )
-                .icon("icons/settings/plus.svg")
+                .icon(IconName::Plus)
                 .dimmed(adding.is_some())
                 .on_click(cx.listener(|this, _, window, cx| {
                     if this
@@ -219,26 +145,17 @@ impl Tty7App {
                 })),
             );
 
-        let bounded = !query.is_empty() || show_all;
         let mut list = v_flex()
             .id("ssh-host-list-rows")
             .px(px(10.))
-            .when(bounded, |l| l.on_scroll(nested_list_wheel(scroll.clone())));
+            .on_scroll(nested_list_wheel(scroll.clone()));
         if let Some(id) = adding {
             list = list.child(self.render_host_row(None, id, cx));
         }
-        for line in lines {
-            list = match line {
-                HostLine::Head {
-                    key,
-                    count,
-                    collapsed,
-                } => list.child(self.render_host_group_head(&key, count, collapsed, cx)),
-                HostLine::Host(p) => list.child(self.render_host_row(Some(&p), p.id, cx)),
-            };
+        for profile in hosts {
+            list = list.child(self.render_host_row(Some(profile), profile.id, cx));
         }
 
-        let empty = visible_is_empty(&profiles, &query) && adding.is_none();
         let footer = if !query.is_empty() {
             empty.then(|| {
                 div()
@@ -259,49 +176,13 @@ impl Tty7App {
                     .child(t(L10nKey::SettingsNoHostsYet))
                     .into_any_element(),
             )
-        } else if rest > 0 || show_all {
-            Some(
-                h_flex()
-                    .h(px(36.))
-                    .mt(px(6.))
-                    .gap(px(8.))
-                    .items_center()
-                    .text_size(fs(12.))
-                    .text_color(tk.k45)
-                    .child(if show_all {
-                        t_fmt(
-                            L10nKey::SettingsHostsFromFiles,
-                            &[("count", &total.to_string()), ("files", &files.to_string())],
-                        )
-                    } else {
-                        t_plural(L10nKey::SettingsMoreHosts, rest, &[])
-                    })
-                    .child(
-                        kit::button(
-                            "ssh-show-all",
-                            if show_all {
-                                t(L10nKey::SettingsShowRecentOnly)
-                            } else {
-                                t(L10nKey::SettingsShowAll)
-                            },
-                            BtnKind::Link,
-                        )
-                        .on_click(cx.listener(|this, _, _w, cx| {
-                            if let Some(s) = this.active_settings_mut() {
-                                s.ssh_show_all = !s.ssh_show_all;
-                            }
-                            cx.notify();
-                        })),
-                    )
-                    .into_any_element(),
-            )
         } else {
             None
         };
 
         self.settings_group(
             Some(t(L10nKey::SettingsHosts)),
-            Some(t(L10nKey::SettingsHostsDesc).to_string()),
+            None,
             [v_flex()
                 .pt(px(2.))
                 .child(toolbar)
@@ -309,63 +190,15 @@ impl Tty7App {
                     div()
                         .id("ssh-host-list")
                         .mx(px(-10.))
-                        .when(bounded, |l| {
-                            l.max_h(px(360.)).overflow_y_scroll().track_scroll(&scroll)
-                        })
+                        .max_h(px(360.))
+                        .overflow_y_scroll()
+                        .track_scroll(&scroll)
                         .child(list),
                 )
                 .children(footer)
                 .into_any_element()],
             cx,
         )
-    }
-
-    fn render_host_group_head(
-        &self,
-        key: &str,
-        count: usize,
-        collapsed: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let tk = Tk::of(cx);
-        let owned = key.to_string();
-        h_flex()
-            .id(SharedString::from(format!("ssh-group-{key}")))
-            .h(px(34.))
-            .flex_shrink_0()
-            .items_end()
-            .pb(px(7.))
-            .gap(px(6.))
-            .cursor_pointer()
-            .text_size(fs(11.5))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(tk.heading)
-            .hover(move |s| s.text_color(tk.fg))
-            .child(
-                div().mb(px(1.)).child(
-                    Icon::empty()
-                        .path(if collapsed {
-                            "icons/settings/chevron-right.svg"
-                        } else {
-                            "icons/settings/chevron-down.svg"
-                        })
-                        .size(px(9.)),
-                ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .truncate()
-                    .child(ssh_group_label(key).to_string()),
-            )
-            .child(
-                div()
-                    .font_weight(FontWeight::NORMAL)
-                    .text_color(tk.k35)
-                    .child(count.to_string()),
-            )
-            .on_click(cx.listener(move |this, _, _w, cx| this.toggle_ssh_group(owned.clone(), cx)))
-            .into_any_element()
     }
 
     /// One host: the row, and under it either the host's details or, while it
@@ -436,20 +269,7 @@ impl Tty7App {
         } else if live {
             (t(L10nKey::SettingsLive).to_string(), tk.ok)
         } else {
-            let used = cx
-                .global::<Config>()
-                .ssh_profile_frecency
-                .get(&id)
-                .map(|u| u.last_used)
-                .filter(|&t| t > 0);
-            let text = match (used, p) {
-                (_, None) => String::new(),
-                (Some(then), _) => {
-                    crate::ui::home::relative_time(crate::core::config::unix_now(), then)
-                }
-                (None, _) => t(L10nKey::SettingsNever).to_string(),
-            };
-            (text, tk.k4)
+            (String::new(), tk.k4)
         };
 
         let head = div()
@@ -502,15 +322,14 @@ impl Tty7App {
                     .child(meta),
             )
             .child(
-                div().size(px(10.)).flex_shrink_0().child(
-                    Icon::empty()
-                        .path(if open {
-                            "icons/settings/chevron-down.svg"
-                        } else {
-                            "icons/settings/chevron-right.svg"
-                        })
-                        .size(px(10.))
-                        .text_color(tk.k35),
+                div().size(px(12.)).flex_shrink_0().child(
+                    Icon::new(if open {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .size(px(12.))
+                    .text_color(tk.k35),
                 ),
             )
             .on_click(cx.listener(move |this, _, _w, cx| {
@@ -615,15 +434,18 @@ impl Tty7App {
                     .items_center()
                     .child(
                         kit::button(
-                            "ssh-host-connect",
-                            t(L10nKey::SettingsConnectInNewTab),
+                            "ssh-host-test",
+                            t(L10nKey::SshTestConnection),
                             BtnKind::Primary,
+                        )
+                        .dimmed(
+                            self.ssh_test
+                                .as_ref()
+                                .is_some_and(|test| test.result.is_none()),
                         )
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
-                                this.close_settings_then(window, cx, move |this, _, cx| {
-                                    this.connect_ssh_profile(id, cx)
-                                });
+                                this.test_ssh_profile(id, window, cx);
                             },
                         )),
                     )
@@ -647,7 +469,22 @@ impl Tty7App {
                             },
                         )),
                     )
-                    .child(div().flex_1())
+                    .child(div().flex_1().min_w_0().text_size(fs(12.)).when_some(
+                        self.ssh_test.as_ref().filter(|test| test.profile == id),
+                        |status, test| {
+                            let (message, color) = match &test.result {
+                                None => (t(L10nKey::SshTestingConnection).to_string(), tk.k45),
+                                Some(Ok(())) => {
+                                    (t(L10nKey::SshConnectionTestPassed).to_string(), tk.ok)
+                                }
+                                Some(Err(error)) => (
+                                    t_fmt(L10nKey::SshConnectionTestFailed, &[("error", error)]),
+                                    tk.danger,
+                                ),
+                            };
+                            status.text_color(color).child(message)
+                        },
+                    ))
                     .child(
                         kit::button(
                             "ssh-host-copy",
@@ -910,8 +747,4 @@ fn ssh_command(p: &SshProfile) -> String {
     }
     cmd.push_str(&p.host);
     cmd
-}
-
-fn visible_is_empty(profiles: &[SshProfile], query: &str) -> bool {
-    !profiles.iter().any(|p| ssh_row_matches(p, query))
 }

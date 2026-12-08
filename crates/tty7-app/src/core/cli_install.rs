@@ -31,6 +31,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
+use tty7_common::path::same_local_path;
 
 /// What a run of [`install`] did, for the log line and for tests.
 #[derive(Debug, PartialEq, Eq)]
@@ -231,7 +232,7 @@ fn path_with_dir_first(
     current: &OsStr,
     dir: &Path,
 ) -> Option<Result<OsString, std::env::JoinPathsError>> {
-    if std::env::split_paths(current).any(|p| p == dir) {
+    if std::env::split_paths(current).any(|path| same_local_path(&path, dir)) {
         return None;
     }
     let joined = std::iter::once(dir.to_path_buf())
@@ -244,8 +245,7 @@ fn path_with_dir_first(
 
 #[cfg(unix)]
 fn platform_install(cli: &Path, user_path: &[PathBuf]) -> Outcome {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let candidates = candidate_dirs(user_path, home.as_deref());
+    let candidates = candidate_dirs(user_path, std::env::home_dir().as_deref());
     let mode = Mode::current();
 
     let mut occupied = None;
@@ -466,51 +466,35 @@ fn write_atomically(dir: &Path, target: &Path, cli: &Path, mode: Mode) -> std::i
 
 /// The `Path` value to write back, or `None` when `dir` is already listed.
 ///
-/// UTF-16 in and UTF-16 out. Round-tripping the user's PATH through `String`
-/// would run it past a lossy conversion, and a value the registry holds but
-/// Rust cannot represent would come back with `U+FFFD` where its characters
-/// used to be — the exact "installer permanently corrupts a PATH" failure the
-/// rest of this function is careful to avoid.
-///
-/// Built platform-independently so the joining and matching rules are testable
-/// away from a real registry.
-#[cfg(any(windows, test))]
-fn user_path_with_dir(existing: &[u16], dir: &[u16]) -> Option<Vec<u16>> {
-    const SEMICOLON: u16 = b';' as u16;
-    const BACKSLASH: u16 = b'\\' as u16;
+/// Keeps the registry value in UTF-16 and compares entries through `OsString`,
+/// preserving names with unpaired surrogates.
+#[cfg(windows)]
+fn user_path_with_dir(existing: &[u16], dir: &Path) -> Option<Vec<u16>> {
+    use std::os::windows::ffi::OsStringExt as _;
 
-    fn trim_trailing(s: &[u16], c: u16) -> &[u16] {
-        &s[..s.iter().rposition(|&x| x != c).map_or(0, |i| i + 1)]
-    }
-    // ASCII folding only. Drive letters and separators are all that has to
-    // match case-insensitively here, and full Unicode case folding on a PATH
-    // entry would be a way to make two distinct directories compare equal.
-    fn fold(c: u16) -> u16 {
-        const UPPER: std::ops::RangeInclusive<u16> = (b'A' as u16)..=(b'Z' as u16);
-        if UPPER.contains(&c) { c + 32 } else { c }
-    }
-    fn same_entry(a: &[u16], b: &[u16]) -> bool {
-        let (a, b) = (trim_trailing(a, BACKSLASH), trim_trailing(b, BACKSLASH));
-        a.len() == b.len() && a.iter().zip(b).all(|(&x, &y)| fold(x) == fold(y))
-    }
+    const SEMICOLON: u16 = b';' as u16;
 
     if existing
         .split(|&c| c == SEMICOLON)
-        .any(|e| same_entry(e, dir))
+        .any(|entry| same_local_path(Path::new(&OsString::from_wide(entry)), dir))
     {
         return None;
     }
 
     // A trailing `;` is legal but leaves an empty entry, which some tools read
     // as "the current directory" — trim before joining.
-    let head = trim_trailing(existing, SEMICOLON);
+    let head = &existing[..existing
+        .iter()
+        .rposition(|&unit| unit != SEMICOLON)
+        .map_or(0, |i| i + 1)];
+    let dir = tty7_common::winstr::wide(dir);
 
     let mut out = Vec::with_capacity(head.len() + 1 + dir.len());
     out.extend_from_slice(head);
     if !head.is_empty() {
         out.push(SEMICOLON);
     }
-    out.extend_from_slice(dir);
+    out.extend_from_slice(&dir);
     Some(out)
 }
 
@@ -522,7 +506,7 @@ fn user_path_with_dir(existing: &[u16], dir: &[u16]) -> Option<Vec<u16>> {
 /// classic way installers permanently corrupt a PATH.
 #[cfg(windows)]
 fn platform_install(cli: &Path, _user_path: &[PathBuf]) -> Outcome {
-    use std::os::windows::ffi::OsStrExt as _;
+    use tty7_common::winstr::wide_z;
     use windows_sys::Win32::System::Registry::{
         HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_EXPAND_SZ, REG_SZ, RegCloseKey,
         RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
@@ -535,18 +519,8 @@ fn platform_install(cli: &Path, _user_path: &[PathBuf]) -> Outcome {
         return Outcome::Failed("the CLI has no parent directory".into());
     };
 
-    let wide = |s: &OsStr| {
-        s.encode_wide()
-            .chain(std::iter::once(0))
-            .collect::<Vec<u16>>()
-    };
-    let wide_str = |s: &str| wide(OsStr::new(s));
-
-    let subkey = wide_str("Environment");
-    let value_name = wide_str("Path");
-    // Without its terminator: this one is data to be matched and joined, not a
-    // string handed to the API.
-    let dir_wide: Vec<u16> = dir.as_os_str().encode_wide().collect();
+    let subkey = wide_z("Environment");
+    let value_name = wide_z("Path");
     let mut key: HKEY = std::ptr::null_mut();
 
     // SAFETY: all pointers below are to live locals, and every out-parameter is
@@ -601,7 +575,7 @@ fn platform_install(cli: &Path, _user_path: &[PathBuf]) -> Outcome {
             Vec::new()
         };
 
-        let Some(mut updated) = user_path_with_dir(&existing, &dir_wide) else {
+        let Some(mut updated) = user_path_with_dir(&existing, dir) else {
             RegCloseKey(key);
             return Outcome::AlreadyInstalled(cli.to_path_buf());
         };
@@ -629,7 +603,7 @@ fn platform_install(cli: &Path, _user_path: &[PathBuf]) -> Outcome {
         // change up: Explorer caches the environment it hands to what it
         // launches. The timeout keeps a hung top-level window from stalling
         // startup — the write already landed, so this is best-effort.
-        let env = wide_str("Environment");
+        let env = wide_z("Environment");
         SendMessageTimeoutW(
             HWND_BROADCAST,
             WM_SETTINGCHANGE,
@@ -653,10 +627,7 @@ fn platform_install(_cli: &Path, _user_path: &[PathBuf]) -> Outcome {
 mod tests {
     use super::*;
 
-    fn wide(s: &str) -> Vec<u16> {
-        s.encode_utf16().collect()
-    }
-
+    #[cfg(windows)]
     fn from_wide(s: &[u16]) -> String {
         String::from_utf16(s).unwrap()
     }
@@ -694,33 +665,42 @@ mod tests {
         assert_eq!(dirs.len(), 4);
     }
 
+    #[cfg(windows)]
     #[test]
     fn the_user_path_gains_the_directory_once_and_losslessly() {
         // An unpaired surrogate: legal in the registry, not representable as a
         // Rust `String`. It must come back out byte for byte.
-        let mut existing = wide("C:\\bin;C:\\weird");
+        let mut existing = "C:\\bin;C:\\weird".encode_utf16().collect::<Vec<_>>();
         existing.push(0xD800);
 
-        let updated = user_path_with_dir(&existing, &wide("C:\\tty7")).expect("a new entry");
+        let updated = user_path_with_dir(&existing, Path::new("C:\\tty7")).expect("a new entry");
         assert_eq!(
             &updated[..existing.len()],
             &existing[..],
             "mangled the tail"
         );
-        assert_eq!(&updated[existing.len()..], &wide(";C:\\tty7")[..]);
+        assert_eq!(
+            &updated[existing.len()..],
+            &";C:\\tty7".encode_utf16().collect::<Vec<_>>()[..]
+        );
 
         // Idempotent, and insensitive to case and to a trailing separator.
-        assert!(user_path_with_dir(&updated, &wide("C:\\tty7")).is_none());
-        assert!(user_path_with_dir(&updated, &wide("c:\\TTY7")).is_none());
-        assert!(user_path_with_dir(&updated, &wide("C:\\tty7\\")).is_none());
+        assert!(user_path_with_dir(&updated, Path::new("C:\\tty7")).is_none());
+        assert!(user_path_with_dir(&updated, Path::new("c:\\TTY7")).is_none());
+        assert!(user_path_with_dir(&updated, Path::new("C:\\tty7\\")).is_none());
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_trailing_separator_does_not_become_an_empty_path_entry() {
-        let updated = user_path_with_dir(&wide("C:\\bin;;"), &wide("C:\\tty7")).unwrap();
+        let updated = user_path_with_dir(
+            &"C:\\bin;;".encode_utf16().collect::<Vec<_>>(),
+            Path::new("C:\\tty7"),
+        )
+        .unwrap();
         assert_eq!(from_wide(&updated), "C:\\bin;C:\\tty7");
 
-        let fresh = user_path_with_dir(&[], &wide("C:\\tty7")).unwrap();
+        let fresh = user_path_with_dir(&[], Path::new("C:\\tty7")).unwrap();
         assert_eq!(from_wide(&fresh), "C:\\tty7");
     }
 }

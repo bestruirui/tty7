@@ -1,4 +1,3 @@
-use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 
@@ -10,17 +9,30 @@ use std::os::windows::io::{AsRawHandle, BorrowedHandle, OwnedHandle};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tonic::Status;
 use tty7_proto::v1::{
-    Pane, PaneStart, PromptState, ServerConfig, ShellLaunch, TerminalEvent, TerminalExit,
-    TerminalLeaseState, TerminalReplayEvent, TerminalSize, TerminalSnapshot, terminal_event,
-    terminal_replay_event,
+    Pane, PaneStart, PromptState, ServerSettings, TerminalControl, TerminalEvent, TerminalExit,
+    TerminalSize, TerminalSnapshot, terminal_event,
 };
 
 use super::osc::Osc;
 
+pub(crate) fn set_cwd(pane: &mut Pane, path: &str) {
+    let windows = cfg!(windows);
+    let cwd = tty7_common::path::wire_path(path, windows);
+    if pane.cwd.as_deref() == Some(cwd.as_ref()) {
+        return;
+    }
+    pane.display_cwd = Some(tty7_common::path::display_path(
+        &cwd,
+        std::env::home_dir().as_deref(),
+        windows,
+    ));
+    pane.cwd = Some(cwd.into_owned());
+    pane.git = None;
+}
+
 pub struct Terminal {
     pub id: String,
-    pub pid: u32,
-    pub integration_dir: Option<std::path::PathBuf>,
+    pid: u32,
     master: Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>,
     #[cfg(unix)]
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
@@ -36,18 +48,20 @@ pub struct Live {
     pub pane: Pane,
     pub size: TerminalSize,
     pub osc: Osc,
-    pub modes: tty7_common::term_modes::TerminalModes,
-    pub graphics: super::kitty_graphics::GraphicsSniffer,
-    pub clipboard: crate::terminal::clipboard::ClipboardSniffer,
-    pub allow_clipboard: bool,
-    pub controller: Option<uuid::Uuid>,
-    pub lease: Option<(uuid::Uuid, String, TerminalSize)>,
+    pub screen: super::screen::Screen,
+    pub viewers: Vec<Viewer>,
+    pub leader: Option<uuid::Uuid>,
+    pub generation: u64,
     pub closed: bool,
     pub managed_exit: bool,
-    replay: VecDeque<TerminalReplayEvent>,
-    replay_bytes: usize,
-    head_size: TerminalSize,
-    head_modes: tty7_common::term_modes::TerminalModes,
+}
+
+pub struct Viewer {
+    pub id: uuid::Uuid,
+    pub writable: bool,
+    pub size: TerminalSize,
+    pub active: Option<std::time::Instant>,
+    pub clipboard: bool,
 }
 
 impl Terminal {
@@ -55,56 +69,20 @@ impl Terminal {
         id: String,
         start: PaneStart,
         workspace: Option<String>,
-        config: ServerConfig,
-        directory: std::path::PathBuf,
-        _dark: bool,
+        config: ServerSettings,
     ) -> Result<(Arc<Self>, mpsc::Receiver<TerminalEvent>), Status> {
         tokio::task::spawn_blocking(move || {
             let size = start.size.unwrap();
-            let shell = match start.shell {
-                Some(shell) => shell,
-                None => match &config.shell {
-                    Some(shell) => ShellLaunch {
-                        program: shell.program.clone(),
-                        args: shell.args.clone(),
-                        args_are_tty7_defaults: false,
-                    },
-                    None => {
-                        #[cfg(windows)]
-                        let program = crate::shells::windows_default_shell().to_owned();
-                        #[cfg(not(windows))]
-                        let program = crate::shells::login_shell();
-                        ShellLaunch {
-                            program: Some(program),
-                            args: Vec::new(),
-                            args_are_tty7_defaults: true,
-                        }
-                    }
-                },
-            };
+            let terminal = config.terminal.as_ref().unwrap();
+            let mut shell = start
+                .shell
+                .unwrap_or_else(|| crate::shells::default_launch(&config));
+            shell.is_default = false;
             let program = shell.program.as_ref().unwrap();
-            let remote = if program.rsplit(['/', '\\']).next().is_some_and(|program| {
-                program.eq_ignore_ascii_case("wsl.exe") || program.eq_ignore_ascii_case("wsl")
-            }) {
-                Some(tty7_proto::v1::RemoteSession {
-                    kind: Some(tty7_proto::v1::RemoteKind::Wsl as i32),
-                    argv: shell.args.clone(),
-                    target: Some(
-                        super::shell_integration::wsl_distro(&shell.args)
-                            .or_else(crate::shells::default_wsl_distro)
-                            .unwrap_or_default(),
-                    ),
-                })
-            } else {
-                None
-            };
+            let directory = crate::config::working_directory(start.cwd.as_deref(), &config)?;
             let mut command = CommandBuilder::new(program);
             command.args(&shell.args);
-            let integration = super::shell_integration::setup(
-                Some(program),
-                &shell.args,
-                !shell.args_are_tty7_defaults && !shell.args.is_empty(),
-            );
+            let integration = super::shell_integration::setup(Some(program), &shell.args);
             if let Some(integration) = &integration {
                 if integration.replaces_argv {
                     command = CommandBuilder::new(program);
@@ -112,8 +90,10 @@ impl Terminal {
                 command.args(&integration.args);
             }
             command.cwd(&directory);
+            #[cfg(unix)]
+            command.env("PWD", &directory);
             #[cfg(windows)]
-            for (key, value) in super::windows_env::refreshed_pane_environment(&config.env) {
+            for (key, value) in super::windows_env::refreshed_pane_environment() {
                 command.env(key, value);
             }
             command.env_remove("ARGV0");
@@ -139,7 +119,14 @@ impl Terminal {
                 .keys()
                 .any(|key| key.eq_ignore_ascii_case("COLORFGBG"))
             {
-                command.env("COLORFGBG", if _dark { "15;0" } else { "0;15" });
+                command.env(
+                    "COLORFGBG",
+                    if terminal.colors.as_ref().unwrap().dark {
+                        "15;0"
+                    } else {
+                        "0;15"
+                    },
+                );
             }
             command.env("TERM", "xterm-256color");
             command.env("COLORTERM", "truecolor");
@@ -153,175 +140,158 @@ impl Terminal {
             if let Some(workspace) = workspace {
                 command.env("TTY7_WS", workspace);
             }
-            #[cfg(unix)]
-            command.env("PWD", &directory);
             #[cfg(windows)]
             allow_ctrl_c_in_children();
             let pair = native_pty_system()
                 .openpty(pty_size(&size))
                 .map_err(|error| Status::internal(error.to_string()))?;
-            let child = pair
+            let mut child = pair
                 .slave
                 .spawn_command(command)
                 .map_err(|error| Status::failed_precondition(error.to_string()))?;
             drop(pair.slave);
-            Self::over_pty(
-                pair.master,
-                child,
-                Pane {
-                    id: Some(id),
-                    cwd: Some(directory.to_string_lossy().into_owned()),
-                    shell: Some(shell),
-                    remote,
-                    ..Default::default()
-                },
-                size,
-                integration.and_then(|integration| integration.dir),
+            let screen = super::screen::Screen::new(
+                &size,
+                terminal.max_scrollback_lines as usize,
+                terminal.into(),
             )
+            .map_err(|error| Status::internal(error.to_string()))?;
+            let cleanup_dir = integration.and_then(|integration| integration.dir);
+            let pid = child.process_id().unwrap();
+            #[cfg(unix)]
+            let killer = child.clone_killer();
+            #[cfg(windows)]
+            let process = unsafe { BorrowedHandle::borrow_raw(child.as_raw_handle().unwrap()) }
+                .try_clone_to_owned()
+                .map_err(|error| Status::internal(error.to_string()))?;
+            let mut reader = pair
+                .master
+                .try_clone_reader()
+                .map_err(|error| Status::internal(error.to_string()))?;
+            let mut writer = pair
+                .master
+                .take_writer()
+                .map_err(|error| Status::internal(error.to_string()))?;
+            let master = Arc::new(Mutex::new(Some(pair.master)));
+            let (input, mut writes) =
+                mpsc::channel::<(Vec<u8>, oneshot::Sender<std::io::Result<()>>)>(32);
+            std::thread::Builder::new()
+                .name("tty7-pty-input".into())
+                .spawn(move || {
+                    while let Some((data, reply)) = writes.blocking_recv() {
+                        let result = writer.write_all(&data).and_then(|()| writer.flush());
+                        let failed = result.is_err();
+                        let _ = reply.send(result);
+                        if failed {
+                            break;
+                        }
+                    }
+                })
+                .map_err(|error| Status::internal(error.to_string()))?;
+            let (output, received) = mpsc::channel(32);
+            #[cfg(windows)]
+            let drained = {
+                let (drained, reader_done) = oneshot::channel::<()>();
+                let master = master.clone();
+                let output = output.clone();
+                tokio::spawn(async move {
+                    let status = tokio::task::spawn_blocking(move || child.wait()).await;
+                    tokio::task::spawn_blocking(move || {
+                        let console = master.lock().unwrap().take();
+                        drop(console);
+                    });
+                    // 后代进程可能一直占着输出管道。给读取线程留出发送末尾输出的时间。
+                    let _ =
+                        tokio::time::timeout(std::time::Duration::from_secs(2), reader_done).await;
+                    let exit_code = status
+                        .ok()
+                        .and_then(Result::ok)
+                        .map(|status| status.exit_code() as i32);
+                    let _ = output
+                        .send(TerminalEvent {
+                            event: Some(terminal_event::Event::Exited(TerminalExit { exit_code })),
+                        })
+                        .await;
+                });
+                drained
+            };
+            std::thread::Builder::new()
+                .name("tty7-pty-output".into())
+                .spawn(move || {
+                    let mut bytes = vec![0; 64 * 1024];
+                    loop {
+                        match reader.read(&mut bytes) {
+                            Ok(0) => break,
+                            Ok(count) => {
+                                if output
+                                    .blocking_send(TerminalEvent {
+                                        event: Some(terminal_event::Event::Output(
+                                            bytes[..count].to_vec(),
+                                        )),
+                                    })
+                                    .is_err()
+                                {
+                                    #[cfg(unix)]
+                                    let _ = child.kill();
+                                    break;
+                                }
+                            }
+                            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
+                                continue;
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    drop(reader);
+                    #[cfg(windows)]
+                    let _ = drained.send(());
+                    #[cfg(unix)]
+                    {
+                        let exit_code = child.wait().ok().map(|status| status.exit_code() as i32);
+                        let _ = output.blocking_send(TerminalEvent {
+                            event: Some(terminal_event::Event::Exited(TerminalExit { exit_code })),
+                        });
+                    }
+                    if let Some(directory) = cleanup_dir {
+                        let _ = std::fs::remove_dir_all(directory);
+                    }
+                })
+                .map_err(|error| Status::internal(error.to_string()))?;
+            let mut pane = Pane {
+                id: Some(id.clone()),
+                shell: Some(shell),
+                ..Default::default()
+            };
+            set_cwd(&mut pane, &directory.to_string_lossy());
+            Ok((
+                Arc::new(Self {
+                    id,
+                    pid,
+                    master,
+                    input,
+                    #[cfg(unix)]
+                    killer: Mutex::new(killer),
+                    #[cfg(windows)]
+                    process,
+                    live: Mutex::new(Live {
+                        pane,
+                        size,
+                        osc: Osc::default(),
+                        screen,
+                        viewers: Vec::new(),
+                        leader: None,
+                        generation: 0,
+                        closed: false,
+                        managed_exit: false,
+                    }),
+                    events: broadcast::channel(1024).0,
+                    ended: watch::channel(false).0,
+                }),
+                received,
+            ))
         })
         .await
         .map_err(|error| Status::internal(error.to_string()))?
-    }
-
-    pub(crate) fn over_pty(
-        master: Box<dyn MasterPty + Send>,
-        mut child: Box<dyn portable_pty::Child + Send + Sync>,
-        pane: Pane,
-        size: TerminalSize,
-        integration_dir: Option<std::path::PathBuf>,
-    ) -> Result<(Arc<Self>, mpsc::Receiver<TerminalEvent>), Status> {
-        let cleanup_dir = integration_dir.clone();
-        let pid = child.process_id().unwrap();
-        #[cfg(unix)]
-        let killer = child.clone_killer();
-        #[cfg(windows)]
-        let process = unsafe { BorrowedHandle::borrow_raw(child.as_raw_handle().unwrap()) }
-            .try_clone_to_owned()
-            .map_err(|error| Status::internal(error.to_string()))?;
-        let mut reader = master
-            .try_clone_reader()
-            .map_err(|error| Status::internal(error.to_string()))?;
-        let mut writer = master
-            .take_writer()
-            .map_err(|error| Status::internal(error.to_string()))?;
-        let master = Arc::new(Mutex::new(Some(master)));
-        let (input, mut writes) =
-            mpsc::channel::<(Vec<u8>, oneshot::Sender<std::io::Result<()>>)>(32);
-        std::thread::Builder::new()
-            .name("tty7-pty-input".into())
-            .spawn(move || {
-                while let Some((data, reply)) = writes.blocking_recv() {
-                    let result = writer.write_all(&data).and_then(|()| writer.flush());
-                    let failed = result.is_err();
-                    let _ = reply.send(result);
-                    if failed {
-                        break;
-                    }
-                }
-            })
-            .map_err(|error| Status::internal(error.to_string()))?;
-        let (output, received) = mpsc::channel(32);
-        #[cfg(windows)]
-        let drained = {
-            let (drained, reader_done) = oneshot::channel::<()>();
-            let master = master.clone();
-            let output = output.clone();
-            tokio::spawn(async move {
-                let status = tokio::task::spawn_blocking(move || child.wait()).await;
-                tokio::task::spawn_blocking(move || {
-                    let console = master.lock().unwrap().take();
-                    drop(console);
-                });
-                // 后代进程可能一直占着输出管道。给读取线程留出发送末尾输出的时间。
-                let _ = tokio::time::timeout(std::time::Duration::from_secs(2), reader_done).await;
-                let exit_code = status
-                    .ok()
-                    .and_then(Result::ok)
-                    .map(|status| status.exit_code() as i32);
-                let _ = output
-                    .send(TerminalEvent {
-                        event: Some(terminal_event::Event::Exited(TerminalExit { exit_code })),
-                    })
-                    .await;
-            });
-            drained
-        };
-        std::thread::Builder::new()
-            .name("tty7-pty-output".into())
-            .spawn(move || {
-                let mut bytes = vec![0; 64 * 1024];
-                loop {
-                    match reader.read(&mut bytes) {
-                        Ok(0) => break,
-                        Ok(count) => {
-                            if output
-                                .blocking_send(TerminalEvent {
-                                    event: Some(terminal_event::Event::Output(
-                                        bytes[..count].to_vec(),
-                                    )),
-                                })
-                                .is_err()
-                            {
-                                #[cfg(unix)]
-                                let _ = child.kill();
-                                break;
-                            }
-                        }
-                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                        Err(_) => break,
-                    }
-                }
-                drop(reader);
-                #[cfg(windows)]
-                let _ = drained.send(());
-                #[cfg(unix)]
-                {
-                    let exit_code = child.wait().ok().map(|status| status.exit_code() as i32);
-                    let _ = output.blocking_send(TerminalEvent {
-                        event: Some(terminal_event::Event::Exited(TerminalExit { exit_code })),
-                    });
-                }
-                if let Some(directory) = cleanup_dir {
-                    let _ = std::fs::remove_dir_all(directory);
-                }
-            })
-            .map_err(|error| Status::internal(error.to_string()))?;
-        let replay = VecDeque::from([TerminalReplayEvent {
-            event: Some(terminal_replay_event::Event::Size(size.clone())),
-        }]);
-        Ok((
-            Arc::new(Self {
-                id: pane.id.clone().unwrap(),
-                pid,
-                integration_dir,
-                master,
-                input,
-                #[cfg(unix)]
-                killer: Mutex::new(killer),
-                #[cfg(windows)]
-                process,
-                live: Mutex::new(Live {
-                    pane,
-                    head_size: size.clone(),
-                    head_modes: Default::default(),
-                    size,
-                    osc: Osc::default(),
-                    modes: Default::default(),
-                    graphics: super::kitty_graphics::GraphicsSniffer::new_local(true),
-                    clipboard: Default::default(),
-                    allow_clipboard: false,
-                    controller: None,
-                    lease: None,
-                    closed: false,
-                    managed_exit: false,
-                    replay,
-                    replay_bytes: 0,
-                }),
-                events: broadcast::channel(1024).0,
-                ended: watch::channel(false).0,
-            }),
-            received,
-        ))
     }
 
     pub async fn write(&self, data: Vec<u8>) -> Result<(), Status> {
@@ -335,9 +305,30 @@ impl Terminal {
             .map_err(|error| Status::internal(error.to_string()))
     }
 
+    pub async fn paste(&self, data: &[u8]) -> Result<(), Status> {
+        let bytes = {
+            let mut live = self.live.lock().unwrap();
+            live.screen
+                .terminal
+                .paste_text(tty7_ghostty::GHOSTTY_PASTE_SOURCE_CLIPBOARD, data, true)
+                .map_err(|error| Status::internal(error.to_string()))?;
+            let bytes = std::mem::take(&mut live.screen.effects.lock().unwrap().replies);
+            bytes
+        };
+        if !bytes.is_empty() {
+            self.write(bytes).await?;
+        }
+        Ok(())
+    }
+
     pub async fn resize(self: &Arc<Self>, size: TerminalSize) -> Result<(), Status> {
         let terminal = self.clone();
-        tokio::task::spawn_blocking(move || {
+        let replies = tokio::task::spawn_blocking(move || {
+            let mut live = terminal.live.lock().unwrap();
+            if live.size == size {
+                return Ok(Vec::new());
+            }
+            let width_changed = live.size.cols != size.cols;
             terminal
                 .master
                 .lock()
@@ -346,28 +337,80 @@ impl Terminal {
                 .ok_or_else(|| Status::failed_precondition("terminal exited"))?
                 .resize(pty_size(&size))
                 .map_err(|error| Status::internal(error.to_string()))?;
-            let mut live = terminal.live.lock().unwrap();
+            live.screen
+                .resize(&size)
+                .map_err(|error| Status::internal(error.to_string()))?;
             live.size = size.clone();
-            let event = TerminalEvent {
+            let _ = terminal.events.send(TerminalEvent {
                 event: Some(terminal_event::Event::Size(size)),
-            };
-            live.record(&event);
-            let _ = terminal.events.send(event);
-            Ok(())
+            });
+            if width_changed {
+                let snapshot = live.snapshot()?;
+                let _ = terminal.events.send(TerminalEvent {
+                    event: Some(terminal_event::Event::Snapshot(snapshot)),
+                });
+            }
+            let replies = std::mem::take(&mut live.screen.effects.lock().unwrap().replies);
+            Ok::<_, Status>(replies)
         })
         .await
-        .map_err(|error| Status::internal(error.to_string()))?
+        .map_err(|error| Status::internal(error.to_string()))??;
+        if !replies.is_empty() {
+            self.write(replies).await?;
+        }
+        Ok(())
     }
 
-    #[cfg(unix)]
-    pub fn master_fd(&self) -> std::os::fd::RawFd {
-        self.master
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .as_raw_fd()
-            .unwrap()
+    pub async fn activate(
+        self: &Arc<Self>,
+        session: uuid::Uuid,
+        preference: Option<TerminalSize>,
+        claim: bool,
+    ) -> Result<(), Status> {
+        let (size, changed) = {
+            let mut live = self.live.lock().unwrap();
+            let viewer = live
+                .viewers
+                .iter_mut()
+                .find(|viewer| viewer.id == session)
+                .ok_or_else(|| Status::failed_precondition("terminal viewer is closed"))?;
+            if let Some(size) = preference {
+                viewer.size = size;
+            }
+            if claim && viewer.writable {
+                viewer.active = Some(std::time::Instant::now());
+            }
+            let leader = live
+                .viewers
+                .iter()
+                .filter(|viewer| viewer.writable)
+                .max_by_key(|viewer| (viewer.active, live.leader == Some(viewer.id)));
+            let selected = leader.map(|viewer| (viewer.id, viewer.size.clone(), viewer.clipboard));
+            let changed = live.leader != selected.as_ref().map(|(id, _, _)| *id);
+            live.leader = selected.as_ref().map(|(id, _, _)| *id);
+            live.screen.effects.lock().unwrap().clipboard =
+                selected.as_ref().is_some_and(|(_, _, allowed)| *allowed);
+            (selected.map(|(_, size, _)| size), changed)
+        };
+        if let Some(size) = size {
+            self.resize(size).await?;
+        }
+        if changed {
+            let leader = self
+                .live
+                .lock()
+                .unwrap()
+                .leader
+                .map(|id| id.to_string())
+                .unwrap_or_default();
+            let _ = self.events.send(TerminalEvent {
+                event: Some(terminal_event::Event::Control(TerminalControl {
+                    session: String::new(),
+                    leader,
+                })),
+            });
+        }
+        Ok(())
     }
 
     pub fn processes(&self) -> tty7_proto::v1::PaneProcesses {
@@ -381,17 +424,6 @@ impl Terminal {
         #[cfg(not(unix))]
         let foreground = None;
         super::process::snapshot(self.pid, foreground)
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub fn foreground_argv(&self) -> Option<Vec<String>> {
-        let pid = self
-            .master
-            .lock()
-            .unwrap()
-            .as_ref()?
-            .process_group_leader()?;
-        super::process::foreground_argv(pid)
     }
 
     pub async fn kill(self: &Arc<Self>) -> Result<(), Status> {
@@ -449,42 +481,23 @@ impl Terminal {
 
     pub fn snapshot(
         &self,
-    ) -> (
-        TerminalSnapshot,
-        broadcast::Receiver<TerminalEvent>,
-        TerminalSize,
-        PromptState,
-    ) {
-        let live = self.live.lock().unwrap();
-        let mut events = vec![TerminalReplayEvent {
-            event: Some(terminal_replay_event::Event::Size(live.head_size.clone())),
-        }];
-        if let Some(data) = live.head_modes.restore_bytes() {
-            events.push(TerminalReplayEvent {
-                event: Some(terminal_replay_event::Event::Output(data)),
-            });
-        }
-        events.extend(live.replay.iter().cloned());
+    ) -> Result<
         (
-            TerminalSnapshot { events },
+            TerminalSnapshot,
+            broadcast::Receiver<TerminalEvent>,
+            TerminalSize,
+            PromptState,
+        ),
+        Status,
+    > {
+        let mut live = self.live.lock().unwrap();
+        let snapshot = live.snapshot()?;
+        Ok((
+            snapshot,
             self.events.subscribe(),
             live.size.clone(),
             live.osc.prompt.clone(),
-        )
-    }
-
-    pub fn lease_state(&self) -> TerminalEvent {
-        TerminalEvent {
-            event: Some(terminal_event::Event::Lease(TerminalLeaseState {
-                holder: self
-                    .live
-                    .lock()
-                    .unwrap()
-                    .lease
-                    .as_ref()
-                    .map(|(_, name, _)| name.clone()),
-            })),
-        }
+        ))
     }
 }
 
@@ -668,69 +681,45 @@ impl Drop for Terminal {
 }
 
 impl Live {
-    pub fn restore(&mut self, snapshot: TerminalSnapshot) {
-        self.replay = snapshot.events.into();
-        self.replay_bytes = self
-            .replay
-            .iter()
-            .map(|event| match event.event.as_ref().unwrap() {
-                terminal_replay_event::Event::Output(data) => data.len(),
-                terminal_replay_event::Event::Image(image) => image.data.len(),
-                _ => 0,
-            })
-            .sum();
-        for event in &self.replay {
-            if let Some(terminal_replay_event::Event::Output(bytes)) = &event.event {
-                self.modes.feed(bytes);
-            }
-        }
-        if self.replay_bytes > 0 {
-            // 新 PTY 从屏幕原点开始；先将恢复的屏幕滚入历史，避免绝对光标定位覆盖旧输出。
-            let rows = self.size.rows.unwrap() as usize;
-            let mut bytes = format!("\x1b[?1049l\x1b[!p\x1b[r\x1b[{rows};1H").into_bytes();
-            bytes.extend(std::iter::repeat_n(b'\n', rows));
-            bytes.extend_from_slice(b"\x1b[H");
-            self.modes.feed(&bytes);
-            self.record(&TerminalEvent {
-                event: Some(terminal_event::Event::Output(bytes)),
-            });
-        }
-        self.modes.take_queries();
+    pub fn snapshot(&mut self) -> Result<TerminalSnapshot, Status> {
+        self.generation += 1;
+        let data = self
+            .screen
+            .terminal
+            .snapshot()
+            .map_err(|error| Status::internal(error.to_string()))?;
+        Ok(TerminalSnapshot {
+            data: data.as_ref().to_vec(),
+            generation: self.generation,
+            records: 0,
+        })
     }
 
-    pub fn record(&mut self, event: &TerminalEvent) {
-        let event = match event.event.as_ref().unwrap() {
-            terminal_event::Event::Size(size) => terminal_replay_event::Event::Size(size.clone()),
-            terminal_event::Event::Output(data) => {
-                self.replay_bytes += data.len();
-                terminal_replay_event::Event::Output(data.clone())
-            }
-            terminal_event::Event::ShellMark(mark) => {
-                terminal_replay_event::Event::ShellMark(*mark)
-            }
-            terminal_event::Event::Image(image) => {
-                self.replay_bytes += image.data.len();
-                terminal_replay_event::Event::Image(image.clone())
-            }
-            terminal_event::Event::DeleteImage(selector) => {
-                terminal_replay_event::Event::DeleteImage(selector.clone())
-            }
-            _ => return,
-        };
-        self.replay
-            .push_back(TerminalReplayEvent { event: Some(event) });
-        while self.replay_bytes > 8 * 1024 * 1024 {
-            match self.replay.pop_front().unwrap().event.unwrap() {
-                terminal_replay_event::Event::Output(data) => {
-                    self.replay_bytes -= data.len();
-                    self.head_modes.feed(&data);
-                    self.head_modes.take_queries();
-                }
-                terminal_replay_event::Event::Size(size) => self.head_size = size,
-                terminal_replay_event::Event::Image(image) => self.replay_bytes -= image.data.len(),
-                _ => {}
-            }
+    pub fn restore(&mut self, data: Vec<u8>) -> Result<(), Status> {
+        if data.is_empty() {
+            return Ok(());
         }
+        let mut history = 0usize;
+        unsafe {
+            self.screen.terminal.get(
+                tty7_ghostty::GHOSTTY_TERMINAL_DATA_SCROLLBACK_MAX_LINES,
+                (&mut history as *mut usize).cast(),
+            )
+        }
+        .map_err(|error| Status::internal(error.to_string()))?;
+        self.screen =
+            super::screen::Screen::restore(data, &self.size, history, self.screen.appearance)
+                .map_err(|error| Status::internal(error.to_string()))?;
+        let rows = self.size.rows.unwrap();
+        self.screen.terminal.write(
+            format!(
+                "\x1b[?1049l\x1b[!p\x1b[r\x1b[{rows};1H{}\x1b[H",
+                "\n".repeat(rows as usize)
+            )
+            .as_bytes(),
+        );
+        self.screen.effects.lock().unwrap().replies.clear();
+        Ok(())
     }
 }
 

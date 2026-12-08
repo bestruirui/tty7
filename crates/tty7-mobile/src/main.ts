@@ -1,12 +1,8 @@
-import "@xterm/xterm/css/xterm.css";
 import "./style.css";
 
-import { Terminal } from "@xterm/xterm";
-import { WebglAddon } from "@xterm/addon-webgl";
-import { SearchAddon } from "@xterm/addon-search";
+import { Terminal } from "./ghostty";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { authenticate, checkStatus } from "@tauri-apps/plugin-biometric";
-import type { ITheme } from "@xterm/xterm";
 import * as scanner from "@tauri-apps/plugin-barcode-scanner";
 
 import { getVersion, onBackButtonPress } from "@tauri-apps/api/app";
@@ -15,7 +11,7 @@ import { impactFeedback, selectionFeedback } from "@tauri-apps/plugin-haptics";
 
 import * as api from "./api";
 import { TerminalMode } from "./proto/service";
-import { AgentKind, AgentStatus, LinkPath } from "./proto/model";
+import { AgentKind, AgentStatus, CursorShape, LinkPath, type TerminalSettings } from "./proto/model";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import type {
   AgentState as AgentView,
@@ -26,7 +22,7 @@ import type {
   State as Tree,
   Workspace as WorkspaceView,
 } from "./api";
-import { agentLook, icon } from "./icons";
+import { agentSvg, icon } from "./icons";
 import logoUrl from "./assets/logo.svg?url";
 
 const app = document.getElementById("app")!;
@@ -87,8 +83,7 @@ if (android) {
 }
 
 // ---------------------------------------------------------------------------
-// A tiny DOM helper. Four screens do not justify a framework, and the
-// terminal — the one heavy view — is xterm.js either way.
+// DOM construction for the app screens.
 
 type Child = Node | string | null | undefined | false;
 
@@ -160,9 +155,23 @@ interface Prefs {
 
 const PREFS: Prefs = { appearance: "system", textSize: 11, wide: "readable", lock: false };
 
+const TEXT_SIZES = [
+  { value: 10, label: "Small" },
+  { value: 11, label: "Default" },
+  { value: 13, label: "Large" },
+  { value: 15, label: "Larger" },
+];
+
 const prefs: Prefs = (() => {
   try {
-    return { ...PREFS, ...JSON.parse(remembered("prefs") ?? "{}") };
+    const saved: unknown = JSON.parse(remembered("prefs") ?? "{}");
+    if (!saved || typeof saved !== "object" || Array.isArray(saved)) return { ...PREFS };
+    return {
+      appearance: "appearance" in saved && (saved.appearance === "system" || saved.appearance === "light" || saved.appearance === "dark") ? saved.appearance : PREFS.appearance,
+      textSize: "textSize" in saved && typeof saved.textSize === "number" && TEXT_SIZES.some((size) => size.value === saved.textSize) ? saved.textSize : PREFS.textSize,
+      wide: "wide" in saved && (saved.wide === "readable" || saved.wide === "fit") ? saved.wide : PREFS.wide,
+      lock: "lock" in saved && typeof saved.lock === "boolean" ? saved.lock : PREFS.lock,
+    };
   } catch {
     return { ...PREFS };
   }
@@ -267,7 +276,7 @@ document.addEventListener("visibilitychange", () => {
   } else {
     hiddenAt = Date.now();
     if (prefs.lock && !shade) {
-      shade = h("div", { class: "lock-cover" }, h("img", { class: "empty-mark", src: logoUrl, alt: "" }));
+      shade = h("div", { class: "lock-cover" }, h("img", { class: "empty-mark", src: logoUrl }));
       document.body.append(shade);
     }
   }
@@ -284,7 +293,7 @@ function lock() {
   cover = h(
     "div",
     { class: "lock-cover" },
-    h("img", { class: "empty-mark", src: logoUrl, alt: "" }),
+    h("img", { class: "empty-mark", src: logoUrl }),
     h("h2", { class: "empty-title" }, "tty7 is locked"),
     unlock,
   );
@@ -434,7 +443,7 @@ if (android)
 
 interface ScreenParts {
   title: string;
-  back?: { label: string; onclick: () => void };
+  back?: () => void;
   trailing?: Child[];
   /** Under the title: the connection line on a machine. */
   subtitle?: Child;
@@ -446,7 +455,7 @@ interface ScreenParts {
 
 /** A screen with a fixed header and scrolling content. */
 function screen(parts: ScreenParts) {
-  onBack = parts.back?.onclick ?? null;
+  onBack = parts.back ?? null;
   const bar = h(
     "header",
     { class: "nav" },
@@ -454,11 +463,7 @@ function screen(parts: ScreenParts) {
       h(
         "div",
         { class: "nav-lead" },
-        h(
-          "button",
-          { class: "nav-back", onclick: parts.back.onclick, ariaLabel: `Back to ${parts.back.label}` },
-          ico("back"),
-        ),
+        h("button", { class: "nav-back", onclick: parts.back }, ico("back")),
       ),
     h(
       "div",
@@ -475,7 +480,7 @@ function screen(parts: ScreenParts) {
 }
 
 /** A floating search field with an add button. */
-function floatingBar(placeholder: string, onSearch: (query: string) => void, add: { label: string; run: () => void }) {
+function floatingBar(placeholder: string, onSearch: (query: string) => void, add: () => void) {
   const field = h("input", {
     type: "search",
     class: "search-input",
@@ -483,10 +488,9 @@ function floatingBar(placeholder: string, onSearch: (query: string) => void, add
     enterKeyHint: "search",
     autocapitalize: "off",
     spellcheck: false,
-    ariaLabel: placeholder,
   });
   field.setAttribute("autocorrect", "off");
-  const clear = h("button", { class: "search-clear", ariaLabel: "Clear", hidden: true }, ico("close"));
+  const clear = h("button", { class: "search-clear", hidden: true }, ico("close"));
   const changed = () => {
     clear.hidden = !field.value;
     onSearch(field.value.trim().toLowerCase());
@@ -504,7 +508,7 @@ function floatingBar(placeholder: string, onSearch: (query: string) => void, add
     "div",
     { class: "float-bar" },
     h("label", { class: "search" }, ico("search"), field, clear),
-    h("button", { class: "fab", ariaLabel: add.label, onclick: add.run }, ico("plus")),
+    h("button", { class: "fab", onclick: add }, ico("plus")),
   );
 }
 
@@ -548,14 +552,14 @@ function hostsScreen(direction: "push" | "pop" = "pop") {
     const dock = floatingBar("Search machines", (q) => {
       query = q;
       render();
-    }, { label: "Pair a machine", run: () => pairScreen() });
+    }, () => pairScreen());
     const pair = dock.querySelector<HTMLButtonElement>(".fab")!;
     pair.className = "nav-icon";
     dock.hidden = true;
     const view = screen({
       title: "Machines",
       trailing: [
-        h("button", { class: "nav-icon", ariaLabel: "Settings", onclick: () => settingsScreen() }, ico("settings")),
+        h("button", { class: "nav-icon", onclick: () => settingsScreen() }, ico("settings")),
         pair,
       ],
       body: [body],
@@ -580,7 +584,7 @@ function hostsScreen(direction: "push" | "pop" = "pop") {
           h(
             "div",
             { class: "empty" },
-            h("img", { class: "empty-mark", src: logoUrl, alt: "" }),
+            h("img", { class: "empty-mark", src: logoUrl }),
             h("h2", { class: "empty-title" }, "Pair your computer"),
             h(
               "p",
@@ -607,12 +611,11 @@ const APPEARANCES: { value: Appearance; label: string }[] = [
   { value: "dark", label: "Dark" },
 ];
 
-const TEXT_SIZES = [
-  { value: 10, label: "Small" },
-  { value: 11, label: "Default" },
-  { value: 13, label: "Large" },
-  { value: 15, label: "Larger" },
-];
+const CURSOR_SHAPES = [
+  { value: CursorShape.CURSOR_SHAPE_BLOCK, label: "Block" },
+  { value: CursorShape.CURSOR_SHAPE_BAR, label: "Bar" },
+  { value: CursorShape.CURSOR_SHAPE_UNDERLINE, label: "Underline" },
+] as const;
 
 const WIDE = [
   { value: "readable", label: "Keep the text readable", meta: "Pan sideways" },
@@ -733,9 +736,41 @@ function settingsScreen() {
     draw();
     return screen({
       title: "Settings",
-      back: { label: "Machines", onclick: () => hostsScreen() },
+      back: () => hostsScreen(),
       body: [body],
     });
+  });
+}
+
+function terminalSettingsScreen(host: Host) {
+  go("push", () => {
+    const body = h("div", { class: "stack" });
+    const notice = h("p", { class: "group-note" }, "Connecting…");
+    let alive = true;
+    const watching = api.watch(host.id, (msg) => {
+      if (!alive) return;
+      if (msg.type === "closed") { notice.textContent = msg.message ?? "Disconnected"; return; }
+      if (msg.type !== "state") return;
+      const settings = msg.state.settings!;
+      const terminal = settings.terminal!;
+      const save = (change: Partial<TerminalSettings>) => {
+        void api.setServerSettings(host.id, { ...settings, terminal: { ...terminal, ...change } })
+          .catch(error => { notice.textContent = errorText(error); });
+      };
+      notice.textContent = "";
+      body.replaceChildren(
+        section("Cursor style", ...CURSOR_SHAPES.map(shape => h("button", {
+          class: "row choice", onclick: () => save({ cursorShape: shape.value }),
+        }, h("span", { class: "row-title" }, shape.label),
+        shape.value === terminal.cursorShape ? ico("check", "icon choice-check") : h("span", { class: "choice-check" })))),
+        section("Cursor", h("button", {
+          class: "row choice", onclick: () => save({ cursorBlink: !terminal.cursorBlink }),
+        }, h("span", { class: "row-title" }, "Blink"), h("span", { class: terminal.cursorBlink ? "switch on" : "switch" }))),
+      );
+    });
+    void watching.catch(error => { if (alive) notice.textContent = errorText(error); });
+    onLeave = () => { alive = false; void watching.then(api.unwatch).catch(() => {}); };
+    return screen({ title: "Terminal settings", back: () => hostScreen(host), body: [notice, body] });
   });
 }
 
@@ -777,11 +812,11 @@ function keysScreen() {
             { class: "row key-edit" },
             h("span", { class: "key key-sample" }, keyFace(k)),
             h("span", { class: "row-title" }, k.latch ? "ctrl (hold for the next key)" : k.paste ? "Paste" : k.label),
-            h("button", { class: "nav-icon", ariaLabel: `Move ${k.label} up`, disabled: first, onclick: () => move(pi, ki, -1) }, ico("up")),
-            h("button", { class: "nav-icon", ariaLabel: `Move ${k.label} down`, disabled: last, onclick: () => move(pi, ki, 1) }, ico("down")),
+            h("button", { class: "nav-icon", disabled: first, onclick: () => move(pi, ki, -1) }, ico("up")),
+            h("button", { class: "nav-icon", disabled: last, onclick: () => move(pi, ki, 1) }, ico("down")),
             h(
               "button",
-              { class: "nav-icon danger", ariaLabel: `Remove ${k.label}`, onclick: () => (page.splice(ki, 1), save()) },
+              { class: "nav-icon danger", onclick: () => (page.splice(ki, 1), save()) },
               ico("trash"),
             ),
           );
@@ -825,7 +860,7 @@ function keysScreen() {
     draw();
     return screen({
       title: "Key bar",
-      back: { label: "Settings", onclick: () => settingsScreen() },
+      back: settingsScreen,
       body: [body],
     });
   });
@@ -837,19 +872,18 @@ function addKeySheet(add: (k: Key) => void) {
     "div",
     { class: "key-catalog" },
     ...KEY_CATALOG.map((k) =>
-      h("button", { class: "key", ariaLabel: k.label, onclick: () => (sheet.close(), add(k)) }, keyFace(k)),
+      h("button", { class: "key", onclick: () => (sheet.close(), add(k)) }, keyFace(k)),
     ),
   );
-  const label = h("input", { class: "field-input", placeholder: "Label, e.g. compact", ariaLabel: "Label" });
+  const label = h("input", { class: "field-input", placeholder: "Label, e.g. compact" });
   const sends = h("input", {
     class: "field-input code",
     placeholder: "Sends, e.g. /compact\\r",
     autocapitalize: "off",
     spellcheck: false,
-    ariaLabel: "What it sends",
   });
   for (const f of [label, sends]) f.setAttribute("autocorrect", "off");
-  const error = h("p", { class: "field-error", role: "alert" });
+  const error = h("p", { class: "field-error" });
   const make = h("button", { class: "button primary wide" }, "Add key");
   make.onclick = () => {
     const seq = keySequence(sends.value);
@@ -980,7 +1014,6 @@ function pairScreen(linked?: string) {
       rows: 4,
       autocapitalize: "off",
       spellcheck: false,
-      ariaLabel: "Pairing code",
     });
     // A code, not words: no suggestions over the keyboard, no "fixing" it.
     code.setAttribute("autocorrect", "off");
@@ -989,10 +1022,9 @@ function pairScreen(linked?: string) {
       class: "field-input",
       value: guessDeviceName(),
       placeholder: "This phone",
-      ariaLabel: "This phone's name",
       autocapitalize: "words",
     });
-    const error = h("p", { class: "field-error", role: "alert" });
+    const error = h("p", { class: "field-error" });
     const submit = h("button", { class: "button primary wide" }, "Pair");
 
     const sync = () => {
@@ -1070,7 +1102,7 @@ function pairScreen(linked?: string) {
 
     return screen({
       title: "Pair a machine",
-      back: { label: "Machines", onclick: () => hostsScreen() },
+      back: () => hostsScreen(),
       body: [
         h(
           "ol",
@@ -1242,9 +1274,10 @@ function hostScreen(host: Host, direction: "push" | "pop" = "pop") {
     const dock = floatingBar("Search tabs", (q) => {
       query = q;
       draw();
-    }, { label: "New tab", run: () => lastTree && newTabSheet(host, lastTree, failed, picked) });
+    }, () => lastTree && newTabSheet(host, lastTree, failed, picked));
 
     const menu = menuButton([
+      { label: "Terminal settings", icon: "settings", run: () => terminalSettingsScreen(host) },
       {
         label: "Refresh",
         icon: "refresh",
@@ -1276,7 +1309,7 @@ function hostScreen(host: Host, direction: "push" | "pop" = "pop") {
 
     const view = screen({
       title: host.name,
-      back: { label: "Machines", onclick: () => hostsScreen() },
+      back: () => hostsScreen(),
       trailing: [menu],
       subtitle: link,
       body: [notice, body],
@@ -1385,7 +1418,7 @@ function hostScreen(host: Host, direction: "push" | "pop" = "pop") {
               retry.reset();
               if (!lastTree || dropped) notice.replaceChildren();
               dropped = false;
-              lastTree = api.applyState(lastTree ?? {}, msg.event);
+              lastTree = msg.state;
               trees.set(host.id, lastTree);
               seen.set(host.id, { link: seen.get(host.id)?.link ?? null, tabs: tabCount(lastTree) });
               draw();
@@ -1445,7 +1478,7 @@ function skeleton() {
       h("span", { class: "avatar" }),
       h("span", { class: "row-text" }, h("span", { class: "bone" }), h("span", { class: "bone short" })),
     );
-  return h("div", { class: "group", ariaHidden: "true" }, h("div", { class: "card" }, row(), row(), row()));
+  return h("div", { class: "group" }, h("div", { class: "card" }, row(), row(), row()));
 }
 
 const STATUS_WORD: Partial<Record<AgentStatus, string>> = {
@@ -1457,7 +1490,7 @@ const STATUS_WORD: Partial<Record<AgentStatus, string>> = {
 
 function tabPanes(tree: Tree, tab: TabView): PaneView[] {
   const ids = layoutPanes(tab.layout!);
-  return ids.flatMap((id) => tree.panes?.find((pane) => pane.id === id) ?? []);
+  return ids.flatMap((id) => tree.panes.find((pane) => pane.id === id) ?? []);
 }
 
 function layoutPanes(layout: api.PaneLayout): string[] {
@@ -1465,7 +1498,7 @@ function layoutPanes(layout: api.PaneLayout): string[] {
 }
 
 function workspaceTabs(tree: Tree, ws: WorkspaceView): TabView[] {
-  return (ws.tabIds ?? []).map((id) => tree.tabs!.find((tab) => tab.id === id)!);
+  return ws.tabIds.map((id) => tree.tabs.find((tab) => tab.id === id)!);
 }
 
 function tabName(tree: Tree, tab: TabView): string {
@@ -1487,10 +1520,10 @@ type Cell = { row: number; col: number };
 
 /** Agents on a machine that are waiting for a reply. */
 function waitingCount(tree: Tree) {
-  return (tree.panes ?? []).filter((pane) => pane.agent?.status === AgentStatus.AGENT_STATUS_WAITING).length;
+  return tree.panes.filter((pane) => pane.agent?.status === AgentStatus.AGENT_STATUS_WAITING).length;
 }
 
-function tabCount(tree: Tree) { return (tree.tabs ?? []).length; }
+function tabCount(tree: Tree) { return tree.tabs.length; }
 
 function renderTree(
   host: Host,
@@ -1501,14 +1534,14 @@ function renderTree(
   keep: (key: string) => void,
 ): Node[] {
   if (query) {
-    const groups = (tree.workspaces ?? []).filter((ws) => workspaceTabs(tree, ws).some((tab) =>
+    const groups = tree.workspaces.filter((ws) => workspaceTabs(tree, ws).some((tab) =>
       [ws.name, tabName(tree, tab), ...tabPanes(tree, tab).flatMap((pane) => [pane.terminalTitle, pane.cwd])]
         .some((text) => text?.toLowerCase().includes(query))));
     return groups.length
       ? groups.map((ws) => workspaceGroup(host, tree, ws, true, query))
       : [h("p", { class: "search-empty" }, `No tab matches “${query}”.`)];
   }
-  if ((tree.workspaces ?? []).length === 0) {
+  if (tree.workspaces.length === 0) {
     return [
       h(
         "div",
@@ -1520,10 +1553,10 @@ function renderTree(
     ];
   }
 
-  const spaces = (tree.workspaces ?? []).map((ws) => ({
+  const spaces = tree.workspaces.map((ws) => ({
     key: ws.id!,
     label: workspaceName(ws.name),
-    count: (ws.tabIds ?? []).length,
+    count: ws.tabIds.length,
     ws,
   }));
   const on = spaces.find((sp) => sp.key === picked) ?? spaces[0];
@@ -1535,19 +1568,17 @@ function renderTree(
   if (spaces.length > 1) {
     const bar = h(
       "div",
-      { class: "ws-bar", role: "tablist", ariaLabel: "Workspaces" },
-      ...spaces.map((sp) => {
-        const chip = h(
+      { class: "ws-bar" },
+      ...spaces.map((sp) =>
+        h(
           "button",
-          { class: sp === on ? "ws-chip on" : "ws-chip", role: "tab", onclick: () => pick(sp.key) },
+          { class: sp === on ? "ws-chip on" : "ws-chip", onclick: () => pick(sp.key) },
           h("span", { class: "ws-chip-name" }, sp.label),
           // An agent waiting or at work in a workspace not on screen.
           sp !== on && urgentDot(tree, workspaceTabs(tree, sp.ws)),
           h("span", { class: "ws-chip-count" }, String(sp.count)),
-        );
-        chip.setAttribute("aria-selected", String(sp === on));
-        return chip;
-      }),
+        ),
+      ),
     );
     out.push(bar);
     // The picked entry in view, when it is far along the row.
@@ -1564,15 +1595,15 @@ function renderTree(
  * them; a split tab gives each of its panes a row. */
 function workspaceGroup(host: Host, tree: Tree, ws: WorkspaceView, headed = true, query = "") {
   const tabs = workspaceTabs(tree, ws);
-  const sections: { key: string; name?: string; collapsed: boolean; pinned: boolean; tabs: TabView[] }[] = [];
+  const sections: { key: string; name?: string; collapsed: boolean; pinned: boolean; automatic?: api.AutoGroupKey; tabs: TabView[] }[] = [];
   for (const tab of tabs) {
-    const fixed = tab.groupId ? ws.groups!.pinned!.find((group) => group.id === tab.groupId)! : undefined;
-    const automatic = !fixed && ws.groups?.autoGrouping ? tab.autoGroup : undefined;
+    const fixed = tab.groupId ? ws.groups.pinned.find((group) => group.id === tab.groupId)! : undefined;
+    const automatic = !fixed && ws.groups.autoGrouping ? tab.autoGroup : undefined;
     const key = fixed?.id ?? (automatic ? JSON.stringify(automatic) : "");
-    const name = fixed ? fixed.name ?? baseName(fixed.folder ?? "") : automatic?.sshHost ?? (automatic?.repo || automatic?.cwd ? baseName(automatic.repo ?? automatic.cwd!) : undefined);
+    const name = fixed ? fixed.name ?? baseName(fixed.folder ?? "") : (automatic?.repo || automatic?.cwd ? baseName(automatic.repo ?? automatic.cwd!) : undefined);
     let section = sections.find((section) => section.key === key);
     if (!section) {
-      section = { key, name, pinned: !!fixed, collapsed: fixed?.collapsed ?? (automatic ? ws.groups?.autoCollapsed?.some((group) => JSON.stringify(group) === key) ?? false : ws.groups?.ungroupedCollapsed ?? false), tabs: [] };
+      section = { key, name, pinned: !!fixed, automatic, collapsed: fixed ? fixed.collapsed : automatic ? ws.groups.autoCollapsed.some((group) => JSON.stringify(group) === key) : ws.groups.ungroupedCollapsed, tabs: [] };
       sections.push(section);
     }
     section.tabs.push(tab);
@@ -1607,14 +1638,14 @@ function urgentDot(tree: Tree, tabs: TabView[]) {
 function tabGroup(
   host: Host,
   ws: WorkspaceView,
-  group: { key: string; name?: string; pinned?: boolean; collapsed?: boolean } | null,
+  group: { key: string; name?: string; pinned: boolean; collapsed: boolean; automatic?: api.AutoGroupKey },
   rows: Node[],
   tabs: TabView[],
   searching: boolean,
 ) {
   const card = h("div", { class: "card" }, ...rows);
-  if (!group?.name) return h("div", { class: "tgroup" }, card);
-  let folded = !searching && !!group.collapsed;
+  if (!group.name) return h("div", { class: "tgroup" }, card);
+  let folded = !searching && group.collapsed;
   const head = h(
     "button",
     { class: "tgroup-head" },
@@ -1624,16 +1655,12 @@ function tabGroup(
     h("span", { class: "tgroup-count" }, String(tabs.length)),
   );
   const section = h("div", { class: "tgroup" }, head, card);
-  const show = () => {
-    section.classList.toggle("folded", folded);
-    head.setAttribute("aria-expanded", String(!folded));
-  };
+  const show = () => section.classList.toggle("folded", folded);
   head.onclick = async () => {
-    const groups = structuredClone(ws.groups!);
-    if (group.pinned) groups.pinned!.find((entry) => entry.id === group.key)!.collapsed = !folded;
-    else if (group.key) {
-      const key = JSON.parse(group.key) as api.AutoGroupKey;
-      groups.autoCollapsed = folded ? (groups.autoCollapsed ?? []).filter((entry) => JSON.stringify(entry) !== group.key) : [...groups.autoCollapsed ?? [], key];
+    const groups = structuredClone(ws.groups);
+    if (group.pinned) groups.pinned.find((entry) => entry.id === group.key)!.collapsed = !folded;
+    else if (group.automatic) {
+      groups.autoCollapsed = folded ? groups.autoCollapsed.filter((entry) => JSON.stringify(entry) !== group.key) : [...groups.autoCollapsed, group.automatic];
     } else groups.ungroupedCollapsed = !folded;
     try {
       await api.setWorkspaceGroups(host.id, { workspaceId: ws.id, groups });
@@ -1647,8 +1674,8 @@ function tabGroup(
 
 /** The agents a new tab can start in, and the command that starts each. */
 const STARTERS = [
-  { kind: "claude", command: "claude" },
-  { kind: "codex", command: "codex" },
+  { kind: AgentKind.AGENT_KIND_CLAUDE, command: "claude" },
+  { kind: AgentKind.AGENT_KIND_CODEX, command: "codex" },
   { kind: null, command: null },
 ] as const;
 
@@ -1669,7 +1696,7 @@ function remember(key: string, value: string) {
 }
 
 async function openNewTab(host: Host, workspace: string, cwd: string | null, title: string, source?: TabView, command?: string) {
-  const index = source ? trees.get(host.id)?.workspaces?.find((item) => item.id === workspace)?.tabIds?.indexOf(source.id!) : undefined;
+  const index = source ? trees.get(host.id)?.workspaces.find((item) => item.id === workspace)?.tabIds.indexOf(source.id!) : undefined;
   const connection = await api.paneOpen(host.id, {
     createTab: {
       workspaceId: workspace,
@@ -1678,7 +1705,7 @@ async function openNewTab(host: Host, workspace: string, cwd: string | null, tit
       autoGroup: source?.autoGroup,
       source: { start: { cwd: cwd ?? undefined, size: { ...phoneGrid(), cellW: 8, cellH: 16 } } },
     },
-    mode: TerminalMode.TERMINAL_MODE_OBSERVE,
+    mode: TerminalMode.TERMINAL_MODE_CONTROL,
     allowRemoteClipboardWrite: false,
   });
   const created = connection.created!;
@@ -1691,18 +1718,22 @@ async function openNewTab(host: Host, workspace: string, cwd: string | null, tit
  * sized to this screen, and the agent's command is typed into it once it is
  * live. */
 function newTabSheet(host: Host, tree: Tree, failed: (message: string) => void, picked: string | null) {
-  const targets = (tree.workspaces ?? []);
-  let starter = Math.max(0, STARTERS.findIndex((s) => (s.kind ?? "shell") === remembered("newtab.agent")));
+  const targets = tree.workspaces;
+  let starter = Math.max(0, STARTERS.findIndex((s) => (s.command ?? "shell") === remembered("newtab.agent")));
   // The workspace on screen, unless it cannot take a new tab.
   let target = Math.max(0, targets.findIndex((ws) => ws.id === picked));
 
   // Where it starts: one of the folders the workspace has tabs in, the
   // tab in front on the desktop first.
   const foldersOf = (ws: WorkspaceView) => {
-    const tabs = workspaceTabs(tree, ws);
-    const used = [...new Set(tabs.flatMap((tab) => tabPanes(tree, tab).map((pane) => pane.cwd ?? "")).filter(Boolean))];
-    // Then home, where a shell starts when given nowhere: "" here, none sent.
-    return [...used, ""];
+    const used = new Map<string, string>();
+    for (const tab of workspaceTabs(tree, ws)) {
+      for (const pane of tabPanes(tree, tab)) {
+        if (pane.cwd && pane.displayCwd) used.set(pane.cwd, pane.displayCwd);
+      }
+    }
+    used.set("~", "~");
+    return [...used];
   };
   let folder = 0;
 
@@ -1717,7 +1748,7 @@ function newTabSheet(host: Host, tree: Tree, failed: (message: string) => void, 
     targets.length ? places : h("p", { class: "group-empty" }, `Open a workspace in tty7 on ${host.name} first.`),
   );
   const open = h("button", { class: "button primary wide sheet-open" }, "Open");
-  const error = h("p", { class: "field-error", role: "alert" });
+  const error = h("p", { class: "field-error" });
 
   const draw = () => {
     agents.replaceChildren(
@@ -1725,8 +1756,7 @@ function newTabSheet(host: Host, tree: Tree, failed: (message: string) => void, 
         h(
           "button",
           { class: i === starter ? "agent-choice on" : "agent-choice", onclick: () => ((starter = i), draw()) },
-          avatar(s.kind ? { kind: s.kind === "claude" ? AgentKind.AGENT_KIND_CLAUDE : AgentKind.AGENT_KIND_CODEX, status: AgentStatus.AGENT_STATUS_IDLE } : null),
-          h("span", {}, s.kind ? agentLook(s.kind).name : "Shell"),
+          avatar(s.kind ? { kind: s.kind } : null),
         ),
       ),
     );
@@ -1736,19 +1766,19 @@ function newTabSheet(host: Host, tree: Tree, failed: (message: string) => void, 
           "button",
           { class: "row choice", onclick: () => ((target = i), (folder = 0), draw()) },
           h("span", { class: "row-title" }, workspaceName(t.name)),
-          h("span", { class: "row-meta" }, `${(t.tabIds ?? []).length} ${(t.tabIds ?? []).length === 1 ? "tab" : "tabs"}`),
+          h("span", { class: "row-meta" }, `${t.tabIds.length} ${t.tabIds.length === 1 ? "tab" : "tabs"}`),
           i === target ? ico("check", "icon choice-check") : h("span", { class: "choice-check" }),
         ),
       ),
     );
     const dirs = targets[target] ? foldersOf(targets[target]) : [];
     folders.replaceChildren(
-      ...dirs.map((dir, i) =>
+      ...dirs.map(([cwd, display], i) =>
         h(
           "button",
           { class: "row choice", onclick: () => ((folder = i), draw()) },
-          h("span", { class: "row-title" }, dir ? baseName(dir) : "Home"),
-          h("span", { class: "row-meta" }, dir ? parentPath(dir) : "~"),
+          h("span", { class: "row-title" }, cwd === "~" ? "Home" : baseName(display)),
+          h("span", { class: "row-meta" }, cwd === "~" ? "~" : parentPath(display)),
           i === folder ? ico("check", "icon choice-check") : h("span", { class: "choice-check" }),
         ),
       ),
@@ -1763,7 +1793,7 @@ function newTabSheet(host: Host, tree: Tree, failed: (message: string) => void, 
   const { remove } = openSheet(
     "New tab",
     h("div", { class: "sheet-body" },
-      h("section", { class: "sheet-group" }, h("h3", { class: "group-title" }, "Agent"), agents),
+      agents,
       folderGroup,
       placeGroup,
       error,
@@ -1773,14 +1803,13 @@ function newTabSheet(host: Host, tree: Tree, failed: (message: string) => void, 
   open.onclick = async () => {
     const ws = targets[target];
     const s = STARTERS[starter];
-    remember("newtab.agent", s.kind ?? "shell");
+    remember("newtab.agent", s.command ?? "shell");
     open.disabled = true;
     error.textContent = "";
-    const cwd = foldersOf(ws)[folder] || null;
+    const cwd = foldersOf(ws)[folder]?.[0] ?? "~";
     try {
       const source = workspaceTabs(tree, ws).find((tab) => tabPanes(tree, tab).some((pane) => pane.cwd === cwd));
-      const title = s.kind ? agentLook(s.kind).name : cwd ? baseName(cwd) : "Shell";
-      await openNewTab(host, ws.id!, cwd, title, source, s.command ?? undefined);
+      await openNewTab(host, ws.id!, cwd, baseName(cwd), source, s.command ?? undefined);
       remove();
     } catch (e) {
       error.textContent = sentence(errorText(e));
@@ -1794,13 +1823,13 @@ function newTabSheet(host: Host, tree: Tree, failed: (message: string) => void, 
 function openSheet(title: string, ...content: Child[]) {
   const sheet = h(
     "div",
-    { class: "sheet", role: "dialog", ariaLabel: title },
+    { class: "sheet" },
     h("span", { class: "sheet-grip" }),
     h(
       "div",
       { class: "sheet-head" },
       h("h2", { class: "sheet-title" }, title),
-      h("button", { class: "round", ariaLabel: "Close", onclick: () => close() }, ico("close")),
+      h("button", { class: "round", onclick: () => close() }, ico("close")),
     ),
     ...content,
   );
@@ -1893,7 +1922,7 @@ function phoneGrid() {
   const cellW = readablePx() * CELL_EM;
   const cellH = readablePx() * 1.18;
   // The terminal screen's bar under the status bar, its dock (keys, page
-  // dots, message box) over the home indicator, and the xterm padding. The
+  // dots, message box) over the home indicator, and the terminal padding. The
   // two insets are the phone's own, read off the stylesheet's variables.
   const probe = h("div");
   probe.style.cssText = "position:absolute;visibility:hidden;padding:var(--inset-top) 0 var(--safe-bottom)";
@@ -1935,9 +1964,12 @@ function tabRef(tree: Tree, ws: WorkspaceView, tab: TabView, name: string): TabR
  * there is ended, and the desktop loses it too. False when it was not
  * closed: declined, or refused, which `failed` is told. */
 async function closePane(host: Host, pane: PaneView, title: string, failed: (message: string) => void) {
-  const what = pane.agent ? `${agentLook(pane.agent.kind).name} and anything else running in it` : "Whatever runs in it";
-  if (!(await confirmSheet(`Close this pane of ${title}?`, `${what} will be stopped, and it closes on ${host.name} too.`, "Close pane")))
-    return false;
+  const confirmed = await confirmSheet(
+    title ? `Close this pane of ${title}?` : "Close this pane?",
+    `Everything running in this pane will stop, and it will close on ${host.name} too.`,
+    "Close pane",
+  );
+  if (!confirmed) return false;
   try {
     await api.paneKill(host.id, pane.id!);
     return true;
@@ -1973,9 +2005,9 @@ let swiped: { tabId: string; action: HTMLButtonElement; close: () => void } | nu
 
 /** A row that slides left to show an action behind it, as a list on the
  * phone does. A swipe far enough opens it; a tap anywhere then closes it. */
-function swipeable(row: HTMLElement, tabId: string, label: string, spoken: string, run: () => Promise<boolean>) {
+function swipeable(row: HTMLElement, tabId: string, label: string, run: () => Promise<boolean>) {
   const WIDTH = 88;
-  const action = h("button", { class: "swipe-action", ariaLabel: spoken }, label);
+  const action = h("button", { class: "swipe-action" }, label);
   const wrap = h("div", { class: "swipe" }, action, row);
   let at = 0;
   let drag: { x: number; y: number; from: number; claimed: boolean } | null = null;
@@ -2078,12 +2110,12 @@ function paneRow(host: Host, ws: WorkspaceView, tab: TabView, pane: PaneView) {
   // A tab named after its directory goes by the directory's own name, the
   // end a narrow row would cut off. What tells a split's panes apart is
   // what runs in them.
-  const namedByPath = /^[~/]/.test(title);
+  const namedByPath = title === pane.cwd || /^[~/]/.test(title);
   const name = namedByPath ? baseName(title) : title;
   const pathTitle = (t: string) => t === title || t === pane.cwd || /^[~/]/.test(t);
   const split = tabPanes(tree, tab).length > 1 && !pathTitle(pane.terminalTitle ?? "") ? pane.terminalTitle : null;
   // Where it is, said the same way on every row, however the tab is named.
-  const dir = shortPath(pane.cwd ?? (namedByPath ? title : null));
+  const dir = shortPath(pane.displayCwd ?? (namedByPath ? title : null));
   const detail = [split, agent?.message ?? dir].filter(Boolean).join(" · ");
   if (detail) sub.push(sub.length ? ` · ${detail}` : detail);
   const row = h(
@@ -2152,7 +2184,7 @@ function paneRow(host: Host, ws: WorkspaceView, tab: TabView, pane: PaneView) {
   });
   // A split tab's panes each have a row; closing is the tab's, on its first.
   if (pane.id !== tabPanes(tree, tab)[0]?.id) return row;
-  return swipeable(row, tab.id!, "Close", `Close ${name}`, () => closeTab(host, tabRef(trees.get(host.id)!, ws, tab, name), (message) => closeFailed(name, message)));
+  return swipeable(row, tab.id!, "Close", () => closeTab(host, tabRef(trees.get(host.id)!, ws, tab, name), (message) => closeFailed(name, message)));
 }
 
 /** Holding a row brings up what can be done with it, as a list's rows do
@@ -2239,24 +2271,23 @@ function closeFailed(name: string, message: string) {
   openSheet(`Couldn't close ${name}`, h("div", { class: "sheet-body" }, h("p", { class: "sheet-text" }, message)));
 }
 
-/** A pane's avatar, as the desktop's sidebar draws it: the agent's mark on
- * its brand colour, or a terminal, with the status dot as a badge. Waiting is
- * hollow, so it differs from Done in shape and not only in hue. */
-function avatar(agent: AgentView | null | undefined, cls = "avatar") {
-  const el = h("span", { class: cls });
+function avatar(agent: AgentView | null | undefined) {
+  const el = h("span", { class: "avatar" });
   if (agent) {
-    const look = agentLook(agent.kind);
-    el.title = `${look.name}: ${STATUS_WORD[agent.status!]}`;
-    // The agent's own colours, the disc the desktop's sidebar draws.
-    el.classList.add("branded");
-    el.style.setProperty("--brand-field", look.field);
-    el.style.setProperty("--brand-ink", look.ink);
-    if (look.mark) {
-      const mark = h("span", { class: "mark" });
-      mark.style.setProperty("--mark", `url("${look.mark}")`);
-      el.append(mark);
-    } else el.append(h("span", { class: "glyph" }, look.name.slice(0, 2)));
-  } else el.append(h("span", { class: "glyph" }, ">_"));
+    const svg = agentSvg(agent.kind);
+    if (svg.includes("currentColor")) {
+      el.innerHTML = svg;
+    } else {
+      el.append(
+        h("img", {
+          src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`,
+        }),
+      );
+    }
+  } else {
+    el.classList.add("terminal");
+    el.innerHTML = icon.terminal;
+  }
   return el;
 }
 
@@ -2267,9 +2298,8 @@ function baseName(path: string) {
 
 /** Where a directory is: the path up to its own name, its far end kept. */
 function parentPath(path: string) {
-  const parts = path.split("/").filter(Boolean);
-  if (parts.length <= 1) return "";
-  return shortPath(`${path.startsWith("/") ? "/" : ""}${parts.slice(0, -1).join("/")}`);
+  const end = path.lastIndexOf("/");
+  return end < 0 ? "" : shortPath(path.slice(0, end) || "/");
 }
 
 /** The last two segments of a path: the part that tells panes apart. */
@@ -2289,7 +2319,7 @@ interface NoticeParts {
 function noticeCard({ title, body, tone = "bad", actions = [] }: NoticeParts) {
   return h(
     "div",
-    { class: `notice ${tone}`, role: "status" },
+    { class: `notice ${tone}` },
     ico("alert", "icon notice-icon"),
     h(
       "div",
@@ -2321,7 +2351,7 @@ let menuDismissedAt = 0;
 
 function menuButton(items: MenuItem[] | (() => MenuItem[])) {
   const wrap = h("div", { class: "menu-wrap" });
-  const list = h("div", { class: "menu", role: "menu", hidden: true });
+  const list = h("div", { class: "menu", hidden: true });
   const outside = (e: Event) => {
     if (wrap.contains(e.target as Node)) return;
     menuDismissedAt = performance.now();
@@ -2339,7 +2369,6 @@ function menuButton(items: MenuItem[] | (() => MenuItem[])) {
         "button",
         {
           class: item.danger ? "menu-item danger" : "menu-item",
-          role: "menuitem",
           onclick: () => {
             close();
             item.run();
@@ -2350,7 +2379,7 @@ function menuButton(items: MenuItem[] | (() => MenuItem[])) {
         ),
       );
   };
-  const button = h("button", { class: "nav-icon", ariaLabel: "More" }, ico("more"));
+  const button = h("button", { class: "nav-icon" }, ico("more"));
   button.onclick = () => {
     if (!list.hidden) return close();
     fill();
@@ -2364,34 +2393,6 @@ function menuButton(items: MenuItem[] | (() => MenuItem[])) {
 // ---------------------------------------------------------------------------
 // A terminal. The pane keeps the size its desktop window gave it — the phone
 // watches rather than attaches — so the font shrinks to fit the width.
-
-// The desktop's Light and Dark ANSI palettes (src/ui/presets.rs), so a pane
-// reads the same on the phone as in the window it lives in, on the app's own
-// neutral surface.
-const ANSI = {
-  light: ["#24292e", "#d1242f", "#1a7f37", "#9a6700", "#0969da", "#8250df", "#1b7c83", "#6e7781", "#57606a", "#cf222e", "#1f883d", "#bf8700", "#218bff", "#a475f9", "#3192aa", "#8c959f"],
-  dark: ["#616161", "#ff8272", "#b4fa72", "#fefdc2", "#a5d5fe", "#ff8ffd", "#d0d1fe", "#f1f1f1", "#8e8e8e", "#ffc4bd", "#d6fcb9", "#fefdd5", "#c1e3fe", "#ffb1fe", "#e5e6fe", "#feffff"],
-};
-const NAMES = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"] as const;
-
-function terminalTheme(): ITheme {
-  const dark = isDark();
-  const ansi = dark ? ANSI.dark : ANSI.light;
-  const theme: Record<string, string> = dark
-    ? { background: "#1e1e20", foreground: "#ececed", cursor: "#ececed", cursorAccent: "#1e1e20", selectionBackground: "#ffffff2e" }
-    : { background: "#fcfcfb", foreground: "#1c1c1e", cursor: "#1c1c1e", cursorAccent: "#fcfcfb", selectionBackground: "#0000001f" };
-  // xterm's scrollbar, drawn to match the system indicator WebKit gives the
-  // pan (style.css shapes it).
-  const bar = dark ? "#ffffff" : "#000000";
-  theme.scrollbarSliderBackground = `${bar}59`;
-  theme.scrollbarSliderHoverBackground = `${bar}59`;
-  theme.scrollbarSliderActiveBackground = `${bar}73`;
-  NAMES.forEach((n, i) => {
-    theme[n] = ansi[i];
-    theme[`bright${n[0].toUpperCase()}${n.slice(1)}`] = ansi[i + 8];
-  });
-  return theme as ITheme;
-}
 
 /** A key on the bar: a sequence to send, the ctrl latch, or the clipboard.
  * `text` is what it shows when that is not its label; `flex` its share of
@@ -2531,7 +2532,7 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
     // one line under the title.
     const stateWord = h("span", {}, "Connecting…");
     const state = h("span", { class: "nav-state connecting" }, h("span", { class: "link-dot" }), stateWord);
-    const cwd = h("span", { class: "term-cwd" }, shortPath(pane.cwd));
+    const cwd = h("span", { class: "term-cwd" }, shortPath(pane.displayCwd));
     let paneCwd = pane.cwd ?? null;
     const sub = h("span", { class: "nav-sub" }, state, cwd);
     // Copying, the fit and the phone's size live in the ⋯ menu; the bar keeps
@@ -2540,7 +2541,7 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
       () => [
         { label: "Select text", icon: "copy", run: () => selecting(copyView.hidden) },
         { label: "Find", icon: "search", run: () => finding(true) },
-        ...(cramped && !leased
+        ...(cramped && !leads
           ? [
               {
                 label: readable ? "Fit the whole width" : "Make the text readable",
@@ -2550,9 +2551,12 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
             ]
           : []),
         {
-          label: wanted ? "Give back the desktop's size" : "Use this phone's size",
+          label: leads ? "Give back the desktop's size" : "Use this phone's size",
           icon: "phone" as const,
-          run: toggleTake,
+          run: () => {
+            if (!leads) requestSize(true);
+            else if (handle !== null) void api.paneInput(handle, { releaseSize: {} });
+          },
         },
         ...(tab?.split
           ? [
@@ -2598,16 +2602,15 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
       h(
         "div",
         { class: "nav-lead" },
-        h("button", { class: "nav-back term-back", ariaLabel: `Back to ${host.name}`, onclick: back }, ico("back")),
+        h("button", { class: "nav-back term-back", onclick: back }, ico("back")),
       ),
       h("div", { class: "nav-titles" }, h("span", { class: "nav-title" }, title), sub),
       h("div", { class: "nav-trail" }, menu),
     );
     const screenEl = h("div", { class: "term" });
     const banner = h("div", { class: "term-banner-slot" });
-    // Selecting in xterm itself does not work by touch. The pane's text is
-    // laid out here instead, as a plain page the phone selects in its own
-    // way — handles, magnifier, Copy.
+    // The phone selects the formatted terminal text with its native handles,
+    // magnifier and Copy action.
     const copyText = h("pre", { class: "term-copy-text" });
     const copyDone = h("button", { class: "button tinted small" }, "Done");
     // The whole pane in one tap, for pasting into a note or a message.
@@ -2641,12 +2644,11 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
       enterKeyHint: "search",
       autocapitalize: "off",
       spellcheck: false,
-      ariaLabel: "Find in this pane",
     });
     findInput.setAttribute("autocorrect", "off");
     const findCount = h("span", { class: "find-count" });
-    const findPrev = h("button", { class: "nav-icon", ariaLabel: "Previous match" }, ico("up"));
-    const findNext = h("button", { class: "nav-icon", ariaLabel: "Next match" }, ico("down"));
+    const findPrev = h("button", { class: "nav-icon" }, ico("up"));
+    const findNext = h("button", { class: "nav-icon" }, ico("down"));
     const findDone = h("button", { class: "button tinted small" }, "Done");
     const findBar = h(
       "div",
@@ -2657,7 +2659,7 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
       findDone,
     );
     const pages = h("div", { class: "key-pages" });
-    const dots = h("div", { class: "key-dots", ariaHidden: "true" });
+    const dots = h("div", { class: "key-dots" });
 
     // The message box: a real text field, so the phone's own keyboard works
     // in full — autocorrect, dictation, an IME's candidates, moving the
@@ -2668,28 +2670,27 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
       rows: 1,
       value: drafts.get(draftKey) ?? "",
       enterKeyHint: "send",
-      ariaLabel: "Message",
     });
     // Prose for an agent, so the keyboard helps as it does in a chat:
     // capitals, corrections. A command for a shell, where it only gets in
     // the way: `ls` must not become `Ls`.
     const writeFor = (agent: AgentView | null | undefined) => {
-      field.placeholder = agent ? `Message ${agentLook(agent.kind).name}…` : "Type a command…";
+      field.placeholder = agent ? "Send a message…" : "Type a command…";
       field.autocapitalize = agent ? "sentences" : "off";
       field.spellcheck = !!agent;
       field.setAttribute("autocorrect", agent ? "on" : "off");
     };
     writeFor(pane.agent);
-    const sendKey = h("button", { class: "round send", ariaLabel: "Send" }, ico("send"));
+    const sendKey = h("button", { class: "round send" }, ico("send"));
     // Typing straight into the terminal, key by key, for what a message box
     // cannot do: a full-screen program, a password prompt.
-    const keyboard = h("button", { class: "round", ariaLabel: "Type into the terminal" }, ico("keyboard"));
+    const keyboard = h("button", { class: "round" }, ico("keyboard"));
     // Past messages: the whole list, searchable, while the box is empty; the
     // ones that match, in place of the key row, as it is written in.
-    const historyKey = h("button", { class: "round", ariaLabel: "History" }, ico("history"));
+    const historyKey = h("button", { class: "round" }, ico("history"));
     // A photo or a file, put on the machine; its path goes into the box, for
     // an agent to be pointed at with whatever is written around it.
-    const attachKey = h("button", { class: "round", ariaLabel: "Attach a photo or file" }, ico("attach"));
+    const attachKey = h("button", { class: "round" }, ico("attach"));
     const picker = h("input", { type: "file", multiple: true, hidden: true });
     const compose = h("div", { class: "compose" }, attachKey, historyKey, field, sendKey, keyboard, picker);
     // Files sent to the machine, waiting to go with the message: shown by
@@ -2699,7 +2700,7 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
     const drawChips = () => {
       chips.replaceChildren(
         ...attached.map((a, i) => {
-          const drop = h("button", { class: "attach-drop", ariaLabel: `Remove ${a.name}` }, ico("close"));
+          const drop = h("button", { class: "attach-drop" }, ico("close"));
           drop.onpointerdown = (e) => e.preventDefault();
           drop.onclick = () => {
             if (a.thumb) URL.revokeObjectURL(a.thumb);
@@ -2710,7 +2711,7 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
           return h(
             "div",
             { class: "attach-chip" },
-            a.thumb ? h("img", { class: "attach-thumb", src: a.thumb, alt: "" }) : h("span", { class: "attach-thumb" }, ico("attach")),
+            a.thumb ? h("img", { class: "attach-thumb", src: a.thumb }) : h("span", { class: "attach-thumb" }, ico("attach")),
             h("span", { class: "attach-name" }, a.name),
             drop,
           );
@@ -2726,20 +2727,16 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
     const suggest = h("div", { class: "suggest", hidden: true });
     // An agent's numbered choices — a permission to grant, a question — as
     // buttons over the key row while it waits for an answer.
-    const answers = h("div", { class: "answers", hidden: true, role: "group", ariaLabel: "Answers" });
+    const answers = h("div", { class: "answers", hidden: true });
     let agentWaiting = pane.agent?.status === AgentStatus.AGENT_STATUS_WAITING;
     let paneAgentWorking = pane.agent?.status === AgentStatus.AGENT_STATUS_WORKING;
-    // What typing straight into the terminal goes through. xterm's own hidden
-    // textarea is not: iOS input methods never commit into it (a pinyin
-    // candidate stays unwritten), so this one, a plain field the keyboard
-    // treats like any other, takes the keys and hands them on as they are
-    // committed. Nothing is sent mid-composition.
+    // The plain textarea receives committed text from the phone input method.
+    // Nothing is sent mid-composition.
     const typing = h("textarea", {
       class: "term-typing",
       rows: 1,
       autocapitalize: "off",
       spellcheck: false,
-      ariaLabel: "Type into the terminal",
     });
     typing.setAttribute("autocorrect", "off");
     typing.setAttribute("autocomplete", "off");
@@ -2753,7 +2750,7 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
       loading.remove();
     };
     // Back in the history, the way down to what is happening now is one tap.
-    const latest = h("button", { class: "to-latest", ariaLabel: "Jump to the latest output", hidden: true }, ico("down"));
+    const latest = h("button", { class: "to-latest", hidden: true }, ico("down"));
     const view = h(
       "div",
       { class: "screen term-screen" },
@@ -2763,135 +2760,20 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
     );
 
     const term = new Terminal({
-      cols: 80,
-      rows: 24,
       fontSize: readablePx(),
-      // CJK named outright: drawing into the glyph atlas, WebKit does not
-      // fall back past the web fonts to the system's, and Chinese, Japanese
-      // and Korean come out as boxes.
-      fontFamily:
-        'Hack, "Symbols Nerd Font Mono", "Noto Sans Symbols", "Noto Sans Symbols 2", "Noto Emoji", "PingFang SC", "Hiragino Sans", "Apple SD Gothic Neo", Menlo, ui-monospace, monospace',
-      scrollback: 5000,
-      cursorBlink: false,
-      theme: terminalTheme(),
-      // Nothing reaches the pane from xterm itself. Keys come through `typing`
-      // and the key bar (iOS input methods never commit into xterm's own
-      // textarea). And xterm's answers to a program's queries — colours,
-      // device attributes, the cursor's position — stay unsent: the desktop,
-      // which owns the pane, answers those already, and a second answer from
-      // here arrives late, on a replay, and lands in the shell as typed text.
-      disableStdin: true,
-      // The search add-on's match highlights.
-      allowProposedApi: true,
-    });
-
-    const search = new SearchAddon();
-    term.loadAddon(search);
-    const findOptions = { caseSensitive: false, decorations: {
-      matchOverviewRuler: "#888888",
-      activeMatchColorOverviewRuler: "#ff9f0a",
-      matchBackground: "#ffd60a55",
-      activeMatchBackground: "#ff9f0a",
-    } };
-    search.onDidChangeResults(({ resultIndex, resultCount }) => {
-      findCount.textContent = findInput.value
-        ? resultCount
-          ? `${resultIndex + 1} of ${resultCount}`
-          : "None"
-        : "";
+      fontFamily: 'Hack, "Symbols Nerd Font Mono", "Noto Emoji", "PingFang SC", ui-monospace, monospace',
     });
     const finding = (on: boolean) => {
-      findBar.hidden = !on;
-      // Searching, the keys and the message box are of no use: the matches
-      // get their room, up to the keyboard.
-      view.classList.toggle("finding", on);
-      if (on) findInput.focus();
-      else {
-        search.clearDecorations();
-        term.clearSelection();
-        findInput.value = "";
-        findCount.textContent = "";
-      }
+      findBar.hidden = !on; view.classList.toggle("finding", on);
+      if (on) findInput.focus(); else { term.find(""); findInput.value = ""; findCount.textContent = ""; }
     };
-    // The find bar floats over the pane's top rows; a match scrolled to the
-    // top of the view would sit under it, so the view comes down a little.
-    const clearOfBar = () =>
-      requestAnimationFrame(() => {
-        const at = term.getSelectionPosition();
-        const buf = term.buffer.active;
-        if (!at) return;
-        const h = rowHeight();
-        const barBottom = findBar.offsetTop + findBar.offsetHeight + 4;
-        const box = screenEl.querySelector<HTMLElement>(".xterm");
-        const pad =
-          (parseFloat(getComputedStyle(screenEl).paddingTop) || 0) + (box ? parseFloat(getComputedStyle(box).marginTop) || 0 : 0);
-        // Where the match's row is in the pane's box, which itself scrolls
-        // when the keyboard leaves it short.
-        let top = pad + (at.start.y - buf.viewportY) * h;
-        if (top - screenEl.scrollTop < barBottom && buf.viewportY > 0) {
-          const back = Math.min(buf.viewportY, Math.ceil((barBottom - (top - screenEl.scrollTop)) / h) + 1);
-          term.scrollLines(-back);
-          top += back * h;
-        }
-        if (top - screenEl.scrollTop < barBottom) screenEl.scrollTop = Math.max(0, top - barBottom);
-        else if (top + h > screenEl.scrollTop + screenEl.clientHeight) screenEl.scrollTop = top + h - screenEl.clientHeight;
-      });
-    // Up is back through the scrollback, as the pane reads.
-    const find = (back: boolean) => {
-      if (!findInput.value) return;
-      if (back) search.findPrevious(findInput.value, findOptions);
-      else search.findNext(findInput.value, findOptions);
-      clearOfBar();
+    const find = (older: boolean) => {
+      const result = term.find(findInput.value, older);
+      findCount.textContent = findInput.value ? `${result.index + 1} of ${result.count}` : "";
     };
-    findInput.oninput = () => {
-      if (findInput.value) {
-        search.findPrevious(findInput.value, { ...findOptions, incremental: true });
-        clearOfBar();
-      } else {
-        search.clearDecorations();
-        term.clearSelection();
-        findCount.textContent = "";
-      }
-    };
-    findInput.onkeydown = (e) => {
-      if (e.key === "Enter") find(!e.shiftKey);
-    };
-    findPrev.onclick = () => find(true);
-    findNext.onclick = () => find(false);
-    findDone.onclick = () => finding(false);
-
-    // A program copying (OSC 52: tmux, an editor, an agent's "copy") gets a
-    // Copy button rather than the clipboard outright: a replay repeats old
-    // copies, and iOS only lets a tap write the clipboard anyway.
-    term.parser.registerOscHandler(52, (data) => {
-      const b64 = data.slice(data.indexOf(";") + 1);
-      if (!b64 || b64 === "?" || !live) return true;
-      let text: string;
-      try {
-        text = new TextDecoder().decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
-      } catch {
-        return true;
-      }
-      showBanner("The pane copied some text.", {
-        label: "Copy",
-        run: () => {
-          void navigator.clipboard?.writeText(text).catch(() => {});
-          clearBanner();
-        },
-      });
-      return true;
-    });
-
-    // Whether the program asked for SGR mouse reports (`?1006`), the encoding
-    // a swipe over a full-screen program is reported in; xterm keeps it to
-    // itself. A replay restores it along with the other modes.
-    let sgrMouse = false;
-    const mouseEncoding = (on: boolean) => (params: (number | number[])[]) => {
-      if (params.includes(1006)) sgrMouse = on;
-      return false;
-    };
-    term.parser.registerCsiHandler({ prefix: "?", final: "h" }, mouseEncoding(true));
-    term.parser.registerCsiHandler({ prefix: "?", final: "l" }, mouseEncoding(false));
+    findInput.oninput = () => find(true);
+    findInput.onkeydown = (e) => { if (e.key === "Enter") find(!e.shiftKey); };
+    findPrev.onclick = () => find(true); findNext.onclick = () => find(false); findDone.onclick = () => finding(false);
 
     let handle: number | null = null;
     // Whether keystrokes land: set by a successful open, cleared by anything
@@ -2904,17 +2786,9 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
     let cramped = false;
     // The pane exited: nothing to reconnect to.
     let ended = false;
-    // The phone's size: `wanted` is what the user asked for, `leased` what
-    // the daemon confirmed, `sent` the grid last asked for.
-    // Kept per pane: one taken over last time is taken over again on return.
-    const takeKey = `take.${host.id}.${pane.id}`;
-    // A tab opened here is the phone's: it keeps the phone's size on later
-    // visits too, so it follows the keyboard rather than hiding under it.
-    if (initial) remember(takeKey, "1");
-    let wanted = remembered(takeKey) === "1";
-    let leased = false;
-    let releasing = false;
-    let sent = "";
+    let leads = false;
+    let ownSession = "";
+    let sentSize = "";
     let ctrlKey: HTMLButtonElement | null = null;
 
     // Typing that does not get through is said, never dropped quietly: the
@@ -2942,7 +2816,7 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
         label: "New tab here",
         run: async () => {
           try {
-            const source = trees.get(host.id)?.tabs?.find((source) => source.id === tab.id);
+            const source = trees.get(host.id)?.tabs.find((source) => source.id === tab.id);
             await openNewTab(host, tab.workspace, paneCwd, paneCwd ? baseName(paneCwd) : "Shell", source);
           } catch (e) {
             showBanner(sentence(errorText(e)));
@@ -2978,12 +2852,13 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
     const refused = (message: string) => {
       if (alive && live) offline(message, true);
     };
-    const input = (data: string | api.PaneInput): Promise<boolean> => {
+    const input = (data: string | Uint8Array | { type: "raw" | "paste"; data: string } | { type: "key"; key: { key: string; keyChar?: string; modifiers?: { shift?: boolean; alt?: boolean; control?: boolean; platform?: boolean } } }): Promise<boolean> => {
       if (handle === null || !live) {
         speak();
         return Promise.resolve(false);
       }
-      return api.paneInput(handle, typeof data === "string" ? { type: "raw", data } : data).then(
+      const encoded = typeof data === "string" ? new TextEncoder().encode(data) : data instanceof Uint8Array ? data : data.type === "key" ? term.key(data.key.key, data.key.keyChar, data.key.modifiers) : data.type === "paste" ? term.paste(data.data) : new TextEncoder().encode(data.data);
+      return api.paneInput(handle, { input: btoa(Array.from(encoded, byte => String.fromCharCode(byte)).join("")) }).then(
         () => true,
         (e) => {
           refused(errorText(e));
@@ -2992,7 +2867,7 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
       );
     };
     const press = (key: string, keyChar?: string, modifiers: { shift?: boolean; alt?: boolean; control?: boolean; platform?: boolean } = {}) => {
-      term.scrollToBottom();
+      term.bottom();
       showCursor();
       void input({ type: "key", key: { key, keyChar, modifiers } });
     };
@@ -3016,7 +2891,7 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
       } else if (Array.from(data).length === 1) {
         press(data === " " ? "space" : data.toLowerCase(), data, { shift: data !== data.toLowerCase() });
       } else {
-        term.scrollToBottom();
+        term.bottom();
         showCursor();
         void input(data);
       }
@@ -3035,7 +2910,7 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
         field.setRangeText(text, field.selectionStart, field.selectionEnd, "end");
         edited();
       } else {
-        term.scrollToBottom();
+        term.bottom();
         showCursor();
         void input({ type: "paste", data: text });
       }
@@ -3045,7 +2920,7 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
       const row = h("div", { class: "key-page" });
       for (const k of page) {
         if (k.paste && !canPaste) continue;
-        const key = h("button", { class: "key", ariaLabel: k.label }, k.icon ? ico(k.icon) : (k.text ?? k.label));
+        const key = h("button", { class: "key" }, k.icon ? ico(k.icon) : (k.text ?? k.label));
         key.style.flex = String(k.flex ?? 1);
         if (k.latch) ctrlKey = key;
         // Keep focus where it is — the terminal, the message box or neither —
@@ -3121,7 +2996,6 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
         enterKeyHint: "search",
         autocapitalize: "off",
         spellcheck: false,
-        ariaLabel: "Search history",
       });
       search.setAttribute("autocorrect", "off");
       const list = h("div", { class: "card" });
@@ -3196,8 +3070,8 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
     // A password typed into the box is sent, never kept: the line the cursor
     // is on says what the pane asked for.
     const answersSecret = () => {
-      const buf = term.buffer.active;
-      const line = buf.getLine(buf.baseY + buf.cursorY)?.translateToString(true) ?? "";
+      const buf = term.scrollbar();
+      const line = term.line((buf.total - buf.len) + term.cursor.y, true) ?? "";
       return /pass(word|phrase)|\bpin\b|密码|口令/i.test(line);
     };
     const submit = async () => {
@@ -3206,7 +3080,7 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
       // and an agent as what the message is about.
       const paths = attached.map((a) => (/\s/.test(a.path) ? `'${a.path.replace(/'/g, "'\\''")}'` : a.path));
       const text = [field.value.trimEnd(), ...paths].filter(Boolean).join(" ");
-      const data: api.PaneInput = { type: /[\r\n]/.test(text) ? "paste" : "raw", data: text };
+      const data: { type: "raw" | "paste"; data: string } = { type: /[\r\n]/.test(text) ? "paste" : "raw", data: text };
       if (text && !(await input(data))) return;
       if (!(await input({ type: "key", key: { key: "enter" } }))) return;
       if (!answersSecret() && field.value) keepSent(field.value);
@@ -3253,15 +3127,13 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
       if (document.activeElement === typing) typing.blur();
       else typing.focus({ preventScroll: true });
     };
-    // While the field has the keys the pane's cursor is drawn solid, as a
-    // focused terminal's is, so a tap on the pane shows where typing lands.
     typing.addEventListener("focus", () => {
       keyboard.classList.add("on");
-      term.options.cursorInactiveStyle = "block";
+      if (handle !== null) void api.paneInput(handle, { focus: true });
     });
     typing.addEventListener("blur", () => {
       keyboard.classList.remove("on");
-      term.options.cursorInactiveStyle = "outline";
+      if (handle !== null) void api.paneInput(handle, { focus: false });
       typing.value = "";
       typed = "";
     });
@@ -3290,25 +3162,18 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
       // The committed text is in the field after this event, not during it.
       setTimeout(flush);
     });
-    // The pane's cursor while typing straight into it, and what an input
-    // method is still composing, drawn here over the terminal. xterm leaves
-    // its own cursor undrawn on the phone, and the composing text lives in
-    // a field no one sees: pinyin before a candidate is picked, dictation
-    // before it is done, showed nothing until it was committed.
+    // Draw the input method's composing text over the terminal cursor.
     let composing = "";
     const preedit = h("span", { class: "term-preedit" });
-    const caret = h("div", { class: "term-caret", hidden: true, ariaHidden: "true" }, preedit, h("span", { class: "term-caret-block" }));
+    const caret = h("div", { class: "term-caret", hidden: true }, preedit);
     view.querySelector(".term-wrap")?.append(caret);
     let caretFrame = 0;
     const placeCaret = () => {
       caretFrame = 0;
-      const buf = term.buffer.active;
-      const drawn = screenEl.querySelector<HTMLElement>(".xterm-screen");
-      const row = buf.baseY + buf.cursorY - buf.viewportY;
-      // A program that draws its own cursor (an agent's input box) hides
-      // the terminal's; then only composing text is shown, where it lands.
-      const hidden = (term as unknown as { _core?: { coreService?: { isCursorHidden?: boolean } } })._core?.coreService?.isCursorHidden;
-      if (document.activeElement !== typing || !drawn || !caret.parentElement || row < 0 || row >= term.rows || (hidden && !composing)) {
+      const buf = term.scrollbar();
+      const drawn = screenEl.querySelector<HTMLElement>(".ghostty-screen");
+      const row = (buf.total - buf.len) + term.cursor.y - buf.offset;
+      if (!composing || document.activeElement !== typing || !drawn || !caret.parentElement || row < 0 || row >= term.rows) {
         caret.hidden = true;
         return;
       }
@@ -3317,19 +3182,17 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
       const cell = box.width / term.cols;
       const rowH = box.height / term.rows;
       caret.hidden = false;
-      caret.classList.toggle("bare", !!hidden);
-      caret.style.left = `${box.left - wrap.left + buf.cursorX * cell}px`;
+      caret.style.left = `${box.left - wrap.left + term.cursor.x * cell}px`;
       caret.style.top = `${box.top - wrap.top + row * rowH}px`;
       caret.style.height = `${rowH}px`;
-      caret.style.fontSize = `${term.options.fontSize}px`;
-      caret.style.setProperty("--cell", `${cell}px`);
+      caret.style.fontSize = `${term.fontSize}px`;
       preedit.textContent = composing;
     };
     const caretSoon = () => {
       if (!caretFrame) caretFrame = requestAnimationFrame(placeCaret);
     };
-    term.onRender(caretSoon);
-    term.onCursorMove(caretSoon);
+    term.onFrame(caretSoon);
+    term.onUpdate(caretSoon);
     screenEl.addEventListener("scroll", caretSoon, { passive: true });
     typing.addEventListener("focus", caretSoon);
     typing.addEventListener("blur", () => {
@@ -3379,76 +3242,20 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
     const fit = () => {
       // Taken over, the pane is exactly the phone's width at the readable
       // size: nothing to shrink, nothing to pan.
-      if (leased) {
+      if (leads) {
         cramped = false;
-        term.options.fontSize = readablePx();
+        term.fontSize = readablePx(); term.refresh();
         screenEl.classList.remove("panning");
         return;
       }
       const fitted = fittedSize();
       cramped = fitted < readablePx();
-      if (cramped) hintPhoneSize();
-      term.options.fontSize = cramped && readable ? readablePx() : Math.max(4, fitted);
+      term.fontSize = cramped && readable ? readablePx() : Math.max(4, fitted); term.refresh();
       screenEl.classList.toggle("panning", cramped && readable);
       follow();
-      // The new font size is laid out on the next frame.
-      requestAnimationFrame(() => {
-        pinScrollbar();
-        fill();
-        settle();
-      });
     };
-    // A pane shorter than the view (a wide one, fitted) gets rows of its
-    // history above it, as many as fill the view: the terminal here runs
-    // taller than the pane. The pane's own output goes on as it would —
-    // a shell's lines run down to the bottom, then scroll — and growing
-    // the grid brings earlier lines back down out of the scrollback. A
-    // full-screen program draws in the pane's rows at the top.
     let paneRows = 24;
-    let fillRows = 0;
-    const fill = () => {
-      // With the keyboard up the view is short for a while; the grid stays
-      // as it is, and the box scrolls instead.
-      if (document.documentElement.classList.contains("keyboard")) return;
-      screenEl.style.paddingTop = "";
-      const style = getComputedStyle(screenEl);
-      const room = screenEl.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
-      fillRows = leased ? 0 : Math.floor(room / rowHeight());
-      const rows = Math.max(paneRows, fillRows);
-      if (rows !== term.rows) term.resize(cols, rows);
-    };
-    // A pane shorter than the view (a wide one, fitted) sits at the bottom,
-    // its prompt next to the keys, as a terminal's does: the room above it
-    // goes into the box's top padding.
-    const settle = () => {
-      const box = screenEl.querySelector<HTMLElement>(".xterm");
-      if (!box) return;
-      screenEl.style.paddingTop = "";
-      const style = getComputedStyle(screenEl);
-      const pad = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
-      const room = screenEl.clientHeight - pad - box.offsetHeight;
-      if (room > 0) screenEl.style.paddingTop = `${parseFloat(style.paddingTop) + room}px`;
-    };
-    // xterm puts its scrollbar at the right of its own box, which pans with
-    // the text; shift it so it stays at the right of what is on screen. The
-    // `translate` property, not `transform`, so it never fights xterm's own
-    // styling of the bar.
-    const pinScrollbar = () => {
-      const box = screenEl.querySelector<HTMLElement>(".xterm");
-      const bar = box?.querySelector<HTMLElement>(".xterm-scrollable-element > .scrollbar.vertical");
-      if (!box || !bar) return;
-      if (!screenEl.classList.contains("panning")) {
-        bar.style.translate = "";
-        return;
-      }
-      const edge = screenEl.scrollLeft + screenEl.clientWidth - parseFloat(getComputedStyle(screenEl).paddingRight);
-      bar.style.translate = `${Math.min(0, edge - (box.offsetLeft + box.offsetWidth))}px 0`;
-    };
-    screenEl.addEventListener("scroll", pinScrollbar, { passive: true });
-
-    // Scrolling the scrollback by touch. xterm 6 carries a gesture recogniser
-    // but registers nothing with it, so a swipe over the terminal never
-    // reaches the scrollback. A swipe is claimed by its first few points:
+    // A swipe is claimed by its first few points:
     // mostly vertical, it scrolls the buffer here, a row at a time, and
     // coasts after the finger lifts; mostly sideways, it is left to the
     // native pan of a pane wider than the phone.
@@ -3469,28 +3276,25 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
     // The cell under a point on the screen: its row in the whole buffer,
     // scrollback included, and its column.
     const cellAt = (x: number, y: number): Cell | null => {
-      const drawn = screenEl.querySelector<HTMLElement>(".xterm-screen");
+      const drawn = screenEl.querySelector<HTMLElement>(".ghostty-screen");
       if (!drawn || !term.cols || !term.rows) return null;
       const box = drawn.getBoundingClientRect();
       const col = Math.floor(((x - box.left) / box.width) * term.cols);
       const row = Math.floor(((y - box.top) / box.height) * term.rows);
       if (col < 0 || row < 0 || col >= term.cols || row >= term.rows) return null;
-      return { row: term.buffer.active.viewportY + row, col };
+      return { row: term.scrollbar().offset + row, col };
     };
     // The web address under a point on the screen, if any: the cell it falls
     // in, then the line that cell is part of, wrapped rows joined.
     const linkAt = (x: number, y: number) => {
       const cell = cellAt(x, y);
       if (!cell) return null;
-      const buf = term.buffer.active;
       const at = cell.row;
       let start = at;
-      while (start > 0 && buf.getLine(start)?.isWrapped) start--;
+      while (start > 0 && term.wrapped(start)) start--;
       let text = "";
-      for (let y2 = start; y2 === start || buf.getLine(y2)?.isWrapped; y2++) {
-        const line = buf.getLine(y2);
-        if (!line) break;
-        text += line.translateToString(false);
+      for (let y2 = start; y2 === start || term.wrapped(y2); y2++) {
+        text += term.line(y2, false);
       }
       const offset = (at - start) * term.cols + cell.col;
       for (const m of text.matchAll(/https?:\/\/[^\s<>"'`]+/g)) {
@@ -3500,36 +3304,36 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
       return null;
     };
     const rowHeight = () => {
-      const drawn = screenEl.querySelector<HTMLElement>(".xterm-screen");
+      const drawn = screenEl.querySelector<HTMLElement>(".ghostty-screen");
       return drawn && term.rows ? drawn.clientHeight / term.rows : 14;
     };
     // Scrolls the pane's box so the cursor's line shows, when the pane is
     // taller than the room left (the keyboard is up). Not while reading back
     // through history.
     const showCursor = () => {
-      const buf = term.buffer.active;
-      if (buf.viewportY < buf.baseY) return;
+      const buf = term.scrollbar();
+      if (buf.offset < (buf.total - buf.len)) return;
       const pad = parseFloat(getComputedStyle(screenEl).paddingTop) || 0;
-      const top = pad + buf.cursorY * rowHeight();
+      const top = pad + term.cursor.y * rowHeight();
       const bottom = top + rowHeight() + pad;
       if (bottom > screenEl.scrollTop + screenEl.clientHeight) screenEl.scrollTop = bottom - screenEl.clientHeight;
       else if (top < screenEl.scrollTop) screenEl.scrollTop = Math.max(0, top - pad);
     };
     // How far past the top row's top edge the view is, in pixels: the part
-    // of a row a swipe has moved that xterm, which scrolls whole rows, cannot
+    // of a row a swipe has moved that Ghostty, which scrolls whole rows, cannot
     // show. The drawn screen is shifted up by it, so the text follows the
     // finger pixel by pixel instead of jumping a row at a time. The GPU moves
     // the image; nothing is redrawn for it.
     let frac = 0;
-    // The shift waiting for xterm to draw the rows it goes with.
+    // The shift waiting for the canvas to draw the rows it goes with.
     let shiftAfterRender: number | null = null;
     const shift = (px: number) => {
-      const drawn = screenEl.querySelector<HTMLElement>(".xterm-screen");
+      const drawn = screenEl.querySelector<HTMLElement>(".ghostty-screen");
       if (drawn) drawn.style.transform = px ? `translate3d(0, ${-px}px, 0)` : "";
     };
     const setFrac = (px: number, afterRender = false) => {
       frac = px;
-      // xterm draws a scroll on its next frame, not at once. A shift for the
+      // The canvas draws a scroll on its next frame, not at once. A shift for the
       // new rows put on the old ones would jolt the text a row for a frame,
       // on every row crossed; so it waits for the draw.
       if (afterRender) shiftAfterRender = px;
@@ -3538,7 +3342,7 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
         shift(px);
       }
     };
-    term.onRender(() => {
+    term.onFrame(() => {
       if (shiftAfterRender === null) return;
       shift(shiftAfterRender);
       shiftAfterRender = null;
@@ -3546,17 +3350,17 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
     // Anything else that scrolls the buffer — output, typing — lands on a
     // whole row.
     let ownScroll = false;
-    term.onScroll(() => {
+    term.onViewport(() => {
       if (!ownScroll && frac) setFrac(0);
-      const buf = term.buffer.active;
-      latest.hidden = buf.baseY - buf.viewportY < 3;
+      const buf = term.scrollbar();
+      latest.hidden = (buf.total - buf.len) - buf.offset < 3;
     });
     latest.onpointerdown = (e) => e.preventDefault();
     latest.onclick = () => {
       shield();
       feel("tick");
       setFrac(0);
-      term.scrollToBottom();
+      term.bottom();
       latest.hidden = true;
       requestAnimationFrame(showCursor);
     };
@@ -3574,23 +3378,17 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
       if (!notches) return;
       wheelPx -= notches * row;
       const up = notches > 0;
-      let notch: string;
-      if (term.modes.mouseTrackingMode === "none") {
-        notch = `\x1b${term.modes.applicationCursorKeysMode ? "O" : "["}${up ? "A" : "B"}`;
-      } else {
-        const drawn = screenEl.querySelector<HTMLElement>(".xterm-screen")?.getBoundingClientRect();
-        const clamp = (n: number, max: number) => Math.min(Math.max(1, n), max);
-        // The pane's own rows: the ones under them here are history.
-        const x = clamp(drawn ? Math.floor(((finger.x - drawn.left) / drawn.width) * term.cols) + 1 : 1, term.cols);
-        const y = clamp(drawn ? Math.floor((finger.y - drawn.top) / row) + 1 : 1, Math.min(paneRows, term.rows));
-        const button = up ? 64 : 65;
-        // The legacy encoding's bytes past 127 would not survive the trip as
-        // text; it is capped there.
-        notch = sgrMouse
-          ? `\x1b[<${button};${x};${y}M`
-          : `\x1b[M${String.fromCharCode(32 + button, 32 + Math.min(x, 95), 32 + Math.min(y, 95))}`;
+      let notch: Uint8Array;
+      if (!term.mouseTracking) notch = term.key(up ? "up" : "down", undefined);
+      else {
+        const drawn = screenEl.querySelector<HTMLElement>(".ghostty-screen")?.getBoundingClientRect();
+        const x = Math.max(0, Math.min(term.cols - 1, Math.floor(((finger.x - (drawn?.left ?? 0)) / (drawn?.width ?? 1)) * term.cols)));
+        const y = Math.max(0, Math.min(term.rows - 1, Math.floor((finger.y - (drawn?.top ?? 0)) / row)));
+        notch = term.wheel(up, x, y);
       }
-      void input(notch.repeat(Math.abs(notches)));
+      const data = new Uint8Array(notch.length * Math.abs(notches));
+      for (let at = 0; at < data.length; at += notch.length) data.set(notch, at);
+      void input(data);
     };
     // Moves the view by a distance in pixels. Dragging down goes back in the
     // scrollback.
@@ -3599,13 +3397,13 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
       // screen, and its box scrolls too: back through history, the box goes
       // to its top before the buffer moves; forward, the buffer comes to the
       // prompt before the box goes to its bottom.
-      const buf = term.buffer.active;
+      const buf = term.scrollbar();
       const boxRoom = screenEl.scrollHeight - screenEl.clientHeight;
-      if ((dy > 0 && screenEl.scrollTop > 0) || (dy < 0 && buf.viewportY >= buf.baseY && screenEl.scrollTop < boxRoom)) {
+      if ((dy > 0 && screenEl.scrollTop > 0) || (dy < 0 && buf.offset >= (buf.total - buf.len) && screenEl.scrollTop < boxRoom)) {
         screenEl.scrollTop -= dy;
         return;
       }
-      if (buf.type === "alternate") {
+      if (term.alternate) {
         if (frac) setFrac(0);
         wheel(dy);
         return;
@@ -3613,17 +3411,24 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
       const row = rowHeight();
       // Where the view is, from the top of the scrollback, and where it goes;
       // the bottom is the prompt with nothing shifted.
-      const at = buf.viewportY * row + frac;
-      const to = Math.min(Math.max(0, at - dy), buf.baseY * row);
+      const at = buf.offset * row + frac;
+      const to = Math.min(Math.max(0, at - dy), (buf.total - buf.len) * row);
       const line = Math.floor(to / row);
-      const crossed = line !== buf.viewportY;
+      const crossed = line !== buf.offset;
       if (crossed) {
         ownScroll = true;
-        term.scrollToLine(line);
+        term.scrollTo(line);
         ownScroll = false;
       }
       setFrac(to - line * row, crossed);
     };
+    screenEl.addEventListener("wheel", (e) => {
+      if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+      e.preventDefault();
+      cancelAnimationFrame(coast);
+      finger = { x: e.clientX, y: e.clientY };
+      scrollBy(-e.deltaY * (e.deltaMode === WheelEvent.DOM_DELTA_LINE ? rowHeight() : e.deltaMode === WheelEvent.DOM_DELTA_PAGE ? screenEl.clientHeight : 1));
+    }, { passive: false });
     screenEl.addEventListener(
       "touchstart",
       (e) => {
@@ -3633,9 +3438,6 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
         frame = 0;
         pending = 0;
         if (e.touches.length !== 1) return (touch = null);
-        // The scrollbar's thumb is dragged by xterm itself, the other way
-        // round from a swipe: both at once cancel out and it will not move.
-        if ((e.target as Element).closest?.(".scrollbar")) return (touch = null);
         const t = e.touches[0];
         touch = { x: t.clientX, y: t.clientY, axis: null, samples: [[t.clientY, e.timeStamp]] };
         finger = { x: t.clientX, y: t.clientY };
@@ -3690,9 +3492,7 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
           if (e.cancelable) e.preventDefault();
           return;
         }
-        // A tap: the keyboard comes up for typing into the pane. The mouse
-        // events the tap would turn into are cancelled, or xterm would move
-        // focus to its own textarea.
+        // A tap opens the keyboard; cancel its synthesized mouse events.
         if (lifted && !lifted.axis && e.cancelable) {
           e.preventDefault();
           // A tap that closed an open menu does only that.
@@ -3753,7 +3553,7 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
       pinch = null;
       if (scale > 0.87 && scale < 1.15) return;
       const closer = scale > 1;
-      if (cramped && !leased && readable !== closer) {
+      if (cramped && !leads && readable !== closer) {
         toggleZoom();
         return;
       }
@@ -3763,7 +3563,7 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
       if (next === prefs.textSize) return;
       setPref("textSize", next);
       fit();
-      askLease();
+      requestSize();
     });
     const glide = (lifted: NonNullable<typeof touch>) => {
       if (lifted.samples.length < 2) return;
@@ -3786,31 +3586,10 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
     const follow = () => {
       if (!screenEl.classList.contains("panning")) return;
       const cell = screenEl.scrollWidth / cols;
-      const x = term.buffer.active.cursorX * cell;
+      const x = term.cursor.x * cell;
       const view = screenEl.clientWidth;
       if (x < screenEl.scrollLeft + cell * 4 || x > screenEl.scrollLeft + view - cell * 4)
         screenEl.scrollLeft = Math.max(0, x - view / 2);
-    };
-    // The first few panes too wide to read whole say once that the pane can
-    // run at the phone's size: otherwise only the ⋯ menu knows.
-    let hinted = false;
-    const hintPhoneSize = () => {
-      const seen = Number(remembered("hint.phoneSize") ?? 0);
-      if (hinted || wanted || leased || seen >= 3 || !live || banner.hasChildNodes()) return;
-      hinted = true;
-      remember("hint.phoneSize", String(seen + 1));
-      showBanner("Wider than this phone.", {
-        label: "Use phone size",
-        run: () => {
-          remember("hint.phoneSize", "3");
-          banner.replaceChildren();
-          toggleTake();
-        },
-      });
-      const shown = banner.firstChild;
-      setTimeout(() => {
-        if (banner.firstChild === shown) banner.replaceChildren();
-      }, 8000);
     };
     const toggleZoom = () => {
       readable = !readable;
@@ -3823,10 +3602,10 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
     const takeGrid = () => {
       const width = screenEl.clientWidth - 12;
       const height = screenEl.clientHeight - 16;
-      // A row's height, measured off what xterm drew and scaled to the size
+      // A row's height, measured off what the canvas drew and scaled to the size
       // the pane will be read at; the metrics guess only before the first draw.
-      const drawn = screenEl.querySelector<HTMLElement>(".xterm-screen");
-      const now = term.options.fontSize ?? readablePx();
+      const drawn = screenEl.querySelector<HTMLElement>(".ghostty-screen");
+      const now = term.fontSize ?? readablePx();
       const rowH =
         drawn && term.rows && drawn.clientHeight
           ? ((drawn.clientHeight / term.rows) * readablePx()) / now
@@ -3836,66 +3615,20 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
         rows: Math.max(5, Math.floor(height / rowH)),
       };
     };
-    const askLease = () => {
-      if (handle === null || !live || !wanted) return;
-      const grid = takeGrid();
-      const key = `${grid.cols}x${grid.rows}`;
-      if (leased && key === sent) return;
-      sent = key;
-      api.paneLease(handle, grid).catch(() => {});
+    const requestSize = (claim = false) => {
+      if (handle === null || !live) return;
+      const size = { ...takeGrid(), cellW: Math.round(readablePx() * CELL_EM), cellH: Math.round(readablePx() * 1.25) };
+      const key = `${size.cols}x${size.rows}`;
+      if (!claim && key === sentSize) return;
+      sentSize = key;
+      void api.paneInput(handle, claim ? { resize: size } : { preferredSize: size });
     };
-    // Taken over is said under the title, beside Live.
-    const liveLabel = () => (leased ? "Live · phone size" : "Live");
-    const toggleTake = () => {
-      wanted = !wanted;
-      remember(takeKey, wanted ? "1" : "");
-      if (wanted) {
-        sent = "";
-        askLease();
-      } else if (handle !== null && leased) {
-        releasing = true;
-        api.paneLease(handle, null).catch(() => {});
-      }
-    };
-    // The keyboard coming up or the phone turning changes the grid; asked
-    // for once it settles, not on every step of the animation.
+    const liveLabel = () => leads ? "Live · phone size" : "Live";
     let regrid: number | undefined;
-    const regridSoon = () => {
-      clearTimeout(regrid);
-      if (wanted) regrid = window.setTimeout(askLease, 250);
-    };
-    const leaseEvent = (held: boolean, refused: string | null | undefined) => {
-      const was = leased;
-      leased = held;
-      if (held) {
-        banner.replaceChildren();
-      } else {
-        sent = "";
-        const ours = releasing;
-        releasing = false;
-        if (refused) {
-          wanted = false;
-          remember(takeKey, "");
-          showBanner(sentence(refused));
-        } else if (was && !ours) {
-          // Nobody here let go: the desktop took it back, or another device
-          // took it over. Asking again is one tap, not automatic.
-          wanted = false;
-          showBanner("The desktop took this pane back.", {
-            label: "Take over again",
-            run: () => {
-              banner.replaceChildren();
-              toggleTake();
-            },
-          });
-        }
-      }
-      if (live) setState("live", liveLabel());
-      fit();
-    };
-    term.onCursorMove(follow);
+    const regridSoon = () => { clearTimeout(regrid); regrid = window.setTimeout(() => requestSize(), 250); };
+    term.onUpdate(follow);
     // Output running on below what the keyboard leaves showing: kept in sight.
-    term.onCursorMove(() => {
+    term.onUpdate(() => {
       if (document.documentElement.classList.contains("keyboard")) showCursor();
     });
     // The whole buffer, scrollback included, as lines of text. A row the
@@ -3903,20 +3636,16 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
     // out whole; its trailing blanks are real and kept. With a cell, also
     // where its character lands in that text (-1 when it is past the end).
     const bufferText = (cell?: Cell | null) => {
-      const buf = term.buffer.active;
+      const buf = term.scrollbar();
       const lines: string[] = [];
       let offset = -1;
-      for (let y = 0; y < buf.length; y++) {
-        const line = buf.getLine(y);
-        if (!line) continue;
-        const text = line.translateToString(!buf.getLine(y + 1)?.isWrapped);
-        const joined = line.isWrapped && lines.length > 0;
+      for (let y = 0; y < buf.total; y++) {
+        const text = term.line(y, !term.wrapped(y + 1));
+        const joined = term.wrapped(y) && lines.length > 0;
         if (cell && y === cell.row) {
           const before = joined ? lines.slice(0, -1) : lines;
-          // A wide character takes two columns but one place in the text.
-          const into = Math.min(line.translateToString(false, 0, cell.col).length, text.length);
-          offset =
-            before.reduce((n, l) => n + l.length + 1, 0) + (joined ? lines[lines.length - 1].length : 0) + into;
+          const into = Math.min(term.linePrefix(y, cell.col).length, text.length);
+          offset = before.reduce((n, l) => n + l.length + 1, 0) + (joined ? lines[lines.length - 1].length : 0) + into;
         }
         if (joined) lines[lines.length - 1] += text;
         else lines.push(text);
@@ -3957,24 +3686,15 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
     };
     copyDone.onclick = () => selecting(false);
 
-    const retheme = () => {
-      term.options.theme = terminalTheme();
-    };
     window.addEventListener("resize", fit);
     window.addEventListener("resize", regridSoon);
     // The keyboard came up or went down: the pane's box grew or shrank, so a
     // taken-over pane regrids, and the cursor's line is kept in sight.
     const viewport = () => {
       regridSoon();
-      requestAnimationFrame(() => {
-        settle();
-        showCursor();
-      });
+      requestAnimationFrame(showCursor);
     };
-    // The pane's grid changed: its height with it.
-    term.onResize(() => requestAnimationFrame(settle));
     window.addEventListener("viewport", viewport);
-    window.addEventListener("theme", retheme);
 
     const setState = (cls: string, label: string) => {
       state.className = `nav-state ${cls}`;
@@ -3994,9 +3714,9 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
       // above, at the selected one's indent; picking one moves to it and
       // presses Enter.
       {
-        const buf = term.buffer.active;
+        const buf = term.scrollbar();
         const rows: string[] = [];
-        for (let y = buf.baseY; y < buf.baseY + term.rows; y++) rows.push(buf.getLine(y)?.translateToString(true) ?? "");
+        for (let y = (buf.total - buf.len); y < (buf.total - buf.len) + term.rows; y++) rows.push(term.line(y, true) ?? "");
         let hint = -1;
         for (let y = rows.length - 1; y >= 0 && hint < 0; y--) if (/Enter to (confirm|select)/i.test(rows[y])) hint = y;
         if (hint > 0) {
@@ -4026,11 +3746,11 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
       if (agentWaiting && !found.length) {
         // The whole screen: the terminal here can be taller than the pane,
         // with the agent's menu well above its bottom rows.
-        const buf = term.buffer.active;
-        const bottom = buf.baseY + term.rows;
+        const buf = term.scrollbar();
+        const bottom = (buf.total - buf.len) + term.rows;
         let run: typeof found = [];
-        for (let y = buf.baseY; y < bottom; y++) {
-          const text = (buf.getLine(y)?.translateToString(true) ?? "")
+        for (let y = (buf.total - buf.len); y < bottom; y++) {
+          const text = (term.line(y, true) ?? "")
             .replace(/^[\s│┃|]+|[\s│┃|]+$/g, "")
             .replace(/^[❯›>▸●◉○]\s*/, "");
           const m = /^(\d{1,2})[.)]\s+(.+)$/.exec(text);
@@ -4058,7 +3778,7 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
       dots.classList.toggle("covered", found.length > 0 || !suggest.hidden);
     };
     let choicesFrame = 0;
-    term.onWriteParsed(() => {
+    term.onUpdate(() => {
       if (choicesFrame) return;
       choicesFrame = requestAnimationFrame(() => {
         choicesFrame = 0;
@@ -4108,8 +3828,7 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
         if (replayed) return;
         replayed = true;
         loaded();
-        term.reset();
-        sgrMouse = false;
+
       };
       live = false;
       atPrompt = false;
@@ -4117,7 +3836,7 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
       if (!banner.hasChildNodes() && !quiet) setState("connecting", "Connecting");
       try {
         const opened = initial ?? await api.paneOpen(host.id, {
-          paneId: pane.id!, mode: TerminalMode.TERMINAL_MODE_OBSERVE, allowRemoteClipboardWrite: false,
+          paneId: pane.id!, mode: TerminalMode.TERMINAL_MODE_CONTROL, allowRemoteClipboardWrite: true, size: { ...takeGrid(), cellW: 8, cellH: 16 }, resumed: true,
         });
         initial = undefined;
         if (!current()) {
@@ -4126,8 +3845,8 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
         }
         handle = opened.handle;
         live = true;
-        leased = false;
-        sent = "";
+        leads = false;
+        sentSize = "";
         retry.reset();
         hush();
         banner.replaceChildren();
@@ -4142,13 +3861,18 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
             if (!current()) return;
             if (event.snapshot) {
               replay();
-              for (const part of event.snapshot.events ?? []) {
-                if (part.size) { cols = part.size.cols!; paneRows = part.size.rows!; term.resize(cols, paneRows); }
-                else if (part.output) term.write(Uint8Array.from(atob(part.output), (char) => char.charCodeAt(0)));
-              }
+              term.restore(event.snapshot); cols = term.cols; paneRows = term.rows; fit();
+            } else if (event.history) {
+              term.history(event.history);
             } else if (event.size) {
-              replay(); cols = event.size.cols!; paneRows = event.size.rows!;
-              term.resize(cols, Math.max(paneRows, leased ? 0 : fillRows)); fit();
+              cols = event.size.cols!; paneRows = event.size.rows!;
+              term.resize(cols, paneRows, event.size.cellW, event.size.cellH); fit();
+            } else if (event.control) {
+              if (event.control.session) ownSession = event.control.session;
+              leads = ownSession === event.control.leader; fit(); setState("live", liveLabel());
+            } else if (event.clipboardWrite) {
+              const copy = new TextDecoder().decode(Uint8Array.from(atob(event.clipboardWrite.data!), char => char.charCodeAt(0)));
+              showBanner("The pane copied some text.", { label: "Copy", run: () => { void navigator.clipboard.writeText(copy); } });
             } else if (event.prompt) {
               atPrompt = !!event.prompt.atPrompt;
               runSoon();
@@ -4158,13 +3882,11 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
               ended = true; live = false; handle = null; retry.cancel(); hush(); setState("offline", "Closed");
               showBanner(event.exited.exitCode === undefined ? "This pane closed." : `This pane exited with code ${event.exited.exitCode}.`);
             } else if (event.error) offline(event.error.message ?? "Terminal error", false);
-            else if (event.lease) leaseEvent(!!event.lease.holder, null);
           },
         );
         if (!live) return;
-        askLease();
-        if (cramped) hintPhoneSize();
-        runSoon();
+        requestSize();
+          runSoon();
       } catch (e) {
         if (current()) offline(errorText(e));
       }
@@ -4215,7 +3937,7 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
     const showPeek = (key: string, ws: WorkspaceView, tab: TabView, other: PaneView) => {
       const agent = other.agent!;
       const name = tabName(trees.get(host.id)!, tab);
-      const close = h("button", { class: "peek-close", ariaLabel: "Dismiss" }, ico("close"));
+      const close = h("button", { class: "peek-close" }, ico("close"));
       close.onpointerdown = (e) => e.preventDefault();
       // Faded, then gone: taken away under the finger at once, the tap
       // lands again on the pane beneath and brings up its keyboard.
@@ -4230,15 +3952,14 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
         "div",
         {
           class: `peek ${statusClass(agent.status)}`,
-          role: "button",
           onclick: () => terminalScreen(host, other, name, tabRef(trees.get(host.id)!, ws, tab, name)),
         },
         avatar(agent),
         h(
           "span",
           { class: "peek-text" },
-          h("span", { class: "peek-title" }, agent.status === AgentStatus.AGENT_STATUS_WAITING ? `${agentLook(agent.kind).name} needs you` : `${agentLook(agent.kind).name} is done`),
-          h("span", { class: "peek-sub" }, agent.message || name),
+          h("span", { class: "peek-title" }, `${name || "Terminal"} ${agent.status === AgentStatus.AGENT_STATUS_WAITING ? "needs input" : "is done"}`),
+          agent.message && h("span", { class: "peek-sub" }, agent.message),
         ),
         close,
       );
@@ -4266,17 +3987,18 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
         }
         if (msg.type !== "state") return;
         peerRetry.reset();
-        const tree = api.applyState(trees.get(host.id) ?? {}, msg.event);
+        const tree = msg.state;
         trees.set(host.id, tree);
-        const own = tree.panes?.find((current) => current.id === pane.id);
+        term.refresh();
+        const own = tree.panes.find((current) => current.id === pane.id);
         if (own) {
           agentWaiting = own.agent?.status === AgentStatus.AGENT_STATUS_WAITING;
           paneAgentWorking = own.agent?.status === AgentStatus.AGENT_STATUS_WORKING;
           writeFor(own.agent); readChoices();
-          paneCwd = own.cwd ?? null; cwd.textContent = shortPath(own.cwd);
+          paneCwd = own.cwd ?? null; cwd.textContent = shortPath(own.displayCwd);
         }
         const now = new Map<string, AgentStatus>();
-        for (const ws of tree.workspaces ?? [])
+        for (const ws of tree.workspaces)
           for (const tab of workspaceTabs(tree, ws))
             for (const other of tabPanes(tree, tab)) {
               if (!other.agent?.status) continue;
@@ -4317,7 +4039,6 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
       window.removeEventListener("resize", regridSoon);
       window.removeEventListener("viewport", viewport);
       clearTimeout(regrid);
-      window.removeEventListener("theme", retheme);
       if (handle !== null) api.paneClose(handle);
       term.dispose();
     };
@@ -4339,9 +4060,7 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
       api.alive(host.id).then((ok) => ok || again(), again);
     };
 
-    // Hack has to be loaded before xterm measures a cell, or the first fit is
-    // taken with the fallback face's metrics; the symbols before a glyph is
-    // drawn, or the GPU's glyph cache keeps the empty box it got instead.
+    // Load terminal fonts before the first frame.
     requestAnimationFrame(() => {
       Promise.allSettled([
         document.fonts.load("12px Hack"),
@@ -4351,20 +4070,12 @@ function terminalScreen(host: Host, pane: PaneView, title: string, tab?: TabRef,
         document.fonts.load('12px "Noto Emoji"', "\u23f0"),
       ]).finally(() => {
         if (!alive) return;
-        term.open(screenEl);
-        // Drawn on the GPU: the DOM renderer lays every row out again on each
-        // line scrolled, which a phone cannot do at the finger's pace. If the
-        // context is lost, xterm goes back to the DOM renderer.
-        try {
-          const webgl = new WebglAddon();
-          webgl.onContextLoss(() => webgl.dispose());
-          term.loadAddon(webgl);
-        } catch {
-          // No WebGL here: the DOM renderer stays.
-        }
+        void term.open(screenEl).then(() => {
+          term.onHistory = generation => { if (handle !== null) void api.paneInput(handle, { history: generation }); };
         fit();
         edited();
         open();
+        }).catch(error => showBanner(errorText(error)));
       });
     });
     return view;

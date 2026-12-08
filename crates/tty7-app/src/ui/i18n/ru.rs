@@ -35,16 +35,10 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsReplace => "Заменить",
         L10nKey::SettingsNoActionsMatch => "Нет команд по запросу «{query}»",
         L10nKey::SettingsSearchShortcuts => "Поиск команд и клавиш",
-        L10nKey::SettingsHostsDesc => "Недавние хосты. Поиск находит любой сохранённый хост.",
         L10nKey::SettingsAddHost => "Добавить хост",
         L10nKey::SettingsNoHostsMatch => "Нет хостов по запросу «{query}»",
-        L10nKey::SettingsHostsFromFiles => "Хостов: {count}, источников: {files}",
-        L10nKey::SettingsMoreHosts => "Ещё хостов: {count}",
-        L10nKey::SettingsShowRecentOnly => "Только недавние",
         L10nKey::SettingsShowAll => "Показать все",
         L10nKey::SettingsUnsaved => "Не сохранено",
-        L10nKey::SettingsNever => "Никогда",
-        L10nKey::SettingsConnectInNewTab => "Подключиться в новой вкладке",
         L10nKey::SettingsCopied => "Скопировано",
         L10nKey::SettingsNavMobile => "Телефон",
         L10nKey::SettingsMobileAccess => "Разрешить доступ с телефона",
@@ -89,6 +83,10 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsStoredInTty7 => "Сохранён в настройках tty7",
         L10nKey::SettingsClickAgainToRemove => "Нажмите ещё раз, чтобы удалить",
         L10nKey::SettingsRemoveHost => "Удалить хост",
+        L10nKey::SshTestConnection => "Проверить соединение",
+        L10nKey::SshTestingConnection => "Проверка…",
+        L10nKey::SshConnectionTestPassed => "Соединение установлено",
+        L10nKey::SshConnectionTestFailed => "Ошибка соединения: {error}",
         L10nKey::SettingsEditHost => "Изменить",
         L10nKey::SettingsLive => "Подключён",
         L10nKey::SettingsPressKeysShort => "Нажмите клавиши…",
@@ -132,8 +130,6 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::Search => "Поиск",
         L10nKey::SearchWorkspacesAndMachines => "Поиск рабочих областей, вкладок и компьютеров…",
         L10nKey::SearchFind => "Найти…",
-        L10nKey::SearchMatchCase => "С учётом регистра",
-        L10nKey::SearchUseRegex => "Регулярное выражение",
         L10nKey::HomeNewTab => "Новая вкладка",
         L10nKey::HomeReopenClosedTab => "Снова открыть закрытую вкладку",
         L10nKey::HomeSwitchWorkspace => "Сменить рабочую область…",
@@ -189,7 +185,9 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::Connect => "Подключиться",
         L10nKey::Download => "Скачать",
         L10nKey::Link => "Связать",
-        L10nKey::SettingsThemeIntroTitle => "Тема",
+        L10nKey::SettingsThemeIntroTitle => "Тема приложения",
+        L10nKey::SettingsTerminalPalette => "Цвета терминала",
+        L10nKey::SettingsTerminalPaletteDesc => "Применяется ко всем терминалам текущего хоста.",
         L10nKey::SettingsFontSize => "Размер шрифта терминала",
         L10nKey::SettingsFontSizeDesc => "Размер текста терминала в пунктах.",
         L10nKey::SettingsUiFontSize => "Размер шрифта интерфейса",
@@ -215,8 +213,6 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsCursor => "Курсор",
         L10nKey::SettingsCursorShape => "Форма курсора",
         L10nKey::SettingsCursorShapeDesc => "Вид курсора терминала.",
-        L10nKey::SettingsPromptCursorShape => "Курсор в приглашении",
-        L10nKey::SettingsPromptCursorShapeDesc => "Курсор в приглашении оболочки.",
         L10nKey::SettingsCursorBlink => "Мигание курсора",
         L10nKey::SettingsCursorBlinkDesc => "Мигать курсором, когда терминал в фокусе.",
         L10nKey::SettingsLanguage => "Язык",
@@ -287,8 +283,7 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsDuplicateToEdit => "Создать копию",
         L10nKey::SettingsHosts => "Хосты",
         L10nKey::SettingsNothingMatches => "Нет совпадений для {query}.",
-        L10nKey::SettingsInTty7 => "Настройки tty7",
-        L10nKey::SettingsImportFromSshConfig => "Импорт из ~/.ssh/config",
+        L10nKey::SettingsImportFromSshConfig => "Импорт настроек SSH и ключей хостов",
         L10nKey::SettingsNoHostsYet => "Хостов ещё нет",
         L10nKey::SettingsImportUnreadable => {
             "Не удалось прочитать {path}. Ничего не импортировано."
@@ -297,7 +292,7 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
             "В {path} нет хостов для импорта, только шаблоны или правила Match."
         }
         L10nKey::SettingsImportSummary => {
-            "Добавлено хостов: {count}. Обновлено: {updated}, уже актуальны: {unchanged}"
+            "Добавлено хостов: {count}. Пропущено существующих: {skipped}"
         }
         L10nKey::SettingsImportIgnored => {
             "В tty7 нет настроек для {count} параметров. Они оставлены в файле: {options}"
@@ -312,7 +307,7 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         }
         L10nKey::SettingsVerifyHostKeys => "Проверять ключи хостов",
         L10nKey::SettingsVerifyHostKeysDesc => {
-            "Сверять ключи серверов с known_hosts. Без проверки подмена сервера останется незамеченной."
+            "Сверять ключи серверов с ключами, сохранёнными в tty7. Без проверки подмена сервера останется незамеченной."
         }
         L10nKey::WarnBeforeClosing => "Предупреждать перед закрытием",
         L10nKey::SettingsWarnBeforeClosingDesc => {
@@ -356,9 +351,6 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         }
         L10nKey::SettingsDefault => "По умолчанию",
         L10nKey::SettingsShell => "Оболочка",
-        L10nKey::SettingsShellIntro => {
-            "Программа для новых терминалов. Если поле пустое, используется {default}."
-        }
         L10nKey::SettingsProgram => "Программа оболочки",
         L10nKey::SettingsProgramDesc => "Имя в PATH или полный путь, например zsh, fish.",
         L10nKey::SettingsArguments => "Аргументы оболочки",
@@ -425,10 +417,6 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsBellModeAudible => "Звуковой",
         L10nKey::SettingsBellModeBoth => "Оба",
         L10nKey::SettingsSelectionClipboard => "Выделение и буфер обмена",
-        L10nKey::SettingsSmartSelection => "Умное выделение",
-        L10nKey::SettingsSmartSelectionDesc => {
-            "Двойной щелчок выделяет URL, путь или пару скобок целиком."
-        }
         L10nKey::SettingsCopyOnSelect => "Копировать при выделении",
         L10nKey::SettingsCopyOnSelectDesc => {
             if cfg!(target_os = "macos") {
@@ -496,7 +484,7 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::ConfirmCloseAlways => "Всегда",
         L10nKey::SettingsSidebarGrouping => "Автогруппировка",
         L10nKey::SettingsSidebarGroupingDesc => {
-            "Группировать незакреплённые вкладки по репозиторию Git, SSH-вкладки по хосту."
+            "Группировать незакреплённые вкладки по репозиторию Git."
         }
         L10nKey::SettingsNotifications => "Уведомления",
         L10nKey::SettingsWindow => "Запуск и восстановление",
@@ -528,7 +516,7 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         }
         L10nKey::SettingsDefaultTerminal => "Терминал по умолчанию",
         L10nKey::SettingsDefaultTerminalDesc => {
-            "Открывать исполняемые файлы Unix, SSH-ссылки и man-страницы в tty7."
+            "Открывать исполняемые файлы Unix и man-страницы в tty7."
         }
         L10nKey::SettingsDefaultTerminalSet => "Сделать терминалом по умолчанию",
         L10nKey::SettingsDefaultTerminalSetSuccess => {
@@ -561,13 +549,7 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsAutoDownloadDesc => {
             "Скачивать обновления в фоне, чтобы для установки хватило перезапуска. Установка всегда требует подтверждения."
         }
-        L10nKey::SettingsUpdateChannel => "Канал обновлений",
-        L10nKey::SettingsUpdateChannelDesc => {
-            "Ночной канал собирается каждую ночь из свежего кода, без тестирования."
-        }
-        L10nKey::SettingsUpdateChannelStable => "Стабильный",
-        L10nKey::SettingsUpdateChannelNightly => "Ночной",
-        L10nKey::SettingsDaemonStale => "Сервер tty7 ещё работает на версии {build}.",
+        L10nKey::SettingsDaemonStale => "Сервер tty7 ещё работает на версии {version}.",
         L10nKey::SettingsDaemonStaleDesc => {
             "tty7 обновлён, но панели используют старый сервер. Перезапуск загрузит новую версию и завершит все процессы в панелях."
         }
@@ -601,9 +583,6 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         }
         L10nKey::SettingsUpdateUnsupportedWindows => {
             "Эта копия не распознана как установка Inno Setup или переносимый ZIP и не может обновиться сама. Обновите её вручную со страницы выпуска."
-        }
-        L10nKey::SettingsUpdateWindowsAllUsers => {
-            "tty7 установлен для всех пользователей. Для замены нужны права администратора, а tty7 сам их не запрашивает. Скачайте и запустите установщик со страницы выпуска."
         }
         L10nKey::SettingsUpdateUnsupportedPlatform => {
             "На этой платформе автоматическая установка недоступна. Откройте страницу выпуска."
@@ -640,7 +619,6 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsAgentPi => "Pi",
         L10nKey::SettingsAgentGrokBuild => "Grok Build",
         L10nKey::SettingsAgentOhMyPi => "Oh My Pi",
-        L10nKey::SettingsAgentGemini => "Gemini",
         L10nKey::SettingsAgentDroid => "Droid",
         L10nKey::SettingsAgentQwenCode => "Qwen Code",
         L10nKey::SettingsAgentGoose => "Goose",
@@ -649,11 +627,7 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsAgentCrush => "Crush",
         L10nKey::SettingsAgentCodeBuddy => "CodeBuddy",
         L10nKey::SettingsAgentCursorCli => "Cursor CLI",
-        L10nKey::SettingsAgentPrimeAgent => "Prime Agent",
         L10nKey::SettingsAgentAntigravity => "Antigravity",
-        L10nKey::SettingsAgentEmpryo => "Empryo",
-        L10nKey::SettingsAgentJcode => "jcode",
-        L10nKey::SettingsAgentMuse => "Muse Code",
         L10nKey::SettingsAgentQoderCn => "Qoder CN CLI",
         L10nKey::SettingsSearchAppHttpProxyKeywords => {
             "прокси сеть загрузка обновление proxy http https socks socks5 clash v2ray network download update"
@@ -666,9 +640,6 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         }
         L10nKey::SettingsSearchCheckUpdatesOnLaunchKeywords => {
             "обновление проверка запуск автоматически выпуск update check launch startup automatic release"
-        }
-        L10nKey::SettingsSearchUpdateChannelKeywords => {
-            "обновление канал стабильный ночной выпуск сборка update channel stable nightly release prerelease build"
         }
         L10nKey::SettingsSearchAnsiColorsKeywords => {
             "палитра терминал цвета тема palette 16 terminal colours theme"
@@ -708,9 +679,6 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsSearchCursorShapeKeywords => {
             "курсор блок черта подчёркивание caret block bar underline beam"
         }
-        L10nKey::SettingsSearchPromptCursorShapeKeywords => {
-            "приглашение курсор форма блок черта оболочка интеграция prompt cursor shape caret block bar underline beam shell integration"
-        }
         L10nKey::SettingsSearchCustomThemesKeywords => {
             "тема копия изменение цвета папка импорт фон обои theme duplicate edit colors folder yaml import background image wallpaper"
         }
@@ -747,9 +715,6 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsSearchForwardSshLoopbackLinksKeywords => {
             "удалённый порт туннель проброс ссылки автоопределение ssh remote port tunnel localhost forward links ports autoforward detect"
         }
-        L10nKey::SettingsSearchGeminiKeywords => {
-            "агент интеграция хуки установка agent integration hooks install gemini google"
-        }
         L10nKey::SettingsSearchGooseKeywords => {
             "агент интеграция хуки плагин установка agent integration hooks plugin install goose"
         }
@@ -760,7 +725,7 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
             "курсор указатель автоскрытие cursor pointer autohide"
         }
         L10nKey::SettingsSearchHostsKeywords => {
-            "хост соединение сохранённый профиль импорт управление добавить изменить быстрое подключение ssh host connection saved profile import ssh_config manage add edit quick connect"
+            "хост соединение сохранённый профиль импорт управление добавить изменить ssh host connection saved profile import ssh_config manage add edit"
         }
         L10nKey::SettingsSearchItalicFontKeywords => "шрифт наклон курсив typeface oblique",
         L10nKey::SettingsSearchKeybindingsKeywords => {
@@ -821,20 +786,8 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsSearchCursorCliKeywords => {
             "агент интеграция хуки установка agent integration hooks install cursor cursor-agent"
         }
-        L10nKey::SettingsSearchPrimeAgentKeywords => {
-            "агент интеграция расширение установка agent integration extension install prime prime-agent primeintellect"
-        }
         L10nKey::SettingsSearchAntigravityKeywords => {
             "агент интеграция хуки установка agent integration hooks install antigravity agy google"
-        }
-        L10nKey::SettingsSearchEmpryoKeywords => {
-            "агент интеграция хуки установка empryo agent integration hooks install"
-        }
-        L10nKey::SettingsSearchJcodeKeywords => {
-            "агент интеграция хуки установка jcode agent integration hooks install"
-        }
-        L10nKey::SettingsSearchMuseKeywords => {
-            "агент интеграция хуки плагины установка muse meta agent integration hooks plugins install"
         }
         L10nKey::SettingsSearchQoderCnKeywords => {
             "агент интеграция хуки установка китайский agent integration hooks install qodercn qoderclicn qoder-cn qoder china"
@@ -862,9 +815,6 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         }
         L10nKey::SettingsSearchSidebarGroupingKeywords => {
             "вкладки группы автоматически репозиторий хост закрепить разгруппировать заголовок боковая панель папка tabs group grouping auto repo repository git ssh host pinned pin ungrouped header sidebar flat folder"
-        }
-        L10nKey::SettingsSearchSmartSelectionKeywords => {
-            "двойной щелчок слово путь выделение скобки почта double click word url path select semantic bracket email"
         }
         L10nKey::SettingsSearchStartInKeywords => {
             "текущая папка путь домашняя наследовать другая cwd working directory start folder path home inherit custom"
@@ -947,8 +897,6 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::PanelAgentWorking => "работает",
         L10nKey::PanelAgentWaiting => "ждёт",
         L10nKey::PanelAgentDone => "готово",
-        L10nKey::PanelRevealInFinder => "Показать в Finder",
-        L10nKey::PanelOpenFolder => "Открыть папку",
         L10nKey::PanelOpenInBrowser => "Открыть в браузере",
         L10nKey::WindowStop => "Остановить",
         L10nKey::WindowDelete => "Удалить",
@@ -1047,8 +995,6 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::TabTooltipShowDetailPanel => "Показать панель сведений",
         L10nKey::TabTooltipZoomed => "Панель развёрнута, остальные скрыты",
         L10nKey::TabMenuLocalShells => "Локальные",
-        L10nKey::TabMenuAddHost => "Добавить SSH-хост…",
-        L10nKey::TabMenuAllHosts => "Все SSH-хосты…",
         L10nKey::TabMenuSplitHint => "Удерживайте {key}, чтобы разделить",
         L10nKey::TabUnnamedShell => "Оболочка {n}",
         L10nKey::ShellDefault => "по умолчанию",
@@ -1112,10 +1058,10 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::RemoteMismatchReplaceServer => "Обновить сервер",
         L10nKey::RemoteMismatchDowngradeServer => "Заменить сервер",
         L10nKey::RemoteServerOutdated => {
-            "На {machine} работает старый сервер tty7 ({build}), несовместимый с этой копией tty7. Обновите его, чтобы подключиться."
+            "На {machine} работает старый сервер tty7 ({version}), несовместимый с этой копией tty7. Обновите его, чтобы подключиться."
         }
         L10nKey::RemoteServerTooNew => {
-            "На {machine} работает сервер tty7 ({build}) новее этой копии tty7. Обновите tty7 на этом компьютере или замените удалённый сервер совместимой версией."
+            "На {machine} работает сервер tty7 ({version}) новее этой копии tty7. Обновите tty7 на этом компьютере или замените удалённый сервер совместимой версией."
         }
         L10nKey::RemoteDaemonStartFailed => "Не удалось запустить локальный сервер tty7: {error}",
         L10nKey::RemoteDaemonTooOld => {
@@ -1142,7 +1088,6 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::SwitcherOffline => "Не в сети",
         L10nKey::SwitcherDisconnect => "Отключить",
         L10nKey::SwitcherEditHost => "Изменить хост…",
-        L10nKey::SwitcherSaveAsHost => "Сохранить как SSH-хост…",
         L10nKey::SwitcherOpenInNewWindow => "Открыть в новом окне",
         L10nKey::SwitcherRename => "Переименовать…",
         L10nKey::SwitcherPickAWorkspace => "Выберите рабочую область, чтобы увидеть её вкладки.",
@@ -1245,26 +1190,6 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::CmdEnterFullScreen => "Перейти в полноэкранный режим",
         L10nKey::CmdClearScrollback => "Очистить историю вывода",
         L10nKey::CmdFindInTerminal => "Найти в терминале…",
-        L10nKey::CmdToggleComposer => "Показать/скрыть ввод сообщения",
-        L10nKey::ComposerPlaceholder => "Сообщение {agent} · @ файлы / команды",
-        L10nKey::ComposerPlaceholderFiles => "Сообщение {agent} · @ файлы",
-        L10nKey::ComposerSendTip => "Отправить (Enter) · Shift+Enter для новой строки",
-        L10nKey::ComposerAttach => "Прикрепить файлы или изображения",
-        L10nKey::ComposerMenuCommands => "Команды",
-        L10nKey::ComposerAgentAsking => {
-            "{agent} задал вопрос. Ответьте в терминале, затем отправьте сообщение."
-        }
-        L10nKey::ComposerModeDefault => "Спрашивать перед правками",
-        L10nKey::ComposerModeAcceptEdits => "Разрешать правки",
-        L10nKey::ComposerModePlan => "Планирование",
-        L10nKey::ComposerModeBypass => "Без запросов разрешений",
-        L10nKey::ComposerModeAuto => "Автоматически",
-        L10nKey::ComposerModeTip => "Режим разрешений · Shift+Tab переключает",
-        L10nKey::ComposerModel => "Модель",
-        L10nKey::ComposerModelTip => "Сменить модель",
-        L10nKey::ComposerModelDefault => "По умолчанию (рекомендуется)",
-        L10nKey::ComposerEffort => "Глубина рассуждений",
-        L10nKey::ComposerEffortTip => "Глубина рассуждений · нажмите, чтобы сменить",
         L10nKey::CmdFindNext => "Найти следующее",
         L10nKey::CmdFindPrevious => "Найти предыдущее",
         L10nKey::CmdCopy => "Копировать",
@@ -1283,7 +1208,7 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::AppRestartServerTitle => "Перезапустить сервер tty7?",
         L10nKey::AppRestartServerFailed => "Не удалось перезапустить сервер tty7: {error}",
         L10nKey::AppRestartServerMismatchDetail => {
-            "Сервер tty7 с работающими оболочками использует протокол {protocol} (сборка v{build}), приложение использует {ours}. Поэтому вкладки недоступны.\n\nВыйти: сервер tty7 и оболочки продолжат работать.\nПерезапустить: вкладки восстановятся с новыми оболочками, все текущие процессы завершатся."
+            "Сервер tty7 с работающими оболочками использует протокол {protocol} (версия {version}), приложение использует {ours}. Поэтому вкладки недоступны.\n\nВыйти: сервер tty7 и оболочки продолжат работать.\nПерезапустить: вкладки восстановятся с новыми оболочками, все текущие процессы завершатся."
         }
         L10nKey::AppRestartServerDialectDetail => {
             "Сервер tty7 с работающими оболочками использует версию управления v{dialect} (сборка v{build}), приложение использует v{ours}. Поэтому все окна открываются пустыми.\n\nВыйти: сервер tty7 и оболочки продолжат работать.\nПерезапустить: вкладки восстановятся с новыми оболочками, все текущие процессы завершатся."
@@ -1318,7 +1243,6 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::AppNoAgentOnPath => "В PATH этого компьютера не найден агент",
 
         L10nKey::AppPlaceholderDescription => "описание",
-        L10nKey::AppPlaceholderLoginShell => "оболочка входа",
         L10nKey::AppPlaceholderNone => "нет",
         L10nKey::AppThemeColorBackground => "Фон",
         L10nKey::AppThemeColorForeground => "Текст",
@@ -1367,16 +1291,9 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsFontDefault => "По умолчанию (как основной)",
         L10nKey::SettingsUiFontDefault => "По умолчанию (системный)",
         L10nKey::ForwardDescriptionPlaceholder => "для чего это",
-        L10nKey::SettingsShellDefaultLoginShell => "оболочка входа",
         L10nKey::Replace => "Заменить",
         L10nKey::PaneRestoredScreenBanner => {
             "экран восстановлен, оболочка новая: ничего из того, что выше, уже не работает"
-        }
-        L10nKey::AppRestartServerBodyInPlace => {
-            "Сервер tty7 заменит себя этой сборкой на месте. Оболочки продолжат работать, окно переподключится через мгновение."
-        }
-        L10nKey::SettingsDaemonStaleDescInPlace => {
-            "tty7 обновлён. Сервер может заменить себя на месте, сохранив оболочки."
         }
         L10nKey::PaneTitleDisconnected => "{title}: нет соединения",
         L10nKey::PaneTitleProcessExited => "{title}: процесс завершён",
@@ -1386,7 +1303,6 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::CursorShapeBlock => "Блок",
         L10nKey::CursorShapeBar => "Черта",
         L10nKey::CursorShapeUnderline => "Подчёркивание",
-        L10nKey::PromptCursorShapeFollow => "Как основной",
         L10nKey::CmdUpdateRemoteServer => "Обновить сервер tty7 на «{machine}»…",
         L10nKey::CmdUpdateRemoteServerSubtitle => {
             "переустановить эту сборку сервера и завершить все его сеансы"
@@ -1395,13 +1311,6 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
             "tty7 установит сервер этой сборки на {machine}, даже поверх совместимой версии, и перезапустит его.\n\nВсе сеансы на {machine} завершатся, включая не подключённые к этому окну."
         }
         L10nKey::CmdCopyRaw => "Копировать как есть",
-        L10nKey::SettingsSearchCopyJoinWrappedKeywords => {
-            "буфер обмена копирование перенос склеить строки claude clipboard copy wrap unwrap join lines raw"
-        }
-        L10nKey::SettingsCopyJoinWrapped => "Склеивать перенесённые строки при копировании",
-        L10nKey::SettingsCopyJoinWrappedDesc => {
-            "В панели Claude Code склеивать строки, которые Claude перенёс у края панели, чтобы абзац вставлялся одной строкой. ⌘⌥C или «Копировать как есть» копируют их как на экране"
-        }
     })
 }
 
@@ -1417,30 +1326,25 @@ pub fn translate_variant_ru(key: L10nKey, branch: &'static str) -> Option<&'stat
         (L10nKey::SettingsRestoreChanged, "few") => "Сбросить {count} изменения",
         (L10nKey::SettingsRestoreChanged, "many") => "Сбросить {count} изменений",
         (L10nKey::SettingsRestoreChanged, "other") => "Сбросить {count} изменений",
-        (L10nKey::SettingsMoreHosts, "zero") => "Других хостов нет",
-        (L10nKey::SettingsMoreHosts, "one") => "Ещё {count} хост",
-        (L10nKey::SettingsMoreHosts, "few") => "Ещё {count} хоста",
-        (L10nKey::SettingsMoreHosts, "many") => "Ещё {count} хостов",
-        (L10nKey::SettingsMoreHosts, "other") => "Ещё {count} хостов",
         (L10nKey::SettingsMoreAgents, "zero") => "Других агентов нет",
         (L10nKey::SettingsMoreAgents, "one") => "Доступен ещё {count} агент",
         (L10nKey::SettingsMoreAgents, "few") => "Доступны ещё {count} агента",
         (L10nKey::SettingsMoreAgents, "many") => "Доступно ещё {count} агентов",
         (L10nKey::SettingsMoreAgents, "other") => "Доступно ещё {count} агентов",
         (L10nKey::SettingsImportSummary, "zero") => {
-            "Новых хостов нет. Обновлено: {updated}, уже актуальны: {unchanged}"
+            "Новых хостов нет. Пропущено существующих: {skipped}"
         }
         (L10nKey::SettingsImportSummary, "one") => {
-            "Добавлен {count} хост. Обновлено: {updated}, уже актуальны: {unchanged}"
+            "Добавлен {count} хост. Пропущено существующих: {skipped}"
         }
         (L10nKey::SettingsImportSummary, "few") => {
-            "Добавлено {count} хоста. Обновлено: {updated}, уже актуальны: {unchanged}"
+            "Добавлено {count} хоста. Пропущено существующих: {skipped}"
         }
         (L10nKey::SettingsImportSummary, "many") => {
-            "Добавлено {count} хостов. Обновлено: {updated}, уже актуальны: {unchanged}"
+            "Добавлено {count} хостов. Пропущено существующих: {skipped}"
         }
         (L10nKey::SettingsImportSummary, "other") => {
-            "Добавлено {count} хостов. Обновлено: {updated}, уже актуальны: {unchanged}"
+            "Добавлено {count} хостов. Пропущено существующих: {skipped}"
         }
         (L10nKey::SettingsImportIgnored, "zero") => {
             "Для всех параметров файла есть настройки tty7."

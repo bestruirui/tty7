@@ -205,8 +205,6 @@ pub struct Config {
 
     pub link_url: bool,
     pub ssh_loopback_forward: bool,
-    pub cursor_blink: bool,
-    pub scrollback_limit: usize,
     #[serde(default, deserialize_with = "de_lenient")]
     pub new_tab_position: NewTabPosition,
     #[serde(default = "default_sidebar_width")]
@@ -226,10 +224,6 @@ pub struct Config {
     #[serde(default, deserialize_with = "de_lenient")]
     pub notify_on_command_finish: NotifyMode,
     pub check_for_updates: bool,
-    /// Which release feed update checks follow. Stable by default, so an
-    /// installation only ever ends up on Nightly by asking for it.
-    #[serde(default, deserialize_with = "de_lenient")]
-    pub update_channel: UpdateChannel,
     /// Whether a found update is fetched and verified before the user asks for
     /// it. On by default: it turns "spend five minutes downloading" into "press
     /// restart", which is the whole difference between an update people apply
@@ -260,14 +254,6 @@ pub struct Config {
     pub show_tray_icon: bool,
     #[serde(default, deserialize_with = "de_lenient")]
     pub bell: BellMode,
-    #[serde(default, deserialize_with = "de_lenient")]
-    pub cursor_style: CursorStyle,
-    /// The caret's shape while the shell waits at a prompt. `follow` keeps
-    /// `cursor_style` everywhere; any other value leaves `cursor_style` to the
-    /// programs the shell runs, which is how kitty and ghostty put a bar at
-    /// the prompt and a block inside a TUI that never sets a shape itself.
-    #[serde(default, deserialize_with = "de_lenient")]
-    pub prompt_cursor_style: PromptCursorStyle,
 
     pub macos_option_as_alt: bool,
     pub mouse_hide_while_typing: bool,
@@ -291,10 +277,6 @@ pub struct Config {
     #[serde(default, deserialize_with = "de_lenient")]
     pub mouse_right_click: MouseRightClick,
     pub clipboard_trim_trailing_spaces: bool,
-    /// In a Claude Code pane, copy joins the rows Claude wrapped itself, so a
-    /// paragraph pastes as one line. ⌘⌥C and Copy Raw copy the rows as is.
-    #[serde(default)]
-    pub copy_join_wrapped: bool,
     pub copy_on_select: bool,
     /// Optional HTTP/SOCKS proxy for tty7's *own* update checks and release
     /// downloads, and (HTTP only) the mobile gateway's relay; when set it is
@@ -306,8 +288,6 @@ pub struct Config {
     /// value. Examples: `http://127.0.0.1:7890`, `socks5://127.0.0.1:1080`.
     #[serde(default)]
     pub http_proxy: Option<String>,
-    #[serde(default = "default_true")]
-    pub smart_select: bool,
     #[serde(default = "default_word_separators")]
     pub word_separators: String,
     #[serde(default, deserialize_with = "de_lenient")]
@@ -321,8 +301,6 @@ pub struct Config {
     pub verify_host_keys: bool,
     #[serde(default)]
     pub ssh_warn_on_close: bool,
-    #[serde(default)]
-    pub ssh_profile_frecency: HashMap<uuid::Uuid, ProfileUsage>,
     #[serde(default)]
     pub shell_frecency: HashMap<String, ProfileUsage>,
 
@@ -392,28 +370,6 @@ pub enum CursorStyle {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum PromptCursorStyle {
-    #[default]
-    Follow,
-    Block,
-    Bar,
-    Underline,
-}
-
-impl PromptCursorStyle {
-    /// The shape this names, or `None` when the prompt follows `cursor_style`.
-    pub fn shape(self) -> Option<CursorStyle> {
-        match self {
-            Self::Follow => None,
-            Self::Block => Some(CursorStyle::Block),
-            Self::Bar => Some(CursorStyle::Bar),
-            Self::Underline => Some(CursorStyle::Underline),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
-#[serde(rename_all = "kebab-case")]
 pub enum NewTabPosition {
     #[default]
     AfterCurrent,
@@ -457,22 +413,6 @@ impl NotifyMode {
             NotifyMode::Always => true,
         }
     }
-}
-
-/// Which release feed this installation follows.
-///
-/// The channel is a property of the installation, not something derived from
-/// the version number. Without it the only thing separating a Nightly from a
-/// Stable is how their versions happen to sort, which is how a Nightly ends up
-/// being walked back onto Stable by an update it never asked for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum UpdateChannel {
-    #[default]
-    Stable,
-    /// Follows the rolling `nightly` prerelease, which is rebuilt from `main`
-    /// every night.
-    Nightly,
 }
 
 /// The modifier that makes the mouse wheel resize the font.
@@ -600,8 +540,6 @@ impl Default for Config {
             prefix: default_prefix(),
             link_url: true,
             ssh_loopback_forward: true,
-            cursor_blink: true,
-            scrollback_limit: 10_000,
             new_tab_position: NewTabPosition::AfterCurrent,
             sidebar_width: default_sidebar_width(),
             sidebar_collapsed: false,
@@ -610,7 +548,6 @@ impl Default for Config {
             sidebar_auto_grouping: true,
             notify_on_command_finish: NotifyMode::Unfocused,
             check_for_updates: true,
-            update_channel: UpdateChannel::default(),
             auto_download_updates: true,
             install_cli_on_path: true,
             gui_language: default_gui_language(),
@@ -618,8 +555,6 @@ impl Default for Config {
             confirm_close: ConfirmClose::WhenBusy,
             show_tray_icon: true,
             bell: BellMode::Visual,
-            cursor_style: CursorStyle::Block,
-            prompt_cursor_style: PromptCursorStyle::Follow,
             macos_option_as_alt: false,
             mouse_hide_while_typing: true,
             focus_follows_mouse: false,
@@ -629,17 +564,14 @@ impl Default for Config {
             mouse_zoom_modifier: MouseZoomModifier::default(),
             mouse_right_click: MouseRightClick::Menu,
             clipboard_trim_trailing_spaces: false,
-            copy_join_wrapped: false,
             copy_on_select: false,
             http_proxy: None,
-            smart_select: true,
             word_separators: default_word_separators(),
             startup_mode: StartupMode::Normal,
             remember_window_size: true,
             ssh_profiles: Vec::new(),
             verify_host_keys: true,
             ssh_warn_on_close: false,
-            ssh_profile_frecency: HashMap::new(),
             shell_frecency: HashMap::new(),
             agent_frecency: HashMap::new(),
             quarantined: false,
@@ -697,7 +629,27 @@ impl Config {
     }
 
     pub(crate) fn load_from(path: &Path) -> (Self, LoadOutcome) {
-        match read_json::<Config>(path) {
+        match read_json::<Config>(path).and_then(|mut config| {
+            if let Some(config) = &mut config {
+                super::ssh::profile::validate_profiles(&mut config.ssh_profiles).map_err(
+                    |error| {
+                        JsonReadError::Parse(<serde_json::Error as serde::de::Error>::custom(error))
+                    },
+                )?;
+                if let Some(proxy) = config
+                    .http_proxy
+                    .as_deref()
+                    .filter(|proxy| !proxy.trim().is_empty())
+                {
+                    if !tty7_common::proxy::is_valid_manual(proxy) {
+                        return Err(JsonReadError::Parse(
+                            <serde_json::Error as serde::de::Error>::custom("invalid proxy URL"),
+                        ));
+                    }
+                }
+            }
+            Ok(config)
+        }) {
             Ok(Some(mut cfg)) => {
                 cfg.sanitize();
                 (cfg, LoadOutcome::Parsed)
@@ -735,6 +687,14 @@ impl Config {
     }
 
     fn sanitize(&mut self) {
+        for window in &mut self.windows {
+            window.bounds = window
+                .bounds
+                .filter(super::window_state::WindowState::is_usable);
+        }
+        self.default_window = self
+            .default_window
+            .filter(super::window_state::WindowState::is_usable);
         if !self.font_size.is_finite() || self.font_size <= 0.0 {
             self.font_size = Config::default().font_size;
         }
@@ -755,7 +715,6 @@ impl Config {
         {
             self.ui_font_family = None;
         }
-        self.scrollback_limit = self.scrollback_limit.clamp(100, MAX_SCROLLBACK);
         if !self.mouse_scroll_multiplier.is_finite() || self.mouse_scroll_multiplier <= 0.0 {
             self.mouse_scroll_multiplier = Config::default().mouse_scroll_multiplier;
         }
@@ -884,8 +843,6 @@ fn default_sidebar_width() -> f32 {
     260.0
 }
 
-pub const MAX_SCROLLBACK: usize = 100_000;
-
 /// `keybindings`, read one line at a time.
 ///
 /// [`de_lenient`] is all-or-nothing per field, which for a map means one bad
@@ -988,24 +945,15 @@ mod tests {
     }
 
     #[test]
-    fn ssh_warn_on_close_and_frecency_round_trip() {
+    fn ssh_warn_on_close_round_trip() {
         let mut cfg = Config::default();
         assert!(!cfg.ssh_warn_on_close);
         cfg.ssh_warn_on_close = true;
-        let id = uuid::Uuid::new_v4();
-        cfg.ssh_profile_frecency.insert(
-            id,
-            ProfileUsage {
-                count: 4,
-                last_used: 42,
-            },
-        );
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("app.json");
         cfg.try_save_to(&config).unwrap();
         let (back, _) = Config::load_from(&config);
         assert!(back.ssh_warn_on_close);
-        assert_eq!(back.ssh_profile_frecency.get(&id).unwrap().count, 4);
     }
 
     #[test]
@@ -1437,21 +1385,6 @@ mod tests {
     }
 
     #[test]
-    fn sanitize_clamps_scrollback_into_band() {
-        let clamp = |n: usize| {
-            let mut cfg = Config {
-                scrollback_limit: n,
-                ..Config::default()
-            };
-            cfg.sanitize();
-            cfg.scrollback_limit
-        };
-        assert_eq!(clamp(0), 100);
-        assert_eq!(clamp(10_000), 10_000);
-        assert_eq!(clamp(usize::MAX), MAX_SCROLLBACK);
-    }
-
-    #[test]
     fn new_terminal_prefs_default_and_parse_leniently() {
         let cfg = Config::default();
         assert!(cfg.mouse_reporting);
@@ -1853,26 +1786,6 @@ mod tests {
         let p = config_path("app.json").expect("config path resolves");
         assert!(p.ends_with("app.json"));
         assert_eq!(p.parent(), config_dir_path().as_deref());
-    }
-
-    #[test]
-    fn prompt_cursor_style_defaults_to_following_cursor_style() {
-        assert_eq!(
-            Config::default().prompt_cursor_style,
-            PromptCursorStyle::Follow
-        );
-        assert_eq!(PromptCursorStyle::Follow.shape(), None);
-
-        let cfg: Config =
-            serde_json::from_str(r#"{"cursor_style": "block", "prompt_cursor_style": "bar"}"#)
-                .unwrap();
-        assert_eq!(cfg.cursor_style, CursorStyle::Block);
-        assert_eq!(cfg.prompt_cursor_style.shape(), Some(CursorStyle::Bar));
-
-        // A value this build does not know falls back rather than failing the
-        // whole config.
-        let cfg: Config = serde_json::from_str(r#"{"prompt_cursor_style": "beam"}"#).unwrap();
-        assert_eq!(cfg.prompt_cursor_style, PromptCursorStyle::Follow);
     }
 }
 

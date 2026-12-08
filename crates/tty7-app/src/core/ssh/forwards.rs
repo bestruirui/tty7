@@ -279,48 +279,21 @@ fn same_socket(a: SshForwardKind, a_port: u16, b: SshForwardKind, b_port: u16) -
 
 struct ForwardEntry {
     id: u64,
-    kind: SshForwardKind,
-    bind_host: String,
+    rule: SshForwardRule,
+    /// The bound port can differ from the requested `rule.bind_port` when it is 0.
     bind_port: u16,
-    /// The port the rule asked for, which `bind_port` is not when that was 0
-    /// and the OS picked one. Switching the forward back on asks again for
-    /// this, not for whatever it happened to get last time.
-    requested_port: u16,
-    target_host: String,
-    target_port: u16,
-    description: Option<String>,
     status: SharedStatus,
     cancel: ForwardCancel,
     auto_local: bool,
-    /// Switched off: the entry, and the rule in it, stay listed, but nothing
-    /// is bound and `cancel` is `None`.
-    enabled: bool,
 }
 
 impl ForwardEntry {
     fn to_managed(&self) -> ManagedForward {
         ManagedForward {
             id: self.id,
-            kind: self.kind,
-            bind_host: self.bind_host.clone(),
+            rule: self.rule.clone(),
             bind_port: self.bind_port,
-            target_host: self.target_host.clone(),
-            target_port: self.target_port,
-            description: self.description.clone(),
             status: self.status.lock().unwrap().clone(),
-            enabled: self.enabled,
-        }
-    }
-
-    fn rule(&self) -> SshForwardRule {
-        SshForwardRule {
-            kind: self.kind,
-            bind_host: self.bind_host.clone(),
-            bind_port: self.requested_port,
-            target_host: self.target_host.clone(),
-            target_port: self.target_port,
-            description: self.description.clone(),
-            enabled: self.enabled,
         }
     }
 }
@@ -340,7 +313,7 @@ impl SshForwardRegistry {
             .into_iter()
             .flatten()
             .filter(|entry| !entry.auto_local)
-            .map(ForwardEntry::rule)
+            .map(|entry| entry.rule.clone())
             .collect()
     }
 
@@ -358,17 +331,11 @@ impl SshForwardRegistry {
         };
         let entry = ForwardEntry {
             id,
-            kind: rule.kind,
-            bind_host: rule.bind_host.clone(),
+            rule: rule.clone(),
             bind_port,
-            requested_port: rule.bind_port,
-            target_host: rule.target_host.clone(),
-            target_port: rule.target_port,
-            description: rule.description.clone(),
             status,
             cancel,
             auto_local: false,
-            enabled: rule.enabled,
         };
         self.owners
             .lock()
@@ -450,7 +417,7 @@ impl SshForwardRegistry {
             let cancel = {
                 let mut owners = self.owners.lock().unwrap();
                 let entry = Self::entry_mut(&mut owners, owner, forward_id)?;
-                entry.enabled = false;
+                entry.rule.enabled = false;
                 entry.status = disabled_status();
                 std::mem::replace(&mut entry.cancel, ForwardCancel::None)
             };
@@ -487,22 +454,25 @@ impl SshForwardRegistry {
     fn enable_plan(&self, owner: &str, forward_id: u64) -> Result<Option<SshForwardRule>, String> {
         let mut owners = self.owners.lock().unwrap();
         let entry = Self::entry_mut(&mut owners, owner, forward_id)?;
-        if entry.enabled {
+        if entry.rule.enabled {
             return Ok(None);
         }
         let rule = SshForwardRule {
             enabled: true,
-            ..entry.rule()
+            ..entry.rule.clone()
         };
         let holder = owners.get(owner).into_iter().flatten().find(|e| {
             e.id != forward_id
-                && e.enabled
-                && same_socket(e.kind, e.bind_port, rule.kind, rule.bind_port)
+                && e.rule.enabled
+                && same_socket(e.rule.kind, e.bind_port, rule.kind, rule.bind_port)
         });
         if let Some(h) = holder {
-            let what = match h.kind {
+            let what = match h.rule.kind {
                 SshForwardKind::Dynamic => "a SOCKS forward".to_string(),
-                _ => format!("the forward to {}:{}", h.target_host, h.target_port),
+                _ => format!(
+                    "the forward to {}:{}",
+                    h.rule.target_host, h.rule.target_port
+                ),
             };
             return Err(format!(
                 "port {} is already used by {what}; switch that one off first",
@@ -526,7 +496,7 @@ impl SshForwardRegistry {
         let Ok(entry) = Self::entry_mut(&mut owners, owner, forward_id) else {
             return cancel;
         };
-        entry.enabled = true;
+        entry.rule.enabled = true;
         entry.bind_port = bound;
         entry.status = status;
         // Anything already in the slot is a second switch-on that raced this
@@ -698,17 +668,11 @@ impl SshForwardRegistry {
         }
         let entry = ForwardEntry {
             id,
-            kind: SshForwardKind::Local,
-            bind_host: rule.bind_host.clone(),
+            rule,
             bind_port,
-            requested_port: rule.bind_port,
-            target_host: rule.target_host.clone(),
-            target_port: rule.target_port,
-            description: rule.description.clone(),
             status,
             cancel,
             auto_local: true,
-            enabled: true,
         };
         self.owners
             .lock()
@@ -726,9 +690,9 @@ impl SshForwardRegistry {
             .iter()
             .find(|e| {
                 e.auto_local
-                    && e.kind == SshForwardKind::Local
-                    && e.target_host == remote_host
-                    && e.target_port == remote_port
+                    && e.rule.kind == SshForwardKind::Local
+                    && e.rule.target_host == remote_host
+                    && e.rule.target_port == remote_port
                     // Now that a dead loop says so, this stops handing out the
                     // port of a forward that no longer serves anything.
                     && matches!(*e.status.lock().unwrap(), ForwardStatus::Listening)
@@ -868,17 +832,19 @@ mod tests {
             let task = tokio::spawn(async { std::future::pending::<()>().await });
             ForwardEntry {
                 id,
-                kind: SshForwardKind::Local,
-                bind_host: "127.0.0.1".into(),
+                rule: SshForwardRule {
+                    kind: SshForwardKind::Local,
+                    bind_host: "127.0.0.1".into(),
+                    bind_port: port,
+                    target_host: "h".into(),
+                    target_port: 80,
+                    description: None,
+                    enabled: true,
+                },
                 bind_port: port,
-                requested_port: port,
-                target_host: "h".into(),
-                target_port: 80,
-                description: None,
                 status: Arc::new(Mutex::new(ForwardStatus::Listening)),
                 cancel: ForwardCancel::Task(task),
                 auto_local: false,
-                enabled: true,
             }
         };
         {
@@ -915,17 +881,19 @@ mod tests {
             });
             ForwardEntry {
                 id,
-                kind: SshForwardKind::Local,
-                bind_host: "127.0.0.1".into(),
+                rule: SshForwardRule {
+                    kind: SshForwardKind::Local,
+                    bind_host: "127.0.0.1".into(),
+                    bind_port: port,
+                    target_host: "h".into(),
+                    target_port: 80,
+                    description: None,
+                    enabled: true,
+                },
                 bind_port: port,
-                requested_port: port,
-                target_host: "h".into(),
-                target_port: 80,
-                description: None,
                 status: Arc::new(Mutex::new(ForwardStatus::Listening)),
                 cancel: ForwardCancel::Task(handle),
                 auto_local: false,
-                enabled: true,
             }
         }
 
@@ -978,17 +946,19 @@ mod tests {
         });
         let entry = ForwardEntry {
             id,
-            kind: SshForwardKind::Local,
-            bind_host: "127.0.0.1".into(),
+            rule: SshForwardRule {
+                kind: SshForwardKind::Local,
+                bind_host: "127.0.0.1".into(),
+                bind_port: port,
+                target_host: "127.0.0.1".into(),
+                target_port: 3000,
+                description: None,
+                enabled: true,
+            },
             bind_port: port,
-            requested_port: port,
-            target_host: "127.0.0.1".into(),
-            target_port: 3000,
-            description: None,
             status: Arc::new(Mutex::new(ForwardStatus::Listening)),
             cancel: ForwardCancel::Task(handle),
             auto_local: true,
-            enabled: true,
         };
         reg.owners
             .lock()
@@ -1039,17 +1009,19 @@ mod tests {
             .or_default()
             .push(ForwardEntry {
                 id,
-                kind,
-                bind_host: "127.0.0.1".into(),
+                rule: SshForwardRule {
+                    kind,
+                    bind_host: "127.0.0.1".into(),
+                    bind_port: port,
+                    target_host: "srv-b".into(),
+                    target_port: 80,
+                    description: None,
+                    enabled: false,
+                },
                 bind_port: port,
-                requested_port: port,
-                target_host: "srv-b".into(),
-                target_port: 80,
-                description: None,
                 status: disabled_status(),
                 cancel: ForwardCancel::None,
                 auto_local: false,
-                enabled: false,
             });
     }
 
@@ -1073,10 +1045,10 @@ mod tests {
             .unwrap();
         assert_eq!(list.len(), 1, "the forward is still listed");
         assert_eq!(list[0].id, 3);
-        assert!(!list[0].enabled);
+        assert!(!list[0].rule.enabled);
         assert_eq!(list[0].bind_port, port);
         assert_eq!(
-            (list[0].target_host.as_str(), list[0].target_port),
+            (list[0].rule.target_host.as_str(), list[0].rule.target_port),
             ("127.0.0.1", 3000)
         );
         assert!(matches!(list[0].status, ForwardStatus::Error(_)));
@@ -1124,7 +1096,7 @@ mod tests {
         assert!(err.contains(&port.to_string()), "{err}");
         assert!(err.contains("127.0.0.1:3000"), "names the holder: {err}");
         assert!(
-            !reg.list_host("host-a")[1].enabled,
+            !reg.list_host("host-a")[1].rule.enabled,
             "the refused forward stays off"
         );
 
@@ -1140,7 +1112,7 @@ mod tests {
             .await
             .unwrap();
         assert!(reg.enable_plan("host-a", 1).unwrap().is_some());
-        assert!(reg.list_host("host-a").iter().all(|m| !m.enabled));
+        assert!(reg.list_host("host-a").iter().all(|m| !m.rule.enabled));
 
         // Another owner's forwards are not this one's business.
         push_disabled(&reg, "host-b".to_string(), 0, SshForwardKind::Local, port);
@@ -1198,7 +1170,7 @@ mod tests {
         );
         assert!(matches!(leftover, ForwardCancel::None));
         let now = &reg.list_host("host-a")[0];
-        assert!(now.enabled);
+        assert!(now.rule.enabled);
         assert_eq!(now.bind_port, 42000);
         assert_eq!(now.status, ForwardStatus::Listening);
         assert!(

@@ -1,0 +1,21 @@
+{
+  "AGENT_KIND_AMP": "amp.svg",
+  "AGENT_KIND_ANTIGRAVITY": "antigravity.svg",
+  "AGENT_KIND_CLAUDE": "claude.svg",
+  "AGENT_KIND_CODEX": "codex.svg",
+  "AGENT_KIND_CODE_BUDDY": "codebuddy.svg",
+  "AGENT_KIND_COPILOT": "copilot.svg",
+  "AGENT_KIND_CRUSH": "crush.svg",
+  "AGENT_KIND_CURSOR": "cursor.svg",
+  "AGENT_KIND_DROID": "droid.svg",
+  "AGENT_KIND_GOOSE": "goose.svg",
+  "AGENT_KIND_GROK": "grok.svg",
+  "AGENT_KIND_KIMI": "kimi.svg",
+  "AGENT_KIND_OH_MY_PI": "omp.svg",
+  "AGENT_KIND_OPEN_CODE": "opencode.svg",
+  "AGENT_KIND_PI": "pi.svg",
+  "AGENT_KIND_QODER_CLI": "qodercli.svg",
+  "AGENT_KIND_QODER_CLI_CN": "qodercli.svg",
+  "AGENT_KIND_QWEN": "qwen.svg",
+  "AGENT_KIND_TRAE_CODE": "traecli.svg"
+}

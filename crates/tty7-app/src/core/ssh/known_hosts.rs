@@ -1,6 +1,10 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use russh::keys::ssh_key::{Algorithm, HashAlg, PublicKey};
+use serde::{Deserialize, Serialize};
+use tty7_common::config::{read_json, write_json};
+
+static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostKeyStatus {
@@ -23,380 +27,216 @@ pub enum HostKeyStatus {
     Revoked,
 }
 
-pub fn default_path() -> Option<PathBuf> {
-    super::home_dir().map(|h| h.join(".ssh").join("known_hosts"))
+#[derive(Serialize, Deserialize)]
+struct HostKey {
+    host: String,
+    port: u16,
+    #[serde(serialize_with = "serialize_key", deserialize_with = "deserialize_key")]
+    key: PublicKey,
+    revoked: bool,
 }
 
-pub fn host_token(host: &str, port: u16) -> String {
-    if port == 22 {
-        host.to_string()
-    } else {
-        format!("[{host}]:{port}")
-    }
+fn serialize_key<S: serde::Serializer>(key: &PublicKey, serializer: S) -> Result<S::Ok, S::Error> {
+    key.to_openssh()
+        .map_err(serde::ser::Error::custom)?
+        .serialize(serializer)
+}
+
+fn deserialize_key<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<PublicKey, D::Error> {
+    PublicKey::from_openssh(&String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+}
+
+fn path() -> std::io::Result<std::path::PathBuf> {
+    tty7_common::paths::config_path("ssh/host_keys.json")
+        .ok_or_else(|| std::io::Error::other("SSH trust directory is unavailable"))
 }
 
 pub fn check(host: &str, port: u16, key: &PublicKey) -> HostKeyStatus {
-    match default_path() {
-        Some(path) => check_in_file(&path, host, port, key),
-        None => HostKeyStatus::Unknown,
+    let entries = path().and_then(|path| Ok(read_json::<Vec<HostKey>>(&path)?.unwrap_or_default()));
+    match entries {
+        Ok(entries) => check_entries(&entries, host, port, key),
+        Err(error) => {
+            log::warn!("cannot read SSH trust records: {error}");
+            HostKeyStatus::Unknown
+        }
     }
 }
 
-pub fn check_in_file(path: &Path, host: &str, port: u16, key: &PublicKey) -> HostKeyStatus {
-    let contents = match std::fs::read_to_string(path) {
-        Ok(c) => c,
-        Err(_) => return HostKeyStatus::Unknown,
-    };
-    check_in_str(&contents, host, port, key)
-}
-
-pub fn check_in_str(contents: &str, host: &str, port: u16, key: &PublicKey) -> HostKeyStatus {
-    let token = host_token(host, port);
-    let our_alg = key.algorithm();
-
-    for line in contents.lines() {
-        let Some(entry) = KnownHostsLine::parse(line) else {
-            continue;
-        };
-        if entry.marker != Some(Marker::Revoked) || !entry.matches_host(&token) {
-            continue;
-        }
-        if let Some(stored) = entry.key() {
-            if &stored == key {
+fn check_entries(entries: &[HostKey], host: &str, port: u16, key: &PublicKey) -> HostKeyStatus {
+    let mut known = false;
+    let mut changed = None;
+    let mut other_algorithm = None;
+    for entry in entries
+        .iter()
+        .filter(|entry| entry.port == port && entry.host.eq_ignore_ascii_case(host))
+    {
+        if entry.revoked {
+            if entry.key.key_data() == key.key_data() {
                 return HostKeyStatus::Revoked;
             }
-        }
-    }
-
-    let mut changed: Option<String> = None;
-    let mut changed_other_alg: Option<String> = None;
-    for line in contents.lines() {
-        let Some(entry) = KnownHostsLine::parse(line) else {
-            continue;
-        };
-        if !entry.matches_host(&token) {
-            continue;
-        }
-        match entry.marker {
-            Some(Marker::CertAuthority) => continue,
-            Some(Marker::Revoked) => continue,
-            None => {
-                let Some(stored) = entry.key() else { continue };
-                let stored_alg = stored.algorithm();
-                if stored_alg != our_alg {
-                    if changed_other_alg.is_none() {
-                        changed_other_alg = Some(stored_alg.as_str().to_string());
-                    }
-                    continue;
-                }
-                if &stored == key {
-                    return HostKeyStatus::Known;
-                }
-                if changed.is_none() {
-                    changed = Some(fingerprint_sha256(&stored));
-                }
+        } else if entry.key.algorithm() == key.algorithm() {
+            if entry.key.key_data() == key.key_data() {
+                known = true;
+            } else if changed.is_none() {
+                changed = Some(fingerprint_sha256(&entry.key));
             }
+        } else if other_algorithm.is_none() {
+            other_algorithm = Some(entry.key.algorithm().as_str().to_string());
         }
     }
-
-    // A same-algorithm contradiction outranks everything else on file: the host
-    // has an entry that says this key is wrong, and no amount of other-algorithm
-    // company softens that.
-    if let Some(old_fingerprint_sha256) = changed {
-        return HostKeyStatus::Changed {
+    if known {
+        HostKeyStatus::Known
+    } else if let Some(old_fingerprint_sha256) = changed {
+        HostKeyStatus::Changed {
             old_fingerprint_sha256,
-        };
-    }
-    match changed_other_alg {
-        Some(known_algorithm) => HostKeyStatus::ChangedAlgorithm { known_algorithm },
-        None => HostKeyStatus::Unknown,
+        }
+    } else if let Some(known_algorithm) = other_algorithm {
+        HostKeyStatus::ChangedAlgorithm { known_algorithm }
+    } else {
+        HostKeyStatus::Unknown
     }
 }
 
-/// The host-key algorithms this host already has entries for, in file order.
-///
-/// Negotiation reads this so the algorithms already on file are offered first —
-/// see `connect::build_preferred`. Markers are skipped: a `@cert-authority` line
-/// names the authority's key rather than the host's, and a `@revoked` one names
-/// a key that would be refused, so neither predicts what the host will present.
 pub fn known_algorithms(host: &str, port: u16) -> Vec<Algorithm> {
-    match default_path() {
-        Some(path) => known_algorithms_in_file(&path, host, port),
-        None => Vec::new(),
-    }
-}
-
-pub fn known_algorithms_in_file(path: &Path, host: &str, port: u16) -> Vec<Algorithm> {
-    match std::fs::read_to_string(path) {
-        Ok(contents) => known_algorithms_in_str(&contents, host, port),
+    let entries = path().and_then(|path| Ok(read_json::<Vec<HostKey>>(&path)?.unwrap_or_default()));
+    match entries {
+        Ok(entries) => algorithms(&entries, host, port),
         Err(_) => Vec::new(),
     }
 }
 
-pub fn known_algorithms_in_str(contents: &str, host: &str, port: u16) -> Vec<Algorithm> {
-    let token = host_token(host, port);
-    let mut out: Vec<Algorithm> = Vec::new();
-    for line in contents.lines() {
-        let Some(entry) = KnownHostsLine::parse(line) else {
-            continue;
-        };
-        if entry.marker.is_some() || !entry.matches_host(&token) {
-            continue;
-        }
-        let Some(stored) = entry.key() else { continue };
-        let alg = stored.algorithm();
-        if !out.contains(&alg) {
-            out.push(alg);
+fn algorithms(entries: &[HostKey], host: &str, port: u16) -> Vec<Algorithm> {
+    let mut out = Vec::new();
+    for entry in entries.iter().filter(|entry| {
+        !entry.revoked && entry.port == port && entry.host.eq_ignore_ascii_case(host)
+    }) {
+        let algorithm = entry.key.algorithm();
+        if !out.contains(&algorithm) {
+            out.push(algorithm);
         }
     }
     out
 }
 
-pub fn append_trusted(host: &str, port: u16, key: &PublicKey) -> std::io::Result<()> {
-    let path = default_path().ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::NotFound, "no home dir for known_hosts")
-    })?;
-    append_trusted_to(&path, host, port, key)
+pub fn remember(host: &str, port: u16, key: &PublicKey) -> std::io::Result<()> {
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let path = path()?;
+    let mut entries = read_json::<Vec<HostKey>>(&path)?.unwrap_or_default();
+    remember_in(&mut entries, host, port, key);
+    write_json(&path, &entries, true)
 }
 
-pub fn append_trusted_to(
-    path: &Path,
-    host: &str,
-    port: u16,
-    key: &PublicKey,
-) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
-        }
-    }
-    let mut opts = std::fs::OpenOptions::new();
-    opts.create(true).append(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        opts.mode(0o600);
-    }
-    drop(opts.open(path)?);
-    russh::keys::known_hosts::learn_known_hosts_path(host, port, key, path)
-        .map_err(std::io::Error::other)
+fn remember_in(entries: &mut Vec<HostKey>, host: &str, port: u16, key: &PublicKey) {
+    // A replacement removes only this endpoint's superseded key algorithm.
+    // Revocations and keys of other algorithms remain in force.
+    entries.retain(|entry| {
+        entry.revoked
+            || entry.port != port
+            || !entry.host.eq_ignore_ascii_case(host)
+            || entry.key.algorithm() != key.algorithm()
+    });
+    entries.push(HostKey {
+        host: host.to_string(),
+        port,
+        key: key.clone(),
+        revoked: false,
+    });
 }
 
 pub fn fingerprint_sha256(key: &PublicKey) -> String {
     key.fingerprint(HashAlg::Sha256).to_string()
 }
 
-use crate::core::ssh::KnownHostId;
-
-pub fn delete_in_file(path: &Path, id: &KnownHostId) -> std::io::Result<()> {
-    let contents = match std::fs::read_to_string(path) {
-        Ok(c) => c,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e),
-    };
-    let (new_contents, removed) = delete_in_str(&contents, id);
-    if !removed {
+pub(super) fn import(
+    source: &Path,
+    profiles: &[super::profile::SshProfile],
+) -> std::io::Result<()> {
+    if profiles.is_empty() {
         return Ok(());
     }
-    let tmp = path.with_extension("tty7-tmp");
-    std::fs::write(&tmp, new_contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-    }
-    std::fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
-}
-
-pub fn delete_in_str(contents: &str, id: &KnownHostId) -> (String, bool) {
-    let mut out = String::with_capacity(contents.len());
-    let mut removed = false;
-    for segment in contents.split_inclusive('\n') {
-        if !removed {
-            let line = segment.trim_end_matches(['\n', '\r']);
-            if let Some(entry) = KnownHostsLine::parse(line) {
-                if entry.hosts == id.host
-                    && entry.keytype == id.key_type
-                    && entry.keyblob == id.keyblob
-                {
-                    removed = true;
-                    continue;
-                }
-            }
-        }
-        out.push_str(segment);
-    }
-    (out, removed)
-}
-
-/// Drop the lines `key` replaces before it is appended for `host`.
-///
-/// Appending on its own is not enough when the user overrides a *changed* key:
-/// `check_in_str` answers `Known` on any same-algorithm match, so the line the
-/// new key contradicts — the one the user just decided was wrong, and which in
-/// the case the warning exists for is an attacker's — would go on being trusted
-/// forever, with no warning ever shown again. OpenSSH rewrites the file for the
-/// same reason.
-///
-/// A no-op for a host that was merely unknown, which by definition has no
-/// same-algorithm line to drop.
-pub fn forget_superseded(host: &str, port: u16, key: &PublicKey) -> std::io::Result<()> {
-    match default_path() {
-        Some(path) => forget_superseded_in_file(&path, host, port, key),
-        None => Ok(()),
-    }
-}
-
-pub fn forget_superseded_in_file(
-    path: &Path,
-    host: &str,
-    port: u16,
-    key: &PublicKey,
-) -> std::io::Result<()> {
-    let contents = match std::fs::read_to_string(path) {
-        Ok(c) => c,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e),
+    let contents = match std::fs::read_to_string(source) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
     };
-    for id in superseded_ids_in_str(&contents, host, port, key) {
-        delete_in_file(path, &id)?;
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let path = path()?;
+    let mut entries = read_json::<Vec<HostKey>>(&path)?.unwrap_or_default();
+    // A newly imported alias can name an endpoint tty7 already knows.
+    let imported: Vec<_> = imported_entries(&contents, profiles)
+        .into_iter()
+        .filter(|entry| {
+            !entries.iter().any(|known| {
+                known.port == entry.port && known.host.eq_ignore_ascii_case(&entry.host)
+            })
+        })
+        .collect();
+    if !imported.is_empty() {
+        entries.extend(imported);
+        write_json(&path, &entries, true)?;
     }
     Ok(())
 }
 
-pub fn superseded_ids_in_str(
-    contents: &str,
-    host: &str,
-    port: u16,
-    key: &PublicKey,
-) -> Vec<KnownHostId> {
-    let token = host_token(host, port);
-    let our_alg = key.algorithm();
-    let mut out = Vec::new();
-    for line in contents.lines() {
-        let Some(entry) = KnownHostsLine::parse(line) else {
-            continue;
-        };
-        // Only a plain line for this one host: a `@revoked` line is a standing
-        // refusal that an override of a different key must not lift, and a glob
-        // or a comma list also speaks for hosts nobody is connecting to — the
-        // rest of `*.example.com` should not be forgotten because one machine
-        // behind it rotated its key.
-        if entry.marker.is_some() || !entry.names_only_host(&token) {
+fn imported_entries(contents: &str, profiles: &[super::profile::SshProfile]) -> Vec<HostKey> {
+    use hmac::{KeyInit as _, Mac as _};
+    use russh::keys::ssh_key::known_hosts::{HostPatterns, KnownHosts, Marker};
+
+    let mut out: Vec<HostKey> = Vec::new();
+    for entry in KnownHosts::new(contents).filter_map(Result::ok) {
+        if entry.marker() == Some(&Marker::CertAuthority) {
             continue;
         }
-        let Some(stored) = entry.key() else { continue };
-        if stored.algorithm() != our_alg || &stored == key {
-            continue;
+        for profile in profiles {
+            let token = if profile.port == 22 {
+                profile.host.clone()
+            } else {
+                format!("[{}]:{}", profile.host, profile.port)
+            };
+            let matched = match entry.host_patterns() {
+                HostPatterns::HashedName { salt, hash } => {
+                    hmac::Hmac::<sha1::Sha1>::new_from_slice(salt).is_ok_and(|mac| {
+                        mac.chain_update(token.as_bytes())
+                            .verify_slice(hash)
+                            .is_ok()
+                    })
+                }
+                HostPatterns::Patterns(patterns) => {
+                    let mut matched = false;
+                    for pattern in patterns {
+                        if let Some(excluded) = pattern.strip_prefix('!') {
+                            if host_glob_matches(excluded, &token) {
+                                matched = false;
+                                break;
+                            }
+                        } else if host_glob_matches(pattern, &token) {
+                            matched = true;
+                        }
+                    }
+                    matched
+                }
+            };
+            let revoked = entry.marker() == Some(&Marker::Revoked);
+            if matched
+                && !out.iter().any(|known| {
+                    known.port == profile.port
+                        && known.host.eq_ignore_ascii_case(&profile.host)
+                        && known.key.key_data() == entry.public_key().key_data()
+                        && known.revoked == revoked
+                })
+            {
+                out.push(HostKey {
+                    host: profile.host.clone(),
+                    port: profile.port,
+                    key: entry.public_key().clone(),
+                    revoked,
+                });
+            }
         }
-        out.push(KnownHostId {
-            host: entry.hosts.to_string(),
-            key_type: entry.keytype.to_string(),
-            keyblob: entry.keyblob.to_string(),
-        });
     }
     out
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Marker {
-    CertAuthority,
-    Revoked,
-}
-
-struct KnownHostsLine<'a> {
-    marker: Option<Marker>,
-    hosts: &'a str,
-    keytype: &'a str,
-    keyblob: &'a str,
-}
-
-impl<'a> KnownHostsLine<'a> {
-    fn parse(line: &'a str) -> Option<Self> {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            return None;
-        }
-        let mut rest = line;
-        let mut marker = None;
-        if let Some(after) = rest.strip_prefix('@') {
-            let (m, tail) = after.split_once(char::is_whitespace)?;
-            marker = Some(match m {
-                "cert-authority" => Marker::CertAuthority,
-                "revoked" => Marker::Revoked,
-                _ => return None,
-            });
-            rest = tail.trim_start();
-        }
-        let (hosts, tail) = rest.split_once(char::is_whitespace)?;
-        let tail = tail.trim_start();
-        let (keytype, keyblob) = tail.split_once(char::is_whitespace)?;
-        let keyblob = keyblob.split_whitespace().next().unwrap_or(keyblob);
-        Some(Self {
-            marker,
-            hosts,
-            keytype,
-            keyblob,
-        })
-    }
-
-    fn key(&self) -> Option<PublicKey> {
-        PublicKey::from_openssh(&format!("{} {}", self.keytype, self.keyblob)).ok()
-    }
-
-    /// Whether this line's host field names `token` and nothing else.
-    ///
-    /// `matches_host` is the right question for "does this entry apply here";
-    /// this is the stricter one to ask before *deleting* a line, because a glob
-    /// or a comma list carries other hosts with it. A hashed pattern names
-    /// exactly one token, so it passes.
-    fn names_only_host(&self, token: &str) -> bool {
-        if self.hosts.contains(',') {
-            return false;
-        }
-        let pattern = self.hosts.trim();
-        match pattern.strip_prefix("|1|") {
-            Some(hashed) => hashed_host_matches(hashed, token),
-            None => {
-                !pattern
-                    .as_bytes()
-                    .iter()
-                    .any(|&b| b == b'*' || b == b'?' || b == b'!')
-                    && pattern.eq_ignore_ascii_case(token)
-            }
-        }
-    }
-
-    fn matches_host(&self, token: &str) -> bool {
-        let mut matched = false;
-        for pattern in self.hosts.split(',') {
-            let pattern = pattern.trim();
-            if pattern.is_empty() {
-                continue;
-            }
-            let (negated, pat) = match pattern.strip_prefix('!') {
-                Some(rest) => (true, rest),
-                None => (false, pattern),
-            };
-            let hit = if let Some(hashed) = pat.strip_prefix("|1|") {
-                hashed_host_matches(hashed, token)
-            } else {
-                host_glob_matches(pat, token)
-            };
-            if hit {
-                if negated {
-                    return false;
-                }
-                matched = true;
-            }
-        }
-        matched
-    }
 }
 
 fn host_glob_matches(pattern: &str, token: &str) -> bool {
@@ -432,36 +272,23 @@ fn glob_match(pattern: &[u8], text: &[u8]) -> bool {
     p == pattern.len()
 }
 
-fn hashed_host_matches(hashed: &str, token: &str) -> bool {
-    use base64::Engine as _;
-    use hmac::{KeyInit as _, Mac as _};
-    let Some((salt, hash)) = hashed.split_once('|') else {
-        return false;
-    };
-    let (Ok(salt), Ok(hash)) = (
-        base64::engine::general_purpose::STANDARD.decode(salt),
-        base64::engine::general_purpose::STANDARD.decode(hash),
-    ) else {
-        return false;
-    };
-    let Ok(mac) = hmac::Hmac::<sha1::Sha1>::new_from_slice(&salt) else {
-        return false;
-    };
-    mac.chain_update(token.as_bytes())
-        .verify_slice(&hash)
-        .is_ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn host_token_brackets_only_non_default_ports() {
-        assert_eq!(host_token("example.com", 22), "example.com");
-        assert_eq!(host_token("example.com", 2222), "[example.com]:2222");
+    fn check_in_str(contents: &str, host: &str, port: u16, key: &PublicKey) -> HostKeyStatus {
+        let mut profile = super::super::profile::SshProfile::new("test");
+        profile.host = host.to_string();
+        profile.port = port;
+        check_entries(&imported_entries(contents, &[profile]), host, port, key)
     }
 
+    fn known_algorithms_in_str(contents: &str, host: &str, port: u16) -> Vec<Algorithm> {
+        let mut profile = super::super::profile::SshProfile::new("test");
+        profile.host = host.to_string();
+        profile.port = port;
+        algorithms(&imported_entries(contents, &[profile]), host, port)
+    }
     const KEY_A: &str =
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPXO/kBX63iuiTczoR6uNdl3wAFK7tGWz70jCKkKlw5r";
     const KEY_B: &str =
@@ -636,22 +463,57 @@ mod tests {
     }
 
     #[test]
-    fn append_preserves_existing_lines_and_adds_one() {
-        let dir = std::env::temp_dir().join(format!("tty7-kh-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("known_hosts");
-        std::fs::write(&path, format!("first.com {KEY_B}")).unwrap();
-
-        let ka = key(KEY_A);
-        append_trusted_to(&path, "example.com", 2222, &ka).unwrap();
-
-        let contents = std::fs::read_to_string(&path).unwrap();
-        assert!(contents.contains(&format!("first.com {KEY_B}")));
+    fn remembering_preserves_other_hosts_and_replaces_the_old_key() {
+        let mut entries = vec![
+            HostKey {
+                host: "other.com".into(),
+                port: 22,
+                key: key(KEY_A),
+                revoked: false,
+            },
+            HostKey {
+                host: "example.com".into(),
+                port: 22,
+                key: key(KEY_A),
+                revoked: false,
+            },
+            HostKey {
+                host: "example.com".into(),
+                port: 22,
+                key: key(KEY_ECDSA),
+                revoked: false,
+            },
+            HostKey {
+                host: "example.com".into(),
+                port: 22,
+                key: key(KEY_A),
+                revoked: true,
+            },
+        ];
+        remember_in(&mut entries, "example.com", 22, &key(KEY_B));
+        let json = serde_json::to_string(&entries).unwrap();
+        let entries: Vec<HostKey> = serde_json::from_str(&json).unwrap();
         assert_eq!(
-            check_in_str(&contents, "example.com", 2222, &ka),
+            check_entries(&entries, "other.com", 22, &key(KEY_A)),
             HostKeyStatus::Known
         );
-        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(
+            check_entries(&entries, "example.com", 22, &key(KEY_B)),
+            HostKeyStatus::Known
+        );
+        assert_eq!(
+            check_entries(&entries, "example.com", 22, &key(KEY_A)),
+            HostKeyStatus::Revoked
+        );
+        assert_eq!(
+            check_entries(&entries, "example.com", 22, &key(KEY_ECDSA)),
+            HostKeyStatus::Known
+        );
+        assert!(
+            !entries.iter().any(|entry| entry.host == "example.com"
+                && !entry.revoked
+                && entry.key == key(KEY_A))
+        );
     }
 
     #[test]
@@ -716,91 +578,6 @@ mod tests {
             check_in_str(&file, "10.0.0.5", 22, &ka),
             HostKeyStatus::Known
         );
-    }
-
-    #[test]
-    fn delete_removes_only_the_matching_entry_byte_for_byte() {
-        let contents =
-            format!("# my hosts\r\nkeep.example.com {KEY_B}\n\ndrop.example.com {KEY_A}");
-        let target = KnownHostId {
-            host: "drop.example.com".into(),
-            key_type: "ssh-ed25519".into(),
-            keyblob: KEY_A.split_whitespace().nth(1).unwrap().into(),
-        };
-        let (after, removed) = delete_in_str(&contents, &target);
-        assert!(removed);
-        let expected = format!("# my hosts\r\nkeep.example.com {KEY_B}\n\n");
-        assert_eq!(after, expected);
-        let ka = key(KEY_A);
-        assert_eq!(
-            check_in_str(&after, "drop.example.com", 22, &ka),
-            HostKeyStatus::Unknown
-        );
-    }
-
-    #[test]
-    fn delete_of_absent_entry_is_a_noop() {
-        let contents = format!("keep.example.com {KEY_B}\n");
-        let missing = KnownHostId {
-            host: "nope.example.com".into(),
-            key_type: "ssh-ed25519".into(),
-            keyblob: "AAAA".into(),
-        };
-        let (after, removed) = delete_in_str(&contents, &missing);
-        assert!(!removed);
-        assert_eq!(after, contents);
-    }
-
-    /// Overriding a changed key used to append and leave the old line in
-    /// place, and `check_in_str` answers `Known` on any same-algorithm match —
-    /// so the key the user had just refused stayed trusted, silently, forever.
-    #[test]
-    fn overriding_a_changed_key_stops_trusting_the_one_it_replaces() {
-        let dir = std::env::temp_dir().join(format!("tty7-kh-supersede-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("known_hosts");
-        std::fs::write(&path, format!("example.com {KEY_A}\n")).unwrap();
-
-        let kb = key(KEY_B);
-        forget_superseded_in_file(&path, "example.com", 22, &kb).unwrap();
-        append_trusted_to(&path, "example.com", 22, &kb).unwrap();
-
-        let contents = std::fs::read_to_string(&path).unwrap();
-        assert!(
-            !contents.contains(KEY_A.split_whitespace().nth(1).unwrap()),
-            "the superseded key is still on file: {contents}"
-        );
-        assert_eq!(
-            check_in_str(&contents, "example.com", 22, &kb),
-            HostKeyStatus::Known
-        );
-        assert!(matches!(
-            check_in_str(&contents, "example.com", 22, &key(KEY_A)),
-            HostKeyStatus::Changed { .. }
-        ));
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn nothing_is_superseded_by_a_key_of_another_algorithm_or_another_host() {
-        let file = format!("example.com {KEY_A}\nother.com {KEY_B}\n");
-        assert!(superseded_ids_in_str(&file, "example.com", 22, &key(KEY_ECDSA)).is_empty());
-        assert!(superseded_ids_in_str(&file, "example.com", 22, &key(KEY_A)).is_empty());
-        assert_eq!(
-            superseded_ids_in_str(&file, "example.com", 22, &key(KEY_B)).len(),
-            1
-        );
-    }
-
-    /// A wildcard or comma-list line speaks for hosts nobody is connecting to,
-    /// and a `@revoked` line is a standing refusal — one host's override must
-    /// not quietly drop either.
-    #[test]
-    fn superseding_never_touches_a_shared_or_revoked_line() {
-        let file = format!(
-            "*.example.com {KEY_A}\nweb.example.com,db.example.com {KEY_A}\n@revoked web.example.com {KEY_A}\n"
-        );
-        assert!(superseded_ids_in_str(&file, "web.example.com", 22, &key(KEY_B)).is_empty());
     }
 
     #[test]

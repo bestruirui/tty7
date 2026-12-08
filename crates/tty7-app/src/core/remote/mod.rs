@@ -1,6 +1,8 @@
 use std::io;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use tty7_common::shell_quote::{Quoting, quote_literal};
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct InstallRequest {
     pub host: String,
@@ -132,7 +134,6 @@ mod deploy;
 pub(crate) mod route;
 pub use tty7_common::checksums;
 pub use tty7_common::download;
-mod bundled;
 pub mod windows_host;
 
 pub use asset::{RemotePaths, RemotePlatform, UnsupportedTarget};
@@ -205,48 +206,6 @@ pub trait ServerBinarySource: Send + Sync {
     }
 }
 
-pub struct BundledOrRelease<'a> {
-    pub fetch: &'a dyn AssetFetcher,
-    pub bundled: bundled::BundledServerBinary,
-}
-
-impl<'a> BundledOrRelease<'a> {
-    /// Prefer a server binary shipped next to the client executable (see
-    /// `bundled::BundledServerBinary::discover`), falling back to the GitHub release
-    /// download when no matching bundled asset is present.
-    pub fn discover(fetch: &'a dyn AssetFetcher) -> Self {
-        Self {
-            fetch,
-            bundled: bundled::BundledServerBinary::discover(),
-        }
-    }
-}
-
-impl ServerBinarySource for BundledOrRelease<'_> {
-    fn load(&self, version: &str, asset: &'static str) -> Result<LoadedBinary, InstallError> {
-        self.load_with_progress(version, asset, &|_, _| {})
-    }
-
-    fn load_with_progress(
-        &self,
-        version: &str,
-        asset: &'static str,
-        on_progress: &dyn Fn(u64, Option<u64>),
-    ) -> Result<LoadedBinary, InstallError> {
-        match self.bundled.load(version, asset) {
-            Ok(binary) => Ok(binary),
-            Err(InstallError::MissingBundled { .. }) if !cfg!(debug_assertions) => {
-                ReleaseDownload { fetch: self.fetch }.load_with_progress(
-                    version,
-                    asset,
-                    on_progress,
-                )
-            }
-            Err(error) => Err(error),
-        }
-    }
-}
-
 pub struct ReleaseDownload<'a> {
     pub fetch: &'a dyn AssetFetcher,
 }
@@ -303,10 +262,6 @@ pub enum InstallError {
         reason: String,
     },
     Checksum(ChecksumError),
-    MissingBundled {
-        asset: &'static str,
-        searched: Vec<String>,
-    },
     Declined {
         host: String,
         path: String,
@@ -338,15 +293,6 @@ impl std::fmt::Display for InstallError {
                 write!(f, "could not download {url}: {reason}")
             }
             Self::Checksum(e) => write!(f, "{e}"),
-            Self::MissingBundled { asset, searched } => write!(
-                f,
-                "server binary `{asset}` was not found in {}",
-                if searched.is_empty() {
-                    "any known location".to_string()
-                } else {
-                    searched.join(", ")
-                }
-            ),
             Self::Declined { host, path } => write!(
                 f,
                 "installing tty7-server at {path} on {host} was not confirmed; nothing was written"
@@ -369,9 +315,9 @@ impl std::error::Error for InstallError {}
 impl From<InstallError> for io::Error {
     fn from(e: InstallError) -> io::Error {
         let kind = match &e {
-            InstallError::Unsupported(_)
-            | InstallError::MissingBundled { .. }
-            | InstallError::NoServerToRestart { .. } => io::ErrorKind::Unsupported,
+            InstallError::Unsupported(_) | InstallError::NoServerToRestart { .. } => {
+                io::ErrorKind::Unsupported
+            }
             InstallError::Declined { .. } => io::ErrorKind::PermissionDenied,
             InstallError::Checksum(_) => io::ErrorKind::InvalidData,
             InstallError::Launch { .. } => io::ErrorKind::TimedOut,
@@ -447,11 +393,6 @@ impl<'a> Installer<'a> {
 
     /// The platform the probe found has to be the one SFTP is serving, or the
     /// binary would land where the shell running it cannot see it.
-    ///
-    /// The case this exists for is a Windows host whose OpenSSH `DefaultShell`
-    /// is WSL's `bash.exe`: `uname` answers Linux, while SFTP is Windows's and
-    /// writes to `C:\`. Installing a Linux server at `/C:/Users/…` would leave a
-    /// file no Linux path reaches.
     fn check_platform(&self, detected: RemotePlatform, home: &str) -> Result<(), InstallError> {
         let served = RemotePlatform::of_sftp_home(home);
         if detected == served {
@@ -481,36 +422,11 @@ impl<'a> Installer<'a> {
         let home = self.ops.home_dir().map_err(InstallError::NoHome)?;
         self.check_platform(platform, &home)?;
         let paths = asset::remote_paths_on(platform, &home);
-        let runtime_path = format!("{home}/{}/runtime.json", tty7_common::paths::CONFIG_SUBDIR);
-        let running = if self
-            .ops
-            .stat(&runtime_path)
-            .map_err(|reason| InstallError::Launch { reason })?
-            .is_some()
-        {
-            let output = self
-                .ops
-                .run(&runtime_file_command(platform))
-                .map_err(|reason| InstallError::Launch { reason })?;
-            if !output.success() {
-                return Err(InstallError::Launch {
-                    reason: output.failure_reason(),
-                });
-            }
-            let runtime: tty7_common::config::ServerRuntime = serde_json::from_str(&output.stdout)
-                .map_err(|error| InstallError::Launch {
-                    reason: error.to_string(),
-                })?;
-            if runtime.port.is_some() && runtime.token.is_some() {
-                runtime
-                    .pid
-                    .and_then(|pid| self.running_server_exe(platform, pid))
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+        let running = read_server_runtime(self.ops, platform, &home)
+            .map_err(|error| InstallError::Launch {
+                reason: error.to_string(),
+            })?
+            .and_then(|(pid, _, _)| self.running_server_exe(platform, pid));
         self.install(asset, &paths, running.as_deref())?;
         install_progress().report(&self.host, InstallPhase::Restarting);
         self.launch_daemon(&paths)?;
@@ -674,7 +590,10 @@ impl<'a> Installer<'a> {
 
     fn launch_daemon(&self, paths: &RemotePaths) -> Result<(), InstallError> {
         let command = match paths.platform {
-            RemotePlatform::Unix => format!("{} --daemon", shell_quote(&paths.binary)),
+            RemotePlatform::Unix => format!(
+                "{} --daemon",
+                quote_literal(&paths.binary, Quoting::PosixOrFish)
+            ),
             RemotePlatform::Windows => windows_host::launch_command(&paths.binary),
         };
         let output = self
@@ -708,7 +627,7 @@ impl<'a> Installer<'a> {
     fn stop_daemon(&self, paths: &RemotePaths, exe: &str) -> Result<(), InstallError> {
         install_progress().report(&self.host, InstallPhase::Restarting);
         let stop = match paths.platform {
-            RemotePlatform::Unix => format!("{} --stop", shell_quote(exe)),
+            RemotePlatform::Unix => format!("{} --stop", quote_literal(exe, Quoting::PosixOrFish)),
             RemotePlatform::Windows => windows_host::stop_command(exe),
         };
         let output = self
@@ -765,29 +684,6 @@ fn moved_aside(binary: &str) -> String {
     format!("{dir}/.{name}.{}{MOVED_ASIDE_SUFFIX}", &id[..12])
 }
 
-/// One word, read back byte for byte by a POSIX shell *and* by fish.
-///
-/// The two agree on single quotes except for the backslash: POSIX keeps it
-/// literal, fish reads `\'` and `\\` inside quotes as escapes. Any backslash
-/// that ends up next to a quote — which is every quote this function has
-/// already escaped, once a quoted script is quoted again for `sh -c` — then
-/// either swallows the closing quote or loses itself. So a backslash never sits
-/// inside the quotes: it is closed out and written as `\\`, which both read as
-/// one backslash.
-pub(crate) fn shell_quote(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('\'');
-    for c in s.chars() {
-        match c {
-            '\'' => out.push_str(r"'\''"),
-            '\\' => out.push_str(r"'\\'"),
-            c => out.push(c),
-        }
-    }
-    out.push('\'');
-    out
-}
-
 /// `script` as a command line any login shell hands to `sh`.
 ///
 /// What `exec` sends over SSH is parsed by the user's login shell before
@@ -797,33 +693,53 @@ pub(crate) fn shell_quote(s: &str) -> String {
 /// daemon nobody started. Every script past a single plain command goes out
 /// through this.
 pub(crate) fn under_sh(script: &str) -> String {
-    format!("sh -c {}", shell_quote(script))
+    format!("sh -c {}", quote_literal(script, Quoting::PosixOrFish))
 }
 
 pub fn server_endpoint(
     conn: &Arc<SshConnection>,
     home: &str,
 ) -> io::Result<Option<(u16, uuid::Uuid)>> {
-    let path = format!("{home}/{}/runtime.json", tty7_common::paths::CONFIG_SUBDIR);
-    if conn.stat(&path).map_err(io::Error::other)?.is_none() {
+    let platform = RemotePlatform::of_sftp_home(home);
+    let Some((pid, port, token)) = read_server_runtime(conn, platform, home)? else {
+        return Ok(None);
+    };
+    let command = match platform {
+        RemotePlatform::Unix => under_sh(&running_exe_command(pid)),
+        RemotePlatform::Windows => windows_host::running_exe_command(pid),
+    };
+    let output = conn.run(&command).map_err(io::Error::other)?;
+    if !output.success() || output.stdout.trim().is_empty() {
         return Ok(None);
     }
-    let output = conn
-        .run(&runtime_file_command(RemotePlatform::of_sftp_home(home)))
-        .map_err(io::Error::other)?;
-    if !output.success() {
-        return Err(io::Error::other(output.failure_reason()));
-    }
-    parse_endpoint(&output.stdout)
+    Ok(Some((port, token)))
 }
 
-fn parse_endpoint(value: &str) -> io::Result<Option<(u16, uuid::Uuid)>> {
-    let runtime: tty7_common::config::ServerRuntime = serde_json::from_str(value)
+fn read_server_runtime(
+    ops: &dyn RemoteOps,
+    platform: RemotePlatform,
+    home: &str,
+) -> io::Result<Option<(u32, u16, uuid::Uuid)>> {
+    let path = format!("{home}/{}/runtime.json", tty7_common::paths::CONFIG_SUBDIR);
+    if ops.stat(&path).map_err(io::Error::other)?.is_none() {
+        return Ok(None);
+    }
+    let output = ops
+        .run(&runtime_file_command(platform))
+        .map_err(io::Error::other)?;
+    if !output.success() {
+        // Shutdown can remove the file between the stat and the read.
+        if ops.stat(&path).map_err(io::Error::other)?.is_none() {
+            return Ok(None);
+        }
+        return Err(io::Error::other(output.failure_reason()));
+    }
+    let runtime: tty7_common::config::ServerRuntime = serde_json::from_str(&output.stdout)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    Ok(runtime
-        .port
-        .zip(runtime.token)
-        .map(|(port, token)| (port.get(), token)))
+    Ok(match (runtime.pid, runtime.port, runtime.token) {
+        (Some(pid), Some(port), Some(token)) => Some((pid, port.get(), token)),
+        _ => None,
+    })
 }
 
 fn runtime_file_command(platform: RemotePlatform) -> String {

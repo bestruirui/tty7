@@ -1,19 +1,5 @@
-//! The COM class Windows activates when a tty7 toast is clicked.
-//!
-//! An unpackaged app has two ways to hear about a click. The `Activated` event
-//! on a `ToastNotification` only fires while that very object is alive in the
-//! process that showed it, and in practice only for the on-screen popup. A
-//! toast clicked later from notification history (Action Center) goes the
-//! other way: the shell looks up the `ToastActivatorCLSID` on the shortcut
-//! that carries our AUMID and calls `INotificationActivationCallback::Activate`
-//! on that class — in the running tty7 if it has registered a class object,
-//! otherwise by launching the `LocalServer32` command `core::aumid` registers.
-//! Without this class, such a click did nothing at all (#1179).
-//!
-//! The toast's `launch` attribute arrives as `invokedArgs`. It is the same
-//! pid-checked identifier macOS uses, so a click on a toast from an earlier
-//! process — the only kind a launch made by COM can receive — brings tty7
-//! forward without guessing at a pane.
+//! Receives Windows notification clicks through the registered COM activator.
+//! The toast's `launch` argument identifies the terminal pane by its UUID.
 
 use windows::Win32::Foundation::{BOOL, CLASS_E_NOAGGREGATION, E_POINTER};
 use windows::Win32::System::Com::{
@@ -25,6 +11,9 @@ use windows::Win32::UI::Notifications::{
     NOTIFICATION_USER_INPUT_DATA,
 };
 use windows::core::{GUID, IUnknown, Interface, PCWSTR, implement};
+
+pub(crate) const TOAST_ACTIVATOR_CLSID: windows::core::GUID =
+    windows::core::GUID::from_u128(0x4E1F6381_E90B_4BED_9156_A9013F718FE6);
 
 /// Register the class object for this process. Idempotent; never blocks.
 ///
@@ -39,13 +28,16 @@ pub(crate) fn start() {
             .name("tty7-toast-activator".into())
             .spawn(|| {
                 // SAFETY: plain COM initialization of this new thread.
-                let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                if let Err(error) = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok() {
+                    log::warn!("failed to initialize notification activator: {error}");
+                    return;
+                }
                 let factory: IClassFactory = Factory.into();
                 // SAFETY: the CLSID is a live constant and `factory` a valid
                 // class object; COM holds its own reference from here on.
                 let registered = unsafe {
                     CoRegisterClassObject(
-                        &crate::core::aumid::TOAST_ACTIVATOR_CLSID,
+                        &TOAST_ACTIVATOR_CLSID,
                         &factory,
                         CLSCTX_LOCAL_SERVER,
                         REGCLS_MULTIPLEUSE,

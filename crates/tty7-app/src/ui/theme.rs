@@ -742,19 +742,6 @@ pub(crate) fn apply_theme(mut window: Option<&mut Window>, cx: &mut App) {
         refresh_system_appearance(cx);
     }
     let theme = presets::by_id(cx, &effective_preset_id(cx));
-    if let Some(client) = crate::ui::local_link::LocalLink::client(cx) {
-        let dark = theme.dark;
-        crate::core::server::runtime().spawn(async move {
-            if let Err(error) = client
-                .rpc
-                .clone()
-                .set_appearance(tty7_client::v1::SetAppearanceRequest { dark: Some(dark) })
-                .await
-            {
-                log::debug!("appearance update failed: {error}");
-            }
-        });
-    }
     let config = cx.global::<Config>();
     let mode = if theme.dark {
         ThemeMode::Dark
@@ -776,7 +763,7 @@ pub(crate) fn apply_theme(mut window: Option<&mut Window>, cx: &mut App) {
     let surfaces = theme.surfaces();
     let sem = theme.semantics();
     let interaction = theme.interactions();
-    let active = theme.active_palette(config.theme_legible_palette);
+    let active = theme.active_palette();
 
     let backdrop = config.window_backdrop;
     let ui_font_family = config.ui_font_family.clone();

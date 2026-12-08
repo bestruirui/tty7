@@ -7,7 +7,7 @@ use gpui::{
 };
 
 use crate::core::keychain::{CredentialStore as _, OsCredentialStore};
-use crate::core::ssh::{AuthPromptKind, AuthResponse, KiPrompt};
+use crate::core::ssh::{AuthPromptKind, AuthResponse};
 
 use super::app::Tty7App;
 use super::dialog::{self, Tone};
@@ -31,41 +31,10 @@ pub(crate) struct PromptEndpoint {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum PromptModel {
-    Password {
-        user: String,
-        host: String,
-        port: u16,
-        rejected: bool,
-    },
-    KeyPassphrase {
-        key_path: String,
-        comment: String,
-        rejected: bool,
-    },
-    KeyboardInteractive {
-        name: String,
-        instructions: String,
-        prompts: Vec<KiPrompt>,
-        endpoint: PromptEndpoint,
-        stored_rejected: bool,
-    },
-    HostKeyUnknown {
-        host: String,
-        port: u16,
-        algorithm: String,
-        fingerprint: String,
-        /// Set when the host is already on file under some other algorithm, so
-        /// the sheet can say why a known host is offering an unseen key.
-        previously_known_as: Option<String>,
-    },
-    HostKeyChanged {
-        host: String,
-        port: u16,
-        algorithm: String,
-        fingerprint: String,
-        old_fingerprint: String,
-    },
+pub(crate) struct PromptModel {
+    kind: AuthPromptKind,
+    endpoint: PromptEndpoint,
+    auto_supplied_password: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,70 +66,23 @@ impl PromptModel {
         endpoint: PromptEndpoint,
         auto_supplied_password: bool,
     ) -> Option<PromptModel> {
-        Some(match kind {
-            AuthPromptKind::Password { user, host } => PromptModel::Password {
-                user,
-                host,
-                port: endpoint.port,
-                rejected: auto_supplied_password,
-            },
-            AuthPromptKind::KeyPassphrase {
-                key_path,
-                comment,
-                rejected,
-            } => PromptModel::KeyPassphrase {
-                key_path,
-                comment,
-                rejected,
-            },
-            AuthPromptKind::KeyboardInteractive {
-                name,
-                instructions,
-                prompts,
-                stored_rejected,
-            } => PromptModel::KeyboardInteractive {
-                name,
-                instructions,
-                prompts,
-                endpoint,
-                stored_rejected,
-            },
-            AuthPromptKind::HostKeyUnknown {
-                host,
-                port,
-                algorithm,
-                fingerprint_sha256,
-                previously_known_as,
-            } => PromptModel::HostKeyUnknown {
-                host,
-                port,
-                algorithm,
-                fingerprint: fingerprint_sha256,
-                previously_known_as,
-            },
-            AuthPromptKind::HostKeyChanged {
-                host,
-                port,
-                algorithm,
-                fingerprint_sha256,
-                old_fingerprint_sha256,
-            } => PromptModel::HostKeyChanged {
-                host,
-                port,
-                algorithm,
-                fingerprint: fingerprint_sha256,
-                old_fingerprint: old_fingerprint_sha256,
-            },
-            AuthPromptKind::Banner { .. } => return None,
+        if matches!(kind, AuthPromptKind::Banner { .. }) {
+            return None;
+        }
+        Some(Self {
+            kind,
+            endpoint,
+            auto_supplied_password,
         })
     }
 
     fn input_count(&self) -> usize {
-        match self {
-            PromptModel::Password { .. } | PromptModel::KeyPassphrase { .. } => 1,
-            PromptModel::KeyboardInteractive { prompts, .. } => prompts.len(),
-            PromptModel::HostKeyUnknown { .. } => 0,
-            PromptModel::HostKeyChanged { .. } => 1,
+        match &self.kind {
+            AuthPromptKind::Banner { .. } => unreachable!(),
+            AuthPromptKind::Password { .. } | AuthPromptKind::KeyPassphrase { .. } => 1,
+            AuthPromptKind::KeyboardInteractive { prompts, .. } => prompts.len(),
+            AuthPromptKind::HostKeyUnknown { .. } => 0,
+            AuthPromptKind::HostKeyChanged { .. } => 1,
         }
     }
 }
@@ -262,6 +184,7 @@ pub(crate) fn host_key_changed_decision(typed: &str) -> AuthResponse {
 }
 
 pub(crate) struct SshPromptState {
+    pub(crate) window: Option<gpui::AnyWindowHandle>,
     model: Option<PromptModel>,
     banners: Vec<String>,
     inputs: Vec<Entity<InputState>>,
@@ -275,6 +198,7 @@ pub(crate) struct SshPromptState {
 impl SshPromptState {
     pub(crate) fn new(cx: &mut Context<Tty7App>) -> Self {
         Self {
+            window: None,
             model: None,
             banners: Vec::new(),
             inputs: Vec::new(),
@@ -308,6 +232,7 @@ impl Tty7App {
         if self.ssh_prompt.model.is_some() {
             return SheetOutcome::GiveBack(pending);
         }
+        self.ssh_prompt.window = Some(window.window_handle());
         let Some(model) = PromptModel::from_prompt(
             pending.prompt.clone(),
             pending.endpoint.clone(),
@@ -388,37 +313,38 @@ impl Tty7App {
         // closed either way. So Enter on a half-typed answer looked like the
         // app had swallowed the connection. Leave the sheet up instead; the
         // rejection stays available on Abort, where the user meant it.
-        if let PromptModel::HostKeyChanged { .. } = &model {
+        if let AuthPromptKind::HostKeyChanged { .. } = &model.kind {
             if !changed_confirmed(values.first().map(String::as_str).unwrap_or_default()) {
                 return;
             }
         }
 
-        let (response, write) = match &model {
-            PromptModel::Password {
-                user,
-                host,
-                port,
-                rejected,
-            } => {
+        let (response, write) = match &model.kind {
+            AuthPromptKind::Banner { .. } => unreachable!(),
+            AuthPromptKind::Password { user, host } => {
                 let secret = values.first().cloned().unwrap_or_default();
-                password_submit(user, host, *port, secret, remember, *rejected)
+                password_submit(
+                    user,
+                    host,
+                    model.endpoint.port,
+                    secret,
+                    remember,
+                    model.auto_supplied_password,
+                )
             }
-            PromptModel::KeyPassphrase {
+            AuthPromptKind::KeyPassphrase {
                 key_path, rejected, ..
             } => {
                 let secret = values.first().cloned().unwrap_or_default();
                 passphrase_submit(key_path, secret, remember, *rejected)
             }
-            PromptModel::KeyboardInteractive {
-                endpoint,
-                stored_rejected,
-                ..
-            } => ki_submit(endpoint, values, *stored_rejected),
-            PromptModel::HostKeyUnknown { .. } => {
+            AuthPromptKind::KeyboardInteractive {
+                stored_rejected, ..
+            } => ki_submit(&model.endpoint, values, *stored_rejected),
+            AuthPromptKind::HostKeyUnknown { .. } => {
                 (host_key_unknown_decision(true), KeychainWrite::None)
             }
-            PromptModel::HostKeyChanged { .. } => {
+            AuthPromptKind::HostKeyChanged { .. } => {
                 let typed = values.first().cloned().unwrap_or_default();
                 (host_key_changed_decision(&typed), KeychainWrite::None)
             }
@@ -433,9 +359,9 @@ impl Tty7App {
         let Some(model) = self.ssh_prompt.model.clone() else {
             return;
         };
-        let response = match model {
-            PromptModel::HostKeyUnknown { .. } => host_key_unknown_decision(false),
-            PromptModel::HostKeyChanged { .. } => AuthResponse::HostKeyDecision {
+        let response = match &model.kind {
+            AuthPromptKind::HostKeyUnknown { .. } => host_key_unknown_decision(false),
+            AuthPromptKind::HostKeyChanged { .. } => AuthResponse::HostKeyDecision {
                 accept: false,
                 remember: false,
             },
@@ -473,8 +399,15 @@ impl Tty7App {
             crate::ui::remote_workspace::release_auth_sheet(host, cx);
         }
         self.ssh_prompt.clear();
-        // The sheet is gone; return keyboard input to the active pane.
-        self.focus_active(window, cx);
+        // Return keyboard input to the content of the window that held the sheet.
+        if let Some(settings) = self.active_settings().filter(|_| {
+            self.settings_window
+                .is_some_and(|(settings, _)| settings == window.window_handle())
+        }) {
+            window.focus(&settings.focus_handle, cx);
+        } else {
+            self.focus_active(window, cx);
+        }
         cx.notify();
     }
 
@@ -534,8 +467,14 @@ impl Tty7App {
         }
     }
 
-    pub(crate) fn render_ssh_prompt_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.ssh_prompt.model.is_none() && self.ssh_prompt.banners.is_empty() {
+    pub(crate) fn render_ssh_prompt_overlay(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if self.ssh_prompt.window != Some(window.window_handle())
+            || (self.ssh_prompt.model.is_none() && self.ssh_prompt.banners.is_empty())
+        {
             return None;
         }
         let mut stack = v_flex().gap(px(8.)).items_center();
@@ -605,19 +544,20 @@ impl Tty7App {
         let theme = cx.theme();
         let (danger, muted, fg) = (theme.danger, theme.muted_foreground, theme.foreground);
         let rungs = dialog::popover_rungs(cx);
-        let (title, danger_sheet) = match model {
-            PromptModel::Password { user, host, .. } => (
+        let (title, danger_sheet) = match &model.kind {
+            AuthPromptKind::Banner { .. } => unreachable!(),
+            AuthPromptKind::Password { user, host, .. } => (
                 t_fmt(
                     L10nKey::SshPromptPasswordFor,
                     &[("user", user), ("host", host)],
                 ),
                 false,
             ),
-            PromptModel::KeyPassphrase { key_path, .. } => (
+            AuthPromptKind::KeyPassphrase { key_path, .. } => (
                 t_fmt(L10nKey::SshPromptPassphraseFor, &[("key_path", key_path)]),
                 false,
             ),
-            PromptModel::KeyboardInteractive { name, .. } => {
+            AuthPromptKind::KeyboardInteractive { name, .. } => {
                 let label = if name.is_empty() {
                     t(L10nKey::SshPromptTwoFactor).to_string()
                 } else {
@@ -625,11 +565,11 @@ impl Tty7App {
                 };
                 (label, false)
             }
-            PromptModel::HostKeyUnknown { host, .. } => (
+            AuthPromptKind::HostKeyUnknown { host, .. } => (
                 t_fmt(L10nKey::SshPromptUnknownHost, &[("host", host)]),
                 false,
             ),
-            PromptModel::HostKeyChanged { .. } => {
+            AuthPromptKind::HostKeyChanged { .. } => {
                 (t(L10nKey::SshPromptHostKeyChanged).to_string(), true)
             }
         };
@@ -668,10 +608,11 @@ impl Tty7App {
                 cx,
             ));
 
-        let (body, footer) = match model {
-            PromptModel::Password { rejected, .. } => {
+        let (body, footer) = match &model.kind {
+            AuthPromptKind::Banner { .. } => unreachable!(),
+            AuthPromptKind::Password { .. } => {
                 let body = dialog::body()
-                    .when(*rejected, |c| {
+                    .when(model.auto_supplied_password, |c| {
                         c.child(line(t(L10nKey::StoredPasswordRejected).to_string(), danger))
                     })
                     .child(self.render_ssh_input(0, cx))
@@ -681,7 +622,7 @@ impl Tty7App {
                     self.render_ssh_actions(t(L10nKey::SshPromptConnect), cx),
                 )
             }
-            PromptModel::KeyPassphrase {
+            AuthPromptKind::KeyPassphrase {
                 comment, rejected, ..
             } => {
                 let body = dialog::body()
@@ -701,7 +642,7 @@ impl Tty7App {
                     self.render_ssh_actions(t(L10nKey::SshPromptUnlock), cx),
                 )
             }
-            PromptModel::KeyboardInteractive {
+            AuthPromptKind::KeyboardInteractive {
                 instructions,
                 prompts,
                 stored_rejected,
@@ -728,9 +669,9 @@ impl Tty7App {
                     self.render_ssh_actions(t(L10nKey::SshPromptSubmit), cx),
                 )
             }
-            PromptModel::HostKeyUnknown {
+            AuthPromptKind::HostKeyUnknown {
                 algorithm,
-                fingerprint,
+                fingerprint_sha256: fingerprint,
                 port,
                 host,
                 previously_known_as,
@@ -777,10 +718,10 @@ impl Tty7App {
                     .into_any_element();
                 (body, footer)
             }
-            PromptModel::HostKeyChanged {
+            AuthPromptKind::HostKeyChanged {
                 algorithm,
-                fingerprint,
-                old_fingerprint,
+                fingerprint_sha256: fingerprint,
+                old_fingerprint_sha256: old_fingerprint,
                 port,
                 host,
             } => {
@@ -925,12 +866,13 @@ fn build_inputs(
     let count = model.input_count();
     (0..count)
         .map(|i| {
-            let masked = match model {
-                PromptModel::Password { .. } | PromptModel::KeyPassphrase { .. } => true,
-                PromptModel::KeyboardInteractive { prompts, .. } => {
-                    prompts.get(i).map(|p| !p.echo).unwrap_or(true)
+            let masked = match &model.kind {
+                AuthPromptKind::Banner { .. } => unreachable!(),
+                AuthPromptKind::Password { .. } | AuthPromptKind::KeyPassphrase { .. } => true,
+                AuthPromptKind::KeyboardInteractive { prompts, .. } => !prompts[i].echo,
+                AuthPromptKind::HostKeyUnknown { .. } | AuthPromptKind::HostKeyChanged { .. } => {
+                    false
                 }
-                PromptModel::HostKeyUnknown { .. } | PromptModel::HostKeyChanged { .. } => false,
             };
             cx.new(|cx| InputState::new(window, cx).masked(masked))
         })
@@ -947,28 +889,6 @@ mod tests {
             host: "10.0.0.5".into(),
             port: 2222,
         }
-    }
-
-    #[test]
-    fn password_prompt_carries_port_from_endpoint_and_marks_rejection() {
-        let m = PromptModel::from_prompt(
-            AuthPromptKind::Password {
-                user: "deploy".into(),
-                host: "10.0.0.5".into(),
-            },
-            endpoint(),
-            true,
-        )
-        .unwrap();
-        assert_eq!(
-            m,
-            PromptModel::Password {
-                user: "deploy".into(),
-                host: "10.0.0.5".into(),
-                port: 2222,
-                rejected: true,
-            }
-        );
     }
 
     #[test]
@@ -1085,56 +1005,6 @@ mod tests {
         );
     }
 
-    /// The port has to come from the connection, not from the default: a
-    /// prompt for `:2222` that files its keychain entry under `:22` writes a
-    /// secret nothing ever reads back.
-    #[test]
-    fn keyboard_interactive_carries_the_endpoint_and_the_rejection_through() {
-        let m = PromptModel::from_prompt(
-            AuthPromptKind::KeyboardInteractive {
-                name: "2FA".into(),
-                instructions: "code please".into(),
-                prompts: vec![],
-                stored_rejected: true,
-            },
-            endpoint(),
-            false,
-        )
-        .unwrap();
-        assert_eq!(
-            m,
-            PromptModel::KeyboardInteractive {
-                name: "2FA".into(),
-                instructions: "code please".into(),
-                prompts: vec![],
-                endpoint: endpoint(),
-                stored_rejected: true,
-            }
-        );
-    }
-
-    #[test]
-    fn passphrase_prompt_carries_the_daemons_rejection() {
-        let m = PromptModel::from_prompt(
-            AuthPromptKind::KeyPassphrase {
-                key_path: "~/.ssh/id_ed25519".into(),
-                comment: String::new(),
-                rejected: true,
-            },
-            endpoint(),
-            false,
-        )
-        .unwrap();
-        assert_eq!(
-            m,
-            PromptModel::KeyPassphrase {
-                key_path: "~/.ssh/id_ed25519".into(),
-                comment: String::new(),
-                rejected: true,
-            }
-        );
-    }
-
     #[test]
     fn unknown_host_trust_accepts_and_remembers_abort_rejects() {
         assert_eq!(
@@ -1198,35 +1068,6 @@ mod tests {
             assert!(changed_confirmed(typed), "{typed:?} must enable Override");
         }
     }
-
-    /// The host is known, just not by this algorithm — the mild confirmation,
-    /// carrying the algorithm it *is* known by, and never the danger sheet.
-    #[test]
-    fn a_new_algorithm_raises_the_unknown_host_sheet_not_the_changed_one() {
-        let m = PromptModel::from_prompt(
-            AuthPromptKind::HostKeyUnknown {
-                host: "example.com".into(),
-                port: 22,
-                algorithm: "ssh-ed25519".into(),
-                fingerprint_sha256: "SHA256:new".into(),
-                previously_known_as: Some("ssh-rsa".into()),
-            },
-            endpoint(),
-            false,
-        )
-        .unwrap();
-        assert_eq!(
-            m,
-            PromptModel::HostKeyUnknown {
-                host: "example.com".into(),
-                port: 22,
-                algorithm: "ssh-ed25519".into(),
-                fingerprint: "SHA256:new".into(),
-                previously_known_as: Some("ssh-rsa".into()),
-            }
-        );
-        assert_eq!(m.input_count(), 0);
-    }
 }
 
 #[cfg(test)]
@@ -1240,6 +1081,7 @@ mod focus_tests {
         cx.update(|cx| {
             gpui::component::init(cx);
             cx.set_global(Config::default());
+            crate::core::session::WorkspaceStore::init(cx);
         });
         let window =
             cx.add_window(|window, cx| Tty7App::new_view(uuid::Uuid::new_v4(), window, cx));
@@ -1252,13 +1094,22 @@ mod focus_tests {
     }
 
     fn host_key_sheet() -> PromptModel {
-        PromptModel::HostKeyUnknown {
-            host: "example".into(),
-            port: 22,
-            algorithm: "ssh-ed25519".into(),
-            fingerprint: "SHA256:zzz".into(),
-            previously_known_as: None,
-        }
+        PromptModel::from_prompt(
+            AuthPromptKind::HostKeyUnknown {
+                host: "example".into(),
+                port: 22,
+                algorithm: "ssh-ed25519".into(),
+                fingerprint_sha256: "SHA256:zzz".into(),
+                previously_known_as: None,
+            },
+            PromptEndpoint {
+                user: String::new(),
+                host: "example".into(),
+                port: 22,
+            },
+            false,
+        )
+        .unwrap()
     }
 
     /// #820. A routed sheet whose attempt has stopped waiting is taken down
@@ -1278,6 +1129,7 @@ mod focus_tests {
             .update(cx, |app, window, cx| {
                 // Host-key model for the same reason as the test below: no
                 // `InputState` in this harness.
+                app.ssh_prompt.window = Some(window.window_handle());
                 app.ssh_prompt.model = Some(host_key_sheet());
                 app.ssh_prompt.routed_host = Some(host);
                 app.ssh_prompt.routed = Some(pending);
@@ -1319,13 +1171,8 @@ mod focus_tests {
                 // it stands in for a raised sheet without needing an
                 // `InputState` — which this harness cannot build, its window
                 // root being the app rather than gpui-component's `Root`.
-                app.ssh_prompt.model = Some(PromptModel::HostKeyUnknown {
-                    host: "example".into(),
-                    port: 22,
-                    algorithm: "ssh-ed25519".into(),
-                    fingerprint: "SHA256:zzz".into(),
-                    previously_known_as: None,
-                });
+                app.ssh_prompt.window = Some(window.window_handle());
+                app.ssh_prompt.model = Some(host_key_sheet());
                 window.focus(&app.ssh_prompt.focus_handle, cx);
                 // A headless harness has no live pane, so `focus_active`
                 // falls through to the home screen's handle. Which target it

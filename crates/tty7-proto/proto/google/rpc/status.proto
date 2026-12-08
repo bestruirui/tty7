@@ -18,8 +18,9 @@ package google.rpc;
 
 import "google/protobuf/any.proto";
 
+// RPC 错误状态，包含状态码、面向开发者的错误信息与结构化详情。
 message Status {
-  int32 code = 1;
-  string message = 2;
-  repeated google.protobuf.Any details = 3;
+  int32 code = 1; // google.rpc.Code 定义的状态码。
+  string message = 2; // 面向开发者的英文错误说明；面向用户的信息由详情或客户端本地化。
+  repeated google.protobuf.Any details = 3; // 承载结构化错误详情的消息列表。
 }

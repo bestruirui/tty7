@@ -35,16 +35,10 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsReplace => "Replace",
         L10nKey::SettingsNoActionsMatch => "No actions match “{query}”",
         L10nKey::SettingsSearchShortcuts => "Search actions or keys",
-        L10nKey::SettingsHostsDesc => "Recently used hosts. Search to find any saved host.",
         L10nKey::SettingsAddHost => "Add host",
         L10nKey::SettingsNoHostsMatch => "No hosts match “{query}”",
-        L10nKey::SettingsHostsFromFiles => "{count} hosts from {files} sources",
-        L10nKey::SettingsMoreHosts => "{count} more hosts",
-        L10nKey::SettingsShowRecentOnly => "Show recent only",
         L10nKey::SettingsShowAll => "Show all",
         L10nKey::SettingsUnsaved => "Unsaved",
-        L10nKey::SettingsNever => "Never",
-        L10nKey::SettingsConnectInNewTab => "Connect in new tab",
         L10nKey::SettingsCopied => "Copied",
         L10nKey::SettingsNavMobile => "Mobile",
         L10nKey::SettingsMobileAccess => "Allow phone access",
@@ -85,6 +79,10 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsStoredInTty7 => "Stored in tty7 settings",
         L10nKey::SettingsClickAgainToRemove => "Click again to remove",
         L10nKey::SettingsRemoveHost => "Remove host",
+        L10nKey::SshTestConnection => "Test connection",
+        L10nKey::SshTestingConnection => "Testing…",
+        L10nKey::SshConnectionTestPassed => "Connection successful",
+        L10nKey::SshConnectionTestFailed => "Connection failed: {error}",
         L10nKey::SettingsEditHost => "Edit",
         L10nKey::SettingsLive => "Connected",
         L10nKey::SettingsPressKeysShort => "Press keys…",
@@ -127,8 +125,6 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SearchTheme => "Search…",
         L10nKey::SearchWorkspacesAndMachines => "Search workspaces, tabs, and machines…",
         L10nKey::SearchFind => "Find…",
-        L10nKey::SearchMatchCase => "Match case",
-        L10nKey::SearchUseRegex => "Use regular expression",
         L10nKey::HomeNewTab => "New Tab",
         L10nKey::HomeReopenClosedTab => "Reopen Closed Tab",
         L10nKey::HomeSwitchWorkspace => "Switch Workspace…",
@@ -184,7 +180,9 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::Connect => "Connect",
         L10nKey::Download => "Download",
         L10nKey::Link => "Link",
-        L10nKey::SettingsThemeIntroTitle => "Theme",
+        L10nKey::SettingsThemeIntroTitle => "Application theme",
+        L10nKey::SettingsTerminalPalette => "Terminal colors",
+        L10nKey::SettingsTerminalPaletteDesc => "Applies to all terminals on the current host.",
         L10nKey::SettingsFontSize => "Terminal font size",
         L10nKey::SettingsFontSizeDesc => "Terminal text size in points.",
         L10nKey::SettingsUiFontSize => "Interface font size",
@@ -206,8 +204,6 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsCursor => "Cursor",
         L10nKey::SettingsCursorShape => "Cursor shape",
         L10nKey::SettingsCursorShapeDesc => "How the terminal cursor is drawn.",
-        L10nKey::SettingsPromptCursorShape => "Prompt cursor shape",
-        L10nKey::SettingsPromptCursorShapeDesc => "The cursor at the shell prompt.",
         L10nKey::SettingsCursorBlink => "Cursor blink",
         L10nKey::SettingsCursorBlinkDesc => "Pulse the cursor while the terminal is focused.",
         L10nKey::SettingsLanguage => "Language",
@@ -280,16 +276,13 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsDuplicateToEdit => "Duplicate to edit",
         L10nKey::SettingsHosts => "Hosts",
         L10nKey::SettingsNothingMatches => "Nothing matches {query}.",
-        L10nKey::SettingsInTty7 => "tty7 settings",
-        L10nKey::SettingsImportFromSshConfig => "Import from ~/.ssh/config",
+        L10nKey::SettingsImportFromSshConfig => "Import SSH configuration and host keys",
         L10nKey::SettingsNoHostsYet => "No hosts yet",
         L10nKey::SettingsImportUnreadable => "Could not read {path} — nothing was imported.",
         L10nKey::SettingsImportNoHosts => {
             "{path} names no hosts to import — only wildcard or Match rules."
         }
-        L10nKey::SettingsImportSummary => {
-            "{count} hosts added — {updated} updated, {unchanged} already current"
-        }
+        L10nKey::SettingsImportSummary => "{count} hosts added — {skipped} existing hosts skipped",
         L10nKey::SettingsImportIgnored => {
             "{count} options have no setting in tty7 and were left in the file: {options}"
         }
@@ -301,7 +294,7 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsSecurityIntro => "Any host can override these under its Advanced.",
         L10nKey::SettingsVerifyHostKeys => "Verify host keys",
         L10nKey::SettingsVerifyHostKeysDesc => {
-            "Check server keys against known_hosts. Off, a spoofed server goes unnoticed."
+            "Check server keys against tty7’s saved host keys. Off, a spoofed server goes unnoticed."
         }
         L10nKey::WarnBeforeClosing => "Warn before closing",
         L10nKey::SettingsWarnBeforeClosingDesc => {
@@ -337,7 +330,6 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         }
         L10nKey::SettingsDefault => "Default",
         L10nKey::SettingsShell => "Shell",
-        L10nKey::SettingsShellIntro => "The program new terminals launch. Empty uses {default}.",
         L10nKey::SettingsProgram => "Shell program",
         L10nKey::SettingsProgramDesc => "A name on PATH or an absolute path, e.g. zsh, fish.",
         L10nKey::SettingsArguments => "Shell arguments",
@@ -402,10 +394,6 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsBellModeAudible => "Audible",
         L10nKey::SettingsBellModeBoth => "Both",
         L10nKey::SettingsSelectionClipboard => "Selection & clipboard",
-        L10nKey::SettingsSmartSelection => "Smart selection",
-        L10nKey::SettingsSmartSelectionDesc => {
-            "Double-click selects a whole URL, path or bracket pair."
-        }
         L10nKey::SettingsCopyOnSelect => "Copy on select",
         L10nKey::SettingsCopyOnSelectDesc => {
             if cfg!(target_os = "macos") {
@@ -465,9 +453,7 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::ConfirmCloseWhenBusy => "When busy",
         L10nKey::ConfirmCloseAlways => "Always",
         L10nKey::SettingsSidebarGrouping => "Auto grouping",
-        L10nKey::SettingsSidebarGroupingDesc => {
-            "Group unpinned tabs by git repository, SSH tabs by host."
-        }
+        L10nKey::SettingsSidebarGroupingDesc => "Group unpinned tabs by git repository.",
         L10nKey::SettingsNotifications => "Notifications",
         L10nKey::SettingsNotifyOnCommandFinish => "Notify on command finish",
         L10nKey::SettingsNotifyOnCommandFinishDesc => {
@@ -497,9 +483,7 @@ pub fn translate_en(key: L10nKey) -> &'static str {
             "A terminal workbench for long-running work. Sessions outlive the window, remote hosts feel local, and coding agents report their status right in the sidebar."
         }
         L10nKey::SettingsDefaultTerminal => "Default terminal",
-        L10nKey::SettingsDefaultTerminalDesc => {
-            "Open Unix executables, SSH links and man pages in tty7."
-        }
+        L10nKey::SettingsDefaultTerminalDesc => "Open Unix executables and man pages in tty7.",
         L10nKey::SettingsDefaultTerminalSet => "Set as Default Terminal",
         L10nKey::SettingsDefaultTerminalSetSuccess => {
             "tty7 is now the default handler for supported terminal files and links."
@@ -533,13 +517,7 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsAutoDownloadDesc => {
             "Download updates in the background so installing is just a restart. Nothing installs without asking."
         }
-        L10nKey::SettingsUpdateChannel => "Update channel",
-        L10nKey::SettingsUpdateChannelDesc => {
-            "Nightly builds the latest code every night, untested."
-        }
-        L10nKey::SettingsUpdateChannelStable => "Stable",
-        L10nKey::SettingsUpdateChannelNightly => "Nightly",
-        L10nKey::SettingsDaemonStale => "tty7 server is still running {build}.",
+        L10nKey::SettingsDaemonStale => "tty7 server is still running {version}.",
         L10nKey::SettingsDaemonStaleDesc => {
             "tty7 was updated, but your panes still run on the old server. Restarting it loads the new build and ends everything running in them."
         }
@@ -573,9 +551,6 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         }
         L10nKey::SettingsUpdateUnsupportedWindows => {
             "This copy is not a recognized Inno Setup or portable ZIP installation, so it cannot update itself. Open the release page to update it by hand."
-        }
-        L10nKey::SettingsUpdateWindowsAllUsers => {
-            "tty7 is installed for all users, so replacing it needs administrator rights that tty7 will not ask for itself. Open the release page and run the installer to update."
         }
         L10nKey::SettingsUpdateUnsupportedPlatform => {
             "Automatic installation is not available on this platform. Open the release page."
@@ -612,7 +587,6 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsAgentPi => "Pi",
         L10nKey::SettingsAgentGrokBuild => "Grok Build",
         L10nKey::SettingsAgentOhMyPi => "Oh My Pi",
-        L10nKey::SettingsAgentGemini => "Gemini",
         L10nKey::SettingsAgentDroid => "Droid",
         L10nKey::SettingsAgentQwenCode => "Qwen Code",
         L10nKey::SettingsAgentGoose => "Goose",
@@ -621,11 +595,7 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsAgentCrush => "Crush",
         L10nKey::SettingsAgentCodeBuddy => "CodeBuddy",
         L10nKey::SettingsAgentCursorCli => "Cursor CLI",
-        L10nKey::SettingsAgentPrimeAgent => "Prime Agent",
         L10nKey::SettingsAgentAntigravity => "Antigravity",
-        L10nKey::SettingsAgentEmpryo => "Empryo",
-        L10nKey::SettingsAgentJcode => "jcode",
-        L10nKey::SettingsAgentMuse => "Muse Code",
         L10nKey::SettingsAgentQoderCn => "Qoder CN CLI",
         L10nKey::SettingsSearchAboutKeywords => "version license credits build update check github",
         L10nKey::SettingsSearchAppHttpProxyKeywords => {
@@ -659,9 +629,6 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsSearchCopyOnSelectKeywords => "clipboard selection yank mouse",
         L10nKey::SettingsSearchCursorBlinkKeywords => "caret blinking flash",
         L10nKey::SettingsSearchCursorShapeKeywords => "caret block bar underline beam",
-        L10nKey::SettingsSearchPromptCursorShapeKeywords => {
-            "prompt cursor shape caret block bar underline beam shell integration"
-        }
         L10nKey::SettingsSearchCustomThemesKeywords => {
             "theme duplicate edit colors folder yaml import background image wallpaper"
         }
@@ -690,7 +657,7 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         }
         L10nKey::SettingsSearchHideMouseWhileTypingKeywords => "cursor pointer autohide",
         L10nKey::SettingsSearchHostsKeywords => {
-            "ssh host connection saved profile import ssh_config manage add edit quick connect"
+            "ssh host connection saved profile import ssh_config manage add edit"
         }
         L10nKey::SettingsSearchItalicFontKeywords => "typeface oblique",
         L10nKey::SettingsSearchKeybindingsKeywords => {
@@ -719,7 +686,6 @@ pub fn translate_en(key: L10nKey) -> &'static str {
             "alt keyboard modifier escape macos option meta option acts as meta"
         }
         L10nKey::SettingsSearchOhMyPiKeywords => "agent integration extension install omp oh my pi",
-        L10nKey::SettingsSearchGeminiKeywords => "agent integration hooks install gemini google",
         L10nKey::SettingsSearchDroidKeywords => "agent integration hooks install droid factory",
         L10nKey::SettingsSearchQwenCodeKeywords => {
             "agent integration hooks install qwen code qwen-code"
@@ -736,12 +702,6 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsSearchCursorCliKeywords => {
             "agent integration hooks install cursor cursor-agent"
         }
-        L10nKey::SettingsSearchPrimeAgentKeywords => {
-            "agent integration extension install prime prime-agent primeintellect"
-        }
-        L10nKey::SettingsSearchEmpryoKeywords => "agent integration hooks install empryo",
-        L10nKey::SettingsSearchJcodeKeywords => "agent integration hooks install jcode",
-        L10nKey::SettingsSearchMuseKeywords => "agent integration hooks plugins install muse meta",
         L10nKey::SettingsSearchAntigravityKeywords => {
             "agent integration hooks install antigravity agy google"
         }
@@ -765,9 +725,6 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsSearchSmoothScrollKeywords => {
             "smooth animation ease wheel notch trackpad scrolling"
         }
-        L10nKey::SettingsSearchUpdateChannelKeywords => {
-            "update channel stable nightly release prerelease build"
-        }
         L10nKey::SettingsSearchCheckUpdatesOnLaunchKeywords => {
             "update check launch startup automatic release"
         }
@@ -780,9 +737,6 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         }
         L10nKey::SettingsSearchSidebarGroupingKeywords => {
             "tabs group grouping auto repo repository git ssh host pinned pin ungrouped header sidebar flat folder"
-        }
-        L10nKey::SettingsSearchSmartSelectionKeywords => {
-            "double click word url path select semantic bracket email"
         }
         L10nKey::SettingsSearchStartInKeywords => {
             "cwd working directory start folder path home inherit custom"
@@ -863,8 +817,6 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::PanelAgentWorking => "working",
         L10nKey::PanelAgentWaiting => "waiting",
         L10nKey::PanelAgentDone => "done",
-        L10nKey::PanelRevealInFinder => "Reveal in Finder",
-        L10nKey::PanelOpenFolder => "Open Folder",
         L10nKey::PanelOpenInBrowser => "Open in Browser",
         L10nKey::WindowStop => "Stop",
         L10nKey::WindowDelete => "Delete",
@@ -949,11 +901,11 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         // sessions on the way through.
         L10nKey::RemoteMismatchDowngradeServer => "Replace Server",
         L10nKey::RemoteServerOutdated => {
-            "{machine} is running an old tty7 server ({build}) that this copy of tty7 \
+            "{machine} is running an old tty7 server ({version}) that this copy of tty7 \
              cannot talk to. Update it to connect."
         }
         L10nKey::RemoteServerTooNew => {
-            "{machine} is running a newer tty7 server ({build}) than this copy of tty7. \
+            "{machine} is running a newer tty7 server ({version}) than this copy of tty7. \
              Update tty7 on this computer, or replace the server there with a matching one."
         }
         L10nKey::RemoteDaemonStartFailed => "tty7's local server could not be started: {error}",
@@ -983,7 +935,6 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SwitcherOffline => "Offline",
         L10nKey::SwitcherDisconnect => "Disconnect",
         L10nKey::SwitcherEditHost => "Edit Host…",
-        L10nKey::SwitcherSaveAsHost => "Save as SSH Host…",
         L10nKey::SwitcherOpenInNewWindow => "Open in New Window",
         L10nKey::SwitcherRename => "Rename…",
         L10nKey::SwitcherPickAWorkspace => "Pick a workspace to see its tabs.",
@@ -1086,26 +1037,6 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::CmdEnterFullScreen => "Enter Full Screen",
         L10nKey::CmdClearScrollback => "Clear Scrollback",
         L10nKey::CmdFindInTerminal => "Find in Terminal…",
-        L10nKey::CmdToggleComposer => "Toggle Message Composer",
-        L10nKey::ComposerModeDefault => "Ask before edits",
-        L10nKey::ComposerModeAcceptEdits => "Accept edits",
-        L10nKey::ComposerModePlan => "Plan mode",
-        L10nKey::ComposerModeBypass => "Bypass permissions",
-        L10nKey::ComposerModeAuto => "Auto mode",
-        L10nKey::ComposerModeTip => "Permission mode  ·  Shift+Tab to cycle",
-        L10nKey::ComposerModel => "Model",
-        L10nKey::ComposerModelTip => "Switch model",
-        L10nKey::ComposerModelDefault => "Default (recommended)",
-        L10nKey::ComposerEffort => "Effort",
-        L10nKey::ComposerEffortTip => "Reasoning effort  ·  click to change",
-        L10nKey::ComposerPlaceholder => "Message {agent}   ·   @ files   / commands",
-        L10nKey::ComposerPlaceholderFiles => "Message {agent}   ·   @ files",
-        L10nKey::ComposerSendTip => "Send (Enter)  ·  Shift+Enter for a new line",
-        L10nKey::ComposerAttach => "Attach files or images",
-        L10nKey::ComposerMenuCommands => "Commands",
-        L10nKey::ComposerAgentAsking => {
-            "{agent} is asking something. Answer it in the terminal, then send."
-        }
         L10nKey::CmdFindNext => "Find Next",
         L10nKey::CmdFindPrevious => "Find Previous",
         L10nKey::CmdCopy => "Copy",
@@ -1124,7 +1055,7 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::AppRestartServerTitle => "Restart tty7 server?",
         L10nKey::AppRestartServerFailed => "Could not restart tty7 server: {error}",
         L10nKey::AppRestartServerMismatchDetail => {
-            "tty7 server holding your shells speaks protocol {protocol} (build v{build}); this app speaks {ours}, so your tabs are out of reach.\n\nQuit: nothing changes — tty7 server and your shells keep running.\nRestart: tabs come back with fresh shells; anything running now is killed."
+            "tty7 server holding your shells speaks protocol {protocol} (version {version}); this app speaks {ours}, so your tabs are out of reach.\n\nQuit: nothing changes — tty7 server and your shells keep running.\nRestart: tabs come back with fresh shells; anything running now is killed."
         }
         L10nKey::AppRestartServerDialectDetail => {
             "tty7 server holding your shells speaks control dialect v{dialect} (build v{build}); this app speaks v{ours}, so every window opens empty.\n\nQuit: nothing changes — tty7 server and your shells keep running.\nRestart: tabs come back with fresh shells; anything running now is killed."
@@ -1161,7 +1092,6 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::AppNoAgentOnPath => "No coding agent was found on this machine's PATH",
 
         L10nKey::AppPlaceholderDescription => "description",
-        L10nKey::AppPlaceholderLoginShell => "login shell",
         L10nKey::AppPlaceholderNone => "none",
         L10nKey::AppThemeColorBackground => "Background",
         L10nKey::AppThemeColorForeground => "Foreground",
@@ -1210,14 +1140,7 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsFontDefault => "Default (match primary)",
         L10nKey::SettingsUiFontDefault => "Default (system UI font)",
         L10nKey::ForwardDescriptionPlaceholder => "what it's for",
-        L10nKey::SettingsShellDefaultLoginShell => "your login shell",
         L10nKey::Replace => "Replace",
-        L10nKey::SettingsDaemonStaleDescInPlace => {
-            "tty7 was updated. The server can swap itself in place and keep your shells."
-        }
-        L10nKey::AppRestartServerBodyInPlace => {
-            "tty7 server swaps itself for this build in place: your shells keep running, and the window reconnects a moment later."
-        }
         L10nKey::PaneRestoredScreenBanner => {
             "restored screen — this shell is new, nothing above it is still running"
         }
@@ -1229,7 +1152,6 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::CursorShapeBlock => "Block",
         L10nKey::CursorShapeBar => "Bar",
         L10nKey::CursorShapeUnderline => "Underline",
-        L10nKey::PromptCursorShapeFollow => "Follow",
         L10nKey::CmdUpdateRemoteServer => "Update tty7 server on \"{machine}\"…",
         L10nKey::CmdUpdateRemoteServerSubtitle => {
             "reinstalls this build's server there; ends every session on it"
@@ -1308,8 +1230,6 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::TabTooltipShowDetailPanel => "Show Detail Panel",
         L10nKey::TabTooltipZoomed => "Pane zoomed — other panes hidden",
         L10nKey::TabMenuLocalShells => "Local",
-        L10nKey::TabMenuAddHost => "Add SSH Host…",
-        L10nKey::TabMenuAllHosts => "All SSH Hosts…",
         L10nKey::TabMenuSplitHint => "Hold {key} to split",
         L10nKey::TabUnnamedShell => "Shell {n}",
         L10nKey::ShellDefault => "default",
@@ -1333,13 +1253,6 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::TabContextMarkUnread => "Mark as Unread",
         // ---- The right panel's GitHub tab ----
         L10nKey::CmdCopyRaw => "Copy Raw",
-        L10nKey::SettingsSearchCopyJoinWrappedKeywords => {
-            "clipboard copy wrap unwrap join lines claude raw"
-        }
-        L10nKey::SettingsCopyJoinWrapped => "Join wrapped lines when copying",
-        L10nKey::SettingsCopyJoinWrappedDesc => {
-            "In a Claude Code pane, rejoin the lines Claude wrapped at the pane's edge, so a paragraph pastes as one line. ⌘⌥C or Copy Raw copies them as shown"
-        }
     }
 }
 
@@ -1351,20 +1264,17 @@ pub fn translate_variant_en(key: L10nKey, branch: &'static str) -> Option<&'stat
         (L10nKey::SettingsRestoreChanged, "zero") => "Restore changes",
         (L10nKey::SettingsRestoreChanged, "one") => "Restore 1 changed",
         (L10nKey::SettingsRestoreChanged, "other") => "Restore {count} changed",
-        (L10nKey::SettingsMoreHosts, "zero") => "No more hosts",
-        (L10nKey::SettingsMoreHosts, "one") => "1 more host",
-        (L10nKey::SettingsMoreHosts, "other") => "{count} more hosts",
         (L10nKey::SettingsMoreAgents, "zero") => "No more agents",
         (L10nKey::SettingsMoreAgents, "one") => "1 more agent available",
         (L10nKey::SettingsMoreAgents, "other") => "{count} more agents available",
         (L10nKey::SettingsImportSummary, "zero") => {
-            "Nothing new — {updated} updated, {unchanged} already current"
+            "Nothing new — {skipped} existing hosts skipped"
         }
         (L10nKey::SettingsImportSummary, "one") => {
-            "1 host added — {updated} updated, {unchanged} already current"
+            "1 host added — {skipped} existing hosts skipped"
         }
         (L10nKey::SettingsImportSummary, "other") => {
-            "{count} hosts added — {updated} updated, {unchanged} already current"
+            "{count} hosts added — {skipped} existing hosts skipped"
         }
         (L10nKey::SettingsImportIgnored, "zero") => "Every option in the file has a tty7 setting.",
         (L10nKey::SettingsImportIgnored, "one") => {

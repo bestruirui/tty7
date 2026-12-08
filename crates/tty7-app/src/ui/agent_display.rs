@@ -1,215 +1,121 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+
 pub use tty7_client::v1::{AgentKind as CLIAgent, AgentState as AgentSessionState, AgentStatus};
 
 pub trait AgentDisplay: Sized + Copy {
-    const ALL: [CLIAgent; 28];
-    fn slug(self) -> &'static str;
-    fn from_slug(name: &str) -> Option<CLIAgent>;
-    fn display_name(self) -> &'static str;
-    fn accent_rgb(self) -> u32;
-    fn icon_rgb(self) -> u32;
     fn icon_path(self) -> &'static str;
-    fn launch_command(self, overrides: &std::collections::HashMap<String, String>) -> String;
 }
 
 impl AgentDisplay for CLIAgent {
-    const ALL: [CLIAgent; 28] = [
-        CLIAgent::Claude,
-        CLIAgent::Codex,
-        CLIAgent::TraeCode,
-        CLIAgent::Gemini,
-        CLIAgent::Aider,
-        CLIAgent::Amp,
-        CLIAgent::OpenCode,
-        CLIAgent::Copilot,
-        CLIAgent::Cursor,
-        CLIAgent::Goose,
-        CLIAgent::Droid,
-        CLIAgent::Pi,
-        CLIAgent::Auggie,
-        CLIAgent::Hermes,
-        CLIAgent::Vibe,
-        CLIAgent::Antigravity,
-        CLIAgent::Grok,
-        CLIAgent::Qwen,
-        CLIAgent::OhMyPi,
-        CLIAgent::Kimi,
-        CLIAgent::QoderCli,
-        CLIAgent::QoderCliCn,
-        CLIAgent::Crush,
-        CLIAgent::CodeBuddy,
-        CLIAgent::Empryo,
-        CLIAgent::PrimeAgent,
-        CLIAgent::Muse,
-        CLIAgent::Jcode,
-    ];
-    fn slug(self) -> &'static str {
-        match self {
-            CLIAgent::Unspecified => unreachable!("agent kind was validated by server"),
-            CLIAgent::Claude => "claude",
-            CLIAgent::Codex => "codex",
-            CLIAgent::TraeCode => "traecli",
-            CLIAgent::Gemini => "gemini",
-            CLIAgent::Aider => "aider",
-            CLIAgent::Amp => "amp",
-            CLIAgent::OpenCode => "opencode",
-            CLIAgent::Copilot => "copilot",
-            CLIAgent::Cursor => "cursor",
-            CLIAgent::Goose => "goose",
-            CLIAgent::Droid => "droid",
-            CLIAgent::Pi => "pi",
-            CLIAgent::Auggie => "auggie",
-            CLIAgent::Hermes => "hermes",
-            CLIAgent::Vibe => "vibe",
-            CLIAgent::Antigravity => "antigravity",
-            CLIAgent::Grok => "grok",
-            CLIAgent::Qwen => "qwen",
-            CLIAgent::OhMyPi => "omp",
-            CLIAgent::Kimi => "kimi",
-            CLIAgent::QoderCli => "qodercli",
-            CLIAgent::Crush => "crush",
-            CLIAgent::CodeBuddy => "codebuddy",
-            CLIAgent::Empryo => "empryo",
-            CLIAgent::Muse => "muse",
-            CLIAgent::Jcode => "jcode",
-            CLIAgent::PrimeAgent => "prime-agent",
-            CLIAgent::QoderCliCn => "qoderclicn",
-        }
-    }
-
-    fn from_slug(name: &str) -> Option<CLIAgent> {
-        let name = name.trim().to_ascii_lowercase();
-        CLIAgent::ALL.into_iter().find(|a| a.slug() == name)
-    }
-
-    fn display_name(self) -> &'static str {
-        match self {
-            CLIAgent::Unspecified => unreachable!("agent kind was validated by server"),
-            CLIAgent::Claude => "Claude Code",
-            CLIAgent::Codex => "Codex",
-            CLIAgent::TraeCode => "TraeCode",
-            CLIAgent::Gemini => "Gemini",
-            CLIAgent::Aider => "Aider",
-            CLIAgent::Amp => "Amp",
-            CLIAgent::OpenCode => "OpenCode",
-            CLIAgent::Copilot => "Copilot",
-            CLIAgent::Cursor => "Cursor",
-            CLIAgent::Goose => "Goose",
-            CLIAgent::Droid => "Droid",
-            CLIAgent::Pi => "Pi",
-            CLIAgent::Auggie => "Auggie",
-            CLIAgent::Hermes => "Hermes",
-            CLIAgent::Vibe => "Vibe",
-            CLIAgent::Antigravity => "Antigravity",
-            CLIAgent::Grok => "Grok",
-            CLIAgent::Qwen => "Qwen Code",
-            CLIAgent::OhMyPi => "Oh My Pi",
-            CLIAgent::Kimi => "Kimi Code",
-            CLIAgent::QoderCli => "Qoder CLI",
-            CLIAgent::Crush => "Crush",
-            CLIAgent::CodeBuddy => "CodeBuddy",
-            CLIAgent::Empryo => "Empryo",
-            CLIAgent::Muse => "Muse Code",
-            CLIAgent::Jcode => "jcode",
-            CLIAgent::PrimeAgent => "Prime Agent",
-            CLIAgent::QoderCliCn => "Qoder CN CLI",
-        }
-    }
-
-    fn accent_rgb(self) -> u32 {
-        match self {
-            CLIAgent::Unspecified => unreachable!("agent kind was validated by server"),
-            CLIAgent::Claude => 0xD97757,
-            CLIAgent::Codex => 0x000000,
-            // The brand mark carries its own green foreground on a black
-            // field, so the surrounding tab avatar needs to stay black too.
-            CLIAgent::TraeCode => 0x000000,
-            CLIAgent::Gemini => 0x4285F4,
-            CLIAgent::Aider => 0x14B014,
-            CLIAgent::Amp => 0xF34E3F,
-            CLIAgent::OpenCode => 0x6E56CF,
-            CLIAgent::Copilot => 0x8957E5,
-            CLIAgent::Cursor => 0x9AA0A6,
-            CLIAgent::Goose => 0x3ECC5F,
-            CLIAgent::Droid => 0xEF6F2E,
-            CLIAgent::Pi => 0x0EA5E9,
-            CLIAgent::Auggie => 0x16A34A,
-            CLIAgent::Hermes => 0x8B5CF6,
-            CLIAgent::Vibe => 0xFA520F,
-            CLIAgent::Antigravity => 0x3186FF,
-            CLIAgent::Grok => 0x000000,
-            CLIAgent::Qwen => 0x6D44E8,
-            CLIAgent::OhMyPi => 0xF97316,
-            // The blue of the flame in Kimi's brand mark; the glyph itself is
-            // black, which Codex and Grok already have covered.
-            CLIAgent::Kimi => 0x027AFF,
-            CLIAgent::QoderCli => 0xFFFFFF,
-            // qoder-cn ships the same mark on the same black field.
-            CLIAgent::QoderCliCn => 0xFFFFFF,
-            // The blue-violet field Charm ships the Crush heart on.
-            CLIAgent::Crush => 0x6B50FF,
-            CLIAgent::Empryo => 0xE8663D,
-            CLIAgent::Muse => 0x0866FF,
-            CLIAgent::Jcode => 0x111111,
-            CLIAgent::PrimeAgent => 0x111111,
-            // The near-black field CodeBuddy's own app icon sits on.
-            CLIAgent::CodeBuddy => 0x1F1F1F,
-        }
-    }
-
-    fn icon_rgb(self) -> u32 {
-        match self {
-            CLIAgent::Unspecified => unreachable!("agent kind was validated by server"),
-            CLIAgent::TraeCode => 0x32F08C,
-            CLIAgent::QoderCli | CLIAgent::QoderCliCn => 0x000000,
-            _ => 0xFFFFFF,
-        }
-    }
-
     fn icon_path(self) -> &'static str {
-        match self {
-            CLIAgent::Unspecified => unreachable!("agent kind was validated by server"),
-            CLIAgent::Claude => "icons/agents/claude.svg",
-            CLIAgent::Codex => "icons/agents/codex.svg",
-            CLIAgent::TraeCode => "icons/agents/traecli.svg",
-            CLIAgent::Gemini => "icons/agents/gemini.svg",
-            CLIAgent::Amp => "icons/agents/amp.svg",
-            CLIAgent::OpenCode => "icons/agents/opencode.svg",
-            CLIAgent::Copilot => "icons/agents/copilot.svg",
-            CLIAgent::Cursor => "icons/agents/cursor.svg",
-            CLIAgent::Goose => "icons/agents/goose.svg",
-            CLIAgent::Droid => "icons/agents/droid.svg",
-            CLIAgent::Grok => "icons/agents/grok.svg",
-            CLIAgent::Pi => "icons/agents/pi.svg",
-            CLIAgent::OhMyPi => "icons/agents/omp.svg",
-            CLIAgent::Qwen => "icons/agents/qwen.svg",
-            CLIAgent::Kimi => "icons/agents/kimi.svg",
-            CLIAgent::QoderCli => "icons/agents/qodercli.svg",
-            CLIAgent::QoderCliCn => "icons/agents/qoderclicn.svg",
-            CLIAgent::Crush => "icons/agents/crush.svg",
-            CLIAgent::CodeBuddy => "icons/agents/codebuddy.svg",
-            CLIAgent::Aider
-            | CLIAgent::Auggie
-            | CLIAgent::Hermes
-            | CLIAgent::Vibe
-            | CLIAgent::Antigravity
-            | CLIAgent::Empryo
-            | CLIAgent::PrimeAgent
-            | CLIAgent::Muse
-            | CLIAgent::Jcode => "icons/bot.svg",
+        let kind = self.as_str_name();
+        crate::ui::assets::AGENT_ICONS
+            .iter()
+            .find(|icon| icon.kind == kind)
+            .map_or("icons/bot.svg", |icon| icon.path)
+    }
+}
+
+fn load_agent_svg(path: &str) -> Option<std::borrow::Cow<'static, [u8]>> {
+    use gpui::AssetSource as _;
+    crate::ui::assets::Assets.load(path).ok().flatten()
+}
+
+pub(crate) fn rasterize_agent_svg(
+    agent: CLIAgent,
+    target_px: u32,
+    current_color_rgb: u32,
+) -> Option<resvg::tiny_skia::Pixmap> {
+    let bytes = load_agent_svg(agent.icon_path())?;
+    let owned;
+    let data: &[u8] = if let Ok(text) = std::str::from_utf8(&bytes)
+        && text.contains("currentColor")
+    {
+        owned = text.replace("currentColor", &format!("#{current_color_rgb:06x}"));
+        owned.as_bytes()
+    } else {
+        &bytes
+    };
+    let tree = resvg::usvg::Tree::from_data(data, &resvg::usvg::Options::default()).ok()?;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(target_px, target_px)?;
+    let (w, h) = (tree.size().width(), tree.size().height());
+    let scale = target_px as f32 / w.max(h);
+    let transform = resvg::tiny_skia::Transform::from_scale(scale, scale).post_translate(
+        (target_px as f32 - w * scale) / 2.0,
+        (target_px as f32 - h * scale) / 2.0,
+    );
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+    Some(pixmap)
+}
+
+fn cached_agent_image(
+    agent: CLIAgent,
+    path: &'static str,
+    target_px: u32,
+    fg_key: u32,
+    packed_fg: u32,
+) -> Option<Arc<gpui::RenderImage>> {
+    type Cache = Mutex<HashMap<(&'static str, u32, u32), Arc<gpui::RenderImage>>>;
+    static CACHE: OnceLock<Cache> = OnceLock::new();
+
+    let key = (path, fg_key, target_px);
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(image) = guard.get(&key)
+    {
+        return Some(image.clone());
+    }
+
+    let pixmap = rasterize_agent_svg(agent, target_px, packed_fg)?;
+    let (w, h) = (pixmap.width(), pixmap.height());
+    let mut buffer = image::RgbaImage::from_raw(w, h, pixmap.take())?;
+    for pixel in buffer.chunks_exact_mut(4) {
+        gpui::swap_rgba_pa_to_bgra(pixel);
+    }
+    let image = Arc::new(gpui::RenderImage::new(smallvec::SmallVec::from_elem(
+        image::Frame::new(buffer),
+        1,
+    )));
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(key, image.clone());
+    }
+    Some(image)
+}
+
+/// 彩色图标按原 SVG 颜色渲染（混合图标里的 `currentColor` 跟随 `fg`），纯单色图标走矢量遮罩。
+pub(crate) fn agent_icon(agent: CLIAgent, size: f32, fg: gpui::Hsla) -> gpui::AnyElement {
+    use gpui::{IntoElement as _, Styled as _, px};
+
+    let path = agent.icon_path();
+    let (has_color, uses_current_color) = load_agent_svg(path)
+        .and_then(|bytes| {
+            std::str::from_utf8(&bytes).ok().map(|s| {
+                (
+                    s.contains('#') || s.contains("rgb("),
+                    s.contains("currentColor"),
+                )
+            })
+        })
+        .unwrap_or((false, true));
+
+    if has_color {
+        let fg_rgb = crate::terminal::palette::hsla_to_rgb(fg);
+        let packed_fg = ((fg_rgb.r as u32) << 16) | ((fg_rgb.g as u32) << 8) | (fg_rgb.b as u32);
+        let fg_key = if uses_current_color { packed_fg } else { 0 };
+        let target_px = (size * 2.0).round().max(1.0) as u32;
+        if let Some(image) = cached_agent_image(agent, path, target_px, fg_key, packed_fg) {
+            return gpui::img(gpui::ImageSource::Render(image))
+                .size(px(size))
+                .into_any_element();
         }
     }
-    fn launch_command(self, overrides: &std::collections::HashMap<String, String>) -> String {
-        overrides
-            .get(self.slug())
-            .cloned()
-            .unwrap_or_else(|| match self {
-                Self::Cursor => "cursor-agent".into(),
-                Self::Antigravity => "agy".into(),
-                Self::QoderCli => "qoder".into(),
-                Self::QoderCliCn => "qodercn".into(),
-                _ => self.slug().to_owned(),
-            })
-    }
+
+    gpui::svg()
+        .path(path)
+        .size(px(size))
+        .text_color(fg)
+        .into_any_element()
 }
 
 pub trait StatusDisplay {

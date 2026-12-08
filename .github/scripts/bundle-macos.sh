@@ -52,16 +52,6 @@ chmod +x "$APP/Contents/MacOS/tty7-server"
 # relative to its own executable.
 cp "$BIN_DIR/tty7" "$APP/Contents/MacOS/tty7"
 chmod +x "$APP/Contents/MacOS/tty7"
-if [[ "$PACKAGE_UPDATE_ZIP" != "0" ]]; then
-    # A focused out-of-process updater can replace the bundle after the GUI
-    # exits, then relaunch or roll back without teaching the GUI to mutate
-    # itself. Every macOS build carries it beside the app/CLI so its signature
-    # is covered by the outer bundle — including Nightly, whose users are
-    # offered the stable release that supersedes their prerelease and need a
-    # working helper to get there.
-    cp "$BIN_DIR/tty7-updater" "$APP/Contents/MacOS/tty7-updater"
-    chmod +x "$APP/Contents/MacOS/tty7-updater"
-fi
 cp assets/tty7.icns "$APP/Contents/Resources/tty7.icns"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 if [[ -n "${TTY7_LOCAL_BUILD_ID:-}" ]]; then
@@ -108,10 +98,6 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     </array>
     <key>CFBundleURLTypes</key>
     <array>
-        <dict>
-            <key>CFBundleURLName</key><string>SSH</string>
-            <key>CFBundleURLSchemes</key><array><string>ssh</string></array>
-        </dict>
         <dict>
             <key>CFBundleURLName</key><string>Man Page</string>
             <key>CFBundleURLSchemes</key><array><string>x-man-page</string></array>
@@ -246,10 +232,6 @@ ENT
         --sign "$SIGN_ID" "$APP/Contents/MacOS/tty7"
     codesign --force --options runtime "$TIMESTAMP" \
         --sign "$SIGN_ID" "$APP/Contents/MacOS/tty7-server"
-    if [[ "$PACKAGE_UPDATE_ZIP" != "0" ]]; then
-        codesign --force --options runtime "$TIMESTAMP" \
-            --sign "$SIGN_ID" "$APP/Contents/MacOS/tty7-updater"
-    fi
     codesign --force --options runtime "$TIMESTAMP" --entitlements "$ENTITLEMENTS" \
         --sign "$SIGN_ID" "$APP/Contents/MacOS/tty7-app"
     codesign --force --options runtime "$TIMESTAMP" --entitlements "$ENTITLEMENTS" \
@@ -302,9 +284,6 @@ fi
 BUNDLE_FAIL=0
 ASSERT_MACHO="$(dirname "$0")/assert-macho.sh"
 BUNDLED_BINS=(tty7-app tty7-server tty7)
-if [[ "$PACKAGE_UPDATE_ZIP" != "0" ]]; then
-    BUNDLED_BINS+=(tty7-updater)
-fi
 # First the binaries we staged ourselves, held to the full standard the server
 # asset is: the right arch, links nothing macOS does not ship, carries a
 # signature. This also leaves every shipped binary's load commands in the
@@ -369,9 +348,7 @@ if [[ "${TTY7_BUNDLE_ONLY:-0}" != "0" ]]; then
 fi
 
 # The in-app updater needs the signed, notarized .app itself rather than a disk
-# image that requires Finder interaction. The helper re-reads the full embedded
-# version out of the staged bundle and refuses anything that is not the release
-# it was told to install.
+# image that requires Finder interaction. The update replaces the complete bundle.
 ZIP=""
 if [[ "$PACKAGE_UPDATE_ZIP" != "0" ]]; then
     ZIP="$DIST/tty7-${VERSION}-macos-${ARCH}.zip"
@@ -394,7 +371,7 @@ ln -s /Applications "$STAGE/Applications"
 # is about to copy and asks for about that much, which does not cover what the
 # filesystem spends carrying them — so the copy runs the *volume* out of room
 # partway through and hdiutil reports "No space left on device". The path in
-# that message is under /Volumes/tty7, not on the host: three nightlies died
+# that message is under /Volumes/tty7, not on the host: three builds failed
 # here on 2026-08-10 with 105 GiB free on the runner. It is a threshold, not a
 # cliff — the x86_64 binaries are the larger pair and crossed it first, while
 # arm64 went on building fine just underneath.

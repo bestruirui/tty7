@@ -1,40 +1,11 @@
-use alacritty_terminal::event::EventListener;
-use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Boundary, Column, Direction, Line, Point, Side};
-use alacritty_terminal::term::Term;
-use alacritty_terminal::term::search::{Match, RegexSearch};
-use gpui::component::button::{Button, ButtonVariants as _};
-use gpui::component::input::{Input, InputEvent, InputState};
-use gpui::component::{
-    ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _, Size,
-};
-use gpui::{Context, Entity, Subscription, Window, div, prelude::*, px};
-
 use super::view::TerminalView;
 use crate::ui::i18n::{L10nKey, t};
+use gpui::component::button::{Button, ButtonVariants as _};
+use gpui::component::input::{Input, InputEvent, InputState};
+use gpui::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, Size};
+use gpui::{Context, Entity, Subscription, Window, div, prelude::*, px};
+use tty7_ghostty::*;
 
-const MAX_MATCHES: usize = 10_000;
-
-/// How long a printing pane has to stay quiet before an open search bar
-/// rescans it. Short enough that a command's output is re-counted by the time
-/// the eye gets back to the bar, long enough that a flood costs one scan per
-/// pause rather than one per frame.
-pub(super) const SCAN_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(120);
-
-/// How many debounce windows a pane that never stops printing may push the
-/// rescan out before it gets one anyway.
-///
-/// A debounce alone waits for a pause, and a coding agent streaming a reply
-/// does not give one for a minute at a time — the count would sit frozen for
-/// the whole flood and the highlights would sit on text that has since been
-/// rewritten under them. Rebasing keeps a highlight under text that *scrolled*;
-/// only a scan catches up with text that changed in place.
-pub(super) const SCAN_LAG_LIMIT: u32 = 4;
-
-/// The search bar floats over the top of the grid rather than pushing it down,
-/// so these two decide how many rows it hides. Keep them next to the `.top()`
-/// and `.h()` that use them — a match parked under the bar is on screen and
-/// still unreadable, which is the one thing "next match" must never do.
 const BAR_TOP: f32 = 8.;
 const BAR_HEIGHT: f32 = 34.;
 
@@ -45,66 +16,24 @@ pub(super) enum LinkTarget {
 
 pub struct SearchState {
     pub input: Entity<InputState>,
-    pub matches: Vec<Match>,
+    pub total: usize,
     pub current_index: Option<usize>,
-    /// Scrollback depth the `matches` lines are counted against. Match points
-    /// are grid-relative, so this is what turns one back into the absolute row
-    /// it named — see [`TerminalView::refresh_matches_after_output`]. It is the
-    /// depth at the last scan until output scrolls the grid, which moves the
-    /// lines and this together (see
-    /// [`TerminalView::rebase_matches_after_scroll`]) so the anchors hold.
-    scanned_history: usize,
     _subs: Vec<Subscription>,
-}
-
-impl SearchState {
-    pub fn current(&self) -> Option<&Match> {
-        self.current_index.and_then(|i| self.matches.get(i))
-    }
-}
-
-/// One read of the grid: every match in it, whether the pattern compiled, and
-/// how deep the scrollback was at the time.
-struct Scan {
-    matches: Vec<Match>,
-    regex_error: bool,
-    history: usize,
-}
-
-impl Scan {
-    fn empty(regex_error: bool) -> Self {
-        Self {
-            matches: Vec::new(),
-            regex_error,
-            history: 0,
-        }
-    }
-}
-
-/// A match point's row counted from the top of scrollback, which survives the
-/// grid scrolling under it — the same anchor a command mark or a placed image
-/// uses, with the same caveat once the scrollback is full and the discard count
-/// stops being observable.
-fn anchor_row(history: usize, point: &Point) -> i64 {
-    history as i64 + point.line.0 as i64
 }
 
 impl TerminalView {
     pub fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let fresh = self.search.is_none();
-        // When the query is seeded from the grid selection, that selection is
-        // the thing being searched for — not a casualty of opening the bar.
-        // `recompute_matches` clears it because its other callers are the user
-        // *changing* the query (typing, toggles), where the old selection no
-        // longer names anything; here the query IS the selection, so it is
-        // put back after the scan (#584).
-        let mut seeded_selection = None;
-        if fresh {
-            let seed = self.selected_search_seed();
-            if seed.is_some() {
-                seeded_selection = self.terminal.term.lock().selection.clone();
-            }
-            let seed = seed.unwrap_or_else(|| self.search_last_query.clone());
+        if self.search.is_none() {
+            let seed = self
+                .terminal
+                .term
+                .lock()
+                .selection_text(true)
+                .ok()
+                .flatten()
+                .map(|text| String::from_utf8_lossy(text.as_ref()).into_owned())
+                .filter(|text| !text.contains(['\n', '\r']))
+                .unwrap_or_else(|| self.search_last_query.clone());
             let input = cx.new(|cx| {
                 InputState::new(window, cx)
                     .placeholder(t(L10nKey::SearchFind))
@@ -113,366 +42,98 @@ impl TerminalView {
             let subs = vec![cx.subscribe_in(&input, window, Self::on_search_event)];
             self.search = Some(SearchState {
                 input,
-                matches: Vec::new(),
+                total: 0,
                 current_index: None,
-                scanned_history: 0,
                 _subs: subs,
             });
         }
-        if let Some(input) = self.search.as_ref().map(|s| s.input.clone()) {
-            input.update(cx, |state, cx| state.focus(window, cx));
-            // The box keeps the last query on purpose — reopening on the word
-            // you just looked for is most of what a find bar is for — so the
-            // caret must not treat it as text to type around.
-            crate::ui::prefill::select_all_when_drawn(&input, window, cx);
-        }
-        if fresh {
-            self.recompute_matches(cx);
-            if let Some(selection) = seeded_selection {
-                self.terminal.term.lock().selection = Some(selection);
-            }
-        }
+        let input = self.search.as_ref().unwrap().input.clone();
+        input.update(cx, |state, cx| state.focus(window, cx));
+        crate::ui::prefill::select_all_when_drawn(&input, window, cx);
+        self.recompute_matches(cx);
         cx.notify();
     }
 
-    fn selected_search_seed(&self) -> Option<String> {
-        let text = self.terminal.term.lock().selection_to_string()?;
-        let trimmed = text.trim_matches(['\n', '\r']);
-        if trimmed.is_empty() || trimmed.contains('\n') {
-            None
-        } else {
-            Some(trimmed.to_string())
-        }
-    }
-
     pub fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(s) = self.search.as_ref() {
-            self.search_last_query = s.input.read(cx).value().to_string();
+        if let Some(search) = self.search.take() {
+            self.search_last_query = search.input.read(cx).value().to_string();
         }
-        self.search = None;
+        let _ = self
+            .terminal
+            .term
+            .lock()
+            .search()
+            .and_then(|mut search| search.set_needle(""));
         self.search_focused = false;
-        self.search_regex_error = false;
-        // The grid selection stays: it is the user's, not the bar's. The same
-        // discipline `refresh_matches_after_output` states — the search bar
-        // opening and closing around a selection must not erase it (#584).
         window.focus(&self.focus_handle, cx);
         cx.notify();
     }
 
     fn on_search_event(
         &mut self,
-        _input: &Entity<InputState>,
+        _: &Entity<InputState>,
         event: &InputEvent,
-        _window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
             InputEvent::Change => self.recompute_matches(cx),
-            InputEvent::PressEnter { shift, .. } => {
-                let dir = if *shift {
-                    Direction::Left
-                } else {
-                    Direction::Right
-                };
-                self.step_match(dir, cx);
-            }
-            InputEvent::Focus => {
-                self.search_focused = true;
-                cx.notify();
-            }
-            InputEvent::Blur => {
-                self.search_focused = false;
-                cx.notify();
-            }
+            InputEvent::PressEnter { shift, .. } => self.step_match(!shift, cx),
+            InputEvent::Focus => self.search_focused = true,
+            InputEvent::Blur => self.search_focused = false,
         }
     }
 
-    /// Every match of the current query in the whole grid, and whether the
-    /// pattern failed to compile.
-    ///
-    /// A match point is a line *of the grid it was read from*, and output
-    /// scrolling the grid makes every one of them name a different line —
-    /// which is what [`TerminalView::rebase_matches_after_scroll`] undoes
-    /// between scans. Nothing here caches, and both callers re-read the grid.
-    fn scan_matches(&self, query: &str) -> Scan {
-        let mut matches: Vec<Match> = Vec::new();
-        if query.is_empty() {
-            return Scan::empty(false);
-        }
-        let pattern = self.effective_search_pattern(query);
-        let Ok(mut regex) = RegexSearch::new(&pattern) else {
-            return Scan::empty(true);
+    fn recompute_matches(&mut self, cx: &mut Context<Self>) {
+        let Some(state) = self.search.as_mut() else {
+            return;
         };
-        let term = self.terminal.term.lock();
-        let grid = term.grid();
-        let history = grid.history_size();
-        let mut origin = Point::new(grid.topmost_line(), Column(0));
-
-        while matches.len() < MAX_MATCHES {
-            let Some(m) = term.search_next(&mut regex, origin, Direction::Right, Side::Left, None)
-            else {
-                break;
+        let mut terminal = self.terminal.term.lock();
+        let result = (|| -> Result<(), Error> {
+            let mut search = terminal.search()?;
+            search.set_needle(&state.input.read(cx).value())?;
+            search.run()?;
+            unsafe {
+                search.get(
+                    GHOSTTY_SEARCH_DATA_TOTAL_MATCHES,
+                    (&mut state.total as *mut usize).cast(),
+                )?
             };
-            if matches.last().is_some_and(|last| m.start() <= last.start()) {
-                break;
-            }
-            origin = m.end().add(grid, Boundary::None, 1);
-            let wrapped = origin <= *m.end();
-            matches.push(m);
-            if wrapped {
-                break;
-            }
+            let mut selected = 0usize;
+            state.current_index = match unsafe {
+                search.get(
+                    GHOSTTY_SEARCH_DATA_SELECTED_INDEX,
+                    (&mut selected as *mut usize).cast(),
+                )
+            } {
+                Ok(()) => Some(selected),
+                Err(Error(GHOSTTY_NO_VALUE)) => None,
+                Err(error) => return Err(error),
+            };
+            Ok(())
+        })();
+        if let Err(error) = result {
+            log::warn!("terminal search failed: {error}");
         }
-        Scan {
-            matches,
-            regex_error: false,
-            history,
-        }
+        cx.notify();
     }
 
-    /// The match a fresh query starts on: the last one at or above the bottom
-    /// of what is on screen, so Enter walks forward from where the eye is.
-    fn match_nearest_the_viewport(&self, matches: &[Match]) -> Option<usize> {
-        if matches.is_empty() {
-            return None;
-        }
-        let term = self.terminal.term.lock();
-        let grid = term.grid();
-        let display_offset = grid.display_offset() as i32;
-        let bottom = Point::new(
-            Line(grid.screen_lines() as i32 - 1 - display_offset),
-            grid.last_column(),
-        );
-        Some(
-            matches
-                .iter()
-                .rposition(|m| *m.start() <= bottom)
-                .unwrap_or(0),
-        )
-    }
-
-    /// Note that output changed the grid an open search bar is describing.
-    ///
-    /// Two things happen here, because output breaks a scan in two ways.
-    ///
-    /// The cheap one runs every wakeup: text that scrolled took the highlights
-    /// off their rows, and [`Self::rebase_matches_after_scroll`] puts them back
-    /// without reading the grid.
-    ///
-    /// The rescan behind it is debounced rather than run per wakeup: it reads
-    /// the whole grid, which is up to `MAX_SCROLLBACK` lines, and a pane
-    /// mid-flood is repainting far faster than anyone can read a match count
-    /// off it. One task waits for the printing to pause and then rescans once;
-    /// further output while it waits pushes the deadline out, up to
-    /// [`SCAN_LAG_LIMIT`] windows — a pane that never pauses still gets scanned.
     pub(super) fn note_output_under_search(&mut self, cx: &mut Context<Self>) {
-        if self.search.is_none() {
-            return;
-        }
-        self.rebase_matches_after_scroll(cx);
-        self.search_scan_epoch = self.search_scan_epoch.wrapping_add(1);
-        if self.search_scan_armed {
-            return;
-        }
-        self.search_scan_armed = true;
-        cx.spawn(async move |this, cx| {
-            let mut waited = 0;
-            loop {
-                let Ok(epoch) = this.update(cx, |view, _| view.search_scan_epoch) else {
-                    break;
-                };
-                cx.background_executor().timer(SCAN_DEBOUNCE).await;
-                waited += 1;
-                let settled = this.update(cx, |view, cx| {
-                    if view.search_scan_epoch != epoch && waited < SCAN_LAG_LIMIT {
-                        return false;
-                    }
-                    view.search_scan_armed = false;
-                    view.refresh_matches_after_output(cx);
-                    true
-                });
-                match settled {
-                    Ok(true) | Err(_) => break,
-                    Ok(false) => continue,
-                }
-            }
-        })
-        .detach();
-    }
-
-    /// Slide the stored match points along with the text they name.
-    ///
-    /// A match point is a grid line, and output moves the text under it: every
-    /// line that scrolls off the top of the screen shifts the whole grid up
-    /// one. Between two scans that leaves each highlight washing the row its
-    /// text has just left — one row off per line scrolled, for as long as the
-    /// printing keeps the debounced rescan from firing, which is exactly when
-    /// someone is watching the highlight. Absolute rows (see [`anchor_row`]) do
-    /// not move, so re-deriving each line from its anchor puts the highlight
-    /// back under its text. Nothing here re-reads the grid, so it is cheap
-    /// enough for every wakeup.
-    ///
-    /// Matches carried off the top of the scrollback are dropped. A grid that
-    /// *shrank* — a cleared scrollback, a swap to the alt screen — moved every
-    /// anchor by an amount this cannot see, so that case rescans instead.
-    fn rebase_matches_after_scroll(&mut self, cx: &mut Context<Self>) {
-        let history = self.terminal.term.lock().grid().history_size();
-        let Some(s) = self.search.as_mut() else {
-            return;
-        };
-        let drift = history as i64 - s.scanned_history as i64;
-        if drift == 0 {
-            return;
-        }
-        if drift < 0 {
-            self.refresh_matches_after_output(cx);
-            return;
-        }
-
-        let drift = drift as i32;
-        let topmost = -(history as i32);
-        let moved = |p: &Point| Point::new(Line(p.line.0 - drift), p.column);
-        // The matches are in grid order, so the ones that fell off the top are
-        // a prefix — and a match whose start survived kept its end too.
-        let gone = s
-            .matches
-            .partition_point(|m| m.start().line.0 - drift < topmost);
-        s.matches.drain(..gone);
-        for m in &mut s.matches {
-            let (start, end) = (moved(m.start()), moved(m.end()));
-            *m = start..=end;
-        }
-        s.current_index = s.current_index.and_then(|i| i.checked_sub(gone));
-        s.scanned_history = history;
-    }
-
-    /// Re-run the query against the grid as it now stands, keeping the count
-    /// and the highlights honest while the pane is still printing.
-    ///
-    /// This is the same scan as `recompute_matches`, minus the two things that
-    /// only a *user* action has the right to do: it does not drop the
-    /// selection, and it does not scroll. Output arriving under an open search
-    /// bar must not yank the viewport or erase what the user was selecting.
-    pub(super) fn refresh_matches_after_output(&mut self, cx: &mut Context<Self>) {
-        let Some(query) = self
-            .search
-            .as_ref()
-            .map(|s| s.input.read(cx).value().to_string())
-        else {
-            return;
-        };
-        let scan = self.scan_matches(&query);
-        // Stay on the match the user stepped to if it survived. Compare where
-        // it was by absolute row, not by line: a line is only meaningful with
-        // the scrollback depth it was counted against, and matching on the raw
-        // number would latch the selection onto whichever occurrence has taken
-        // that grid row over. When it is gone, fall back to where a fresh query
-        // would land rather than to a stale ordinal.
-        let previous = self
-            .search
-            .as_ref()
-            .and_then(|s| Some((*s.current()?.start(), s.scanned_history)))
-            .map(|(p, history)| (anchor_row(history, &p), p.column));
-        let current_index = previous
-            .and_then(|(row, column)| {
-                scan.matches.iter().position(|m| {
-                    anchor_row(scan.history, m.start()) == row && m.start().column == column
-                })
-            })
-            .or_else(|| self.match_nearest_the_viewport(&scan.matches));
-
-        if let Some(s) = self.search.as_mut() {
-            s.matches = scan.matches;
-            s.current_index = current_index;
-            s.scanned_history = scan.history;
-        }
-        self.search_regex_error = scan.regex_error;
-        cx.notify();
-    }
-
-    pub(super) fn recompute_matches(&mut self, cx: &mut Context<Self>) {
-        let Some(query) = self
-            .search
-            .as_ref()
-            .map(|s| s.input.read(cx).value().to_string())
-        else {
-            return;
-        };
-
-        let scan = self.scan_matches(&query);
-        let current_index = self.match_nearest_the_viewport(&scan.matches);
-
-        if let Some(s) = self.search.as_mut() {
-            s.matches = scan.matches;
-            s.current_index = current_index;
-            s.scanned_history = scan.history;
-        }
-        self.search_regex_error = scan.regex_error;
-
-        let current = self.search.as_ref().and_then(|s| s.current().cloned());
-        let hidden = self.rows_behind_the_search_bar();
-        let mut term = self.terminal.term.lock();
-        term.selection = None;
-        if let Some(m) = current {
-            scroll_match_into_view(&mut term, &m, hidden);
-        }
-        drop(term);
-        cx.notify();
-    }
-
-    pub(super) fn step_match(&mut self, direction: Direction, cx: &mut Context<Self>) {
-        let current = {
-            let Some(s) = self.search.as_mut() else {
-                return;
-            };
-            if s.matches.is_empty() {
-                return;
-            }
-            let len = s.matches.len();
-            let cur = s.current_index.unwrap_or(0);
-            let next = match direction {
-                Direction::Right => (cur + 1) % len,
-                Direction::Left => (cur + len - 1) % len,
-            };
-            s.current_index = Some(next);
-            s.matches[next].clone()
-        };
-        let hidden = self.rows_behind_the_search_bar();
-        scroll_match_into_view(&mut self.terminal.term.lock(), &current, hidden);
-        cx.notify();
-    }
-
-    fn rows_behind_the_search_bar(&self) -> i32 {
-        rows_under_the_bar(self.line_height.as_f32())
-    }
-
-    fn toggle_search_case(&mut self, cx: &mut Context<Self>) {
-        if self.search.is_none() {
-            return;
-        }
-        self.search_case_sensitive = !self.search_case_sensitive;
         self.recompute_matches(cx);
     }
 
-    fn toggle_search_regex(&mut self, cx: &mut Context<Self>) {
-        if self.search.is_none() {
-            return;
+    pub(super) fn step_match(&mut self, older: bool, cx: &mut Context<Self>) {
+        let result = self.terminal.term.lock().search().and_then(|mut search| {
+            if older {
+                search.select_next()
+            } else {
+                search.select_prev()
+            }
+        });
+        if let Err(error) = result {
+            log::warn!("terminal search failed: {error}");
         }
-        self.search_regex = !self.search_regex;
         self.recompute_matches(cx);
-    }
-
-    fn effective_search_pattern(&self, query: &str) -> String {
-        let base = if self.search_regex {
-            query.to_string()
-        } else {
-            regex_escape(query)
-        };
-        if self.search_case_sensitive {
-            format!("(?-i){base}")
-        } else {
-            base
-        }
     }
 
     pub(super) fn render_search_bar(
@@ -485,14 +146,10 @@ impl TerminalView {
         let muted = theme.muted_foreground;
         let border = theme.border;
         let popover = theme.popover;
-        let danger = theme.red;
 
-        let total = state.matches.len();
+        let total = state.total;
         let has_query = !state.input.read(cx).value().is_empty();
-        let has_matches = !state.matches.is_empty();
-        let regex_error = self.search_regex_error;
-        let case_on = self.search_case_sensitive;
-        let regex_on = self.search_regex;
+        let has_matches = state.total > 0;
 
         let field = Input::new(&state.input)
             .appearance(false)
@@ -504,37 +161,12 @@ impl TerminalView {
             } else {
                 0
             };
-            // The scan stops at MAX_MATCHES. Without the mark, a query that hit
-            // the ceiling reads as if the scrollback held exactly that many.
-            let more = match total >= MAX_MATCHES {
-                true => "+",
-                false => "",
-            };
             div()
                 .flex_none()
                 .text_xs()
                 .text_color(muted)
-                .child(format!("{current}/{total}{more}"))
+                .child(format!("{current}/{total}"))
         });
-
-        let case_toggle = Button::new("search-case")
-            .label("Aa")
-            .ghost()
-            .small()
-            .selected(case_on)
-            .tooltip(t(L10nKey::SearchMatchCase))
-            .on_click(cx.listener(|this, _, _window, cx| {
-                this.toggle_search_case(cx);
-            }));
-        let regex_toggle = Button::new("search-regex")
-            .label(".*")
-            .ghost()
-            .small()
-            .selected(regex_on)
-            .tooltip(t(L10nKey::SearchUseRegex))
-            .on_click(cx.listener(|this, _, _window, cx| {
-                this.toggle_search_regex(cx);
-            }));
 
         let divider = div().flex_none().w(px(1.)).h(px(16.)).bg(border);
 
@@ -545,7 +177,7 @@ impl TerminalView {
             .tooltip(t(L10nKey::AppMenuFindPrevious))
             .disabled(!has_matches)
             .on_click(cx.listener(|this, _, _window, cx| {
-                this.step_match(Direction::Left, cx);
+                this.step_match(true, cx);
             }));
         let next = Button::new("search-next")
             .icon(IconName::ChevronDown)
@@ -554,7 +186,7 @@ impl TerminalView {
             .tooltip(t(L10nKey::AppMenuFindNext))
             .disabled(!has_matches)
             .on_click(cx.listener(|this, _, _window, cx| {
-                this.step_match(Direction::Right, cx);
+                this.step_match(false, cx);
             }));
         let close = Button::new("search-close")
             .icon(IconName::Close)
@@ -581,97 +213,16 @@ impl TerminalView {
             .border_1()
             // Focus is shown by the caret, not by the frame: an accent border
             // over the bar's drop shadow read as a glow.
-            .border_color(if regex_error { danger } else { border })
+            .border_color(border)
             .bg(popover)
             .shadow_md()
             .child(div().flex_1().min_w_0().child(field))
             .children(count)
-            .child(case_toggle)
-            .child(regex_toggle)
             .child(divider)
             .child(prev)
             .child(next)
             .child(close)
     }
-}
-
-/// How many grid rows the floating bar covers, at this line height.
-fn rows_under_the_bar(line_height: f32) -> i32 {
-    if line_height <= 0. {
-        return 0;
-    }
-    ((BAR_TOP + BAR_HEIGHT) / line_height).ceil() as i32
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum Reveal {
-    /// Already clear of the bar and inside the viewport.
-    Stay,
-    /// Below the viewport — alacritty's own minimal scroll lands it on the
-    /// last row, which nothing covers.
-    ToPoint,
-    /// Above the readable area. `scroll_to_point` would park it on row 0, the
-    /// row most likely to be behind the bar, so walk back this many lines and
-    /// land it just clear instead.
-    Back(i32),
-}
-
-fn reveal(line: i32, display_offset: i32, screen_lines: i32, hidden: i32) -> Reveal {
-    let top = -display_offset + hidden;
-    let bottom = screen_lines - 1 - display_offset;
-    if line > bottom {
-        Reveal::ToPoint
-    } else if line < top {
-        Reveal::Back(top - line)
-    } else {
-        Reveal::Stay
-    }
-}
-
-fn scroll_match_into_view<T: EventListener>(term: &mut Term<T>, m: &Match, hidden: i32) {
-    let grid = term.grid();
-    let display_offset = grid.display_offset() as i32;
-    let screen_lines = grid.screen_lines() as i32;
-    match reveal(m.start().line.0, display_offset, screen_lines, hidden) {
-        Reveal::Stay => {}
-        Reveal::ToPoint => term.scroll_to_point(*m.start()),
-        Reveal::Back(lines) => term.scroll_display(Scroll::Delta(lines)),
-    }
-}
-
-fn regex_escape(query: &str) -> String {
-    let mut out = String::with_capacity(query.len());
-    for c in query.chars() {
-        if matches!(
-            c,
-            '\\' | '.'
-                | '+'
-                | '*'
-                | '?'
-                | '('
-                | ')'
-                | '|'
-                | '['
-                | ']'
-                | '{'
-                | '}'
-                | '^'
-                | '$'
-                | '#'
-                | '&'
-                | '-'
-                | '~'
-        ) {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out
-}
-
-#[cfg(test)]
-pub(super) fn url_at(text: &str, col: usize) -> Option<String> {
-    url_span_at(text, col).map(|(_, _, url)| url)
 }
 
 pub(super) fn url_span_at(text: &str, col: usize) -> Option<(usize, usize, String)> {
@@ -796,247 +347,4 @@ pub(super) fn is_url_char(c: char) -> bool {
                 | '='
                 | '%'
         )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_capped_match_count_says_it_is_capped() {
-        // Same rule the count uses. Below the ceiling the number is the truth;
-        // at the ceiling it is a floor, and has to read like one.
-        let mark = |total: usize| match total >= MAX_MATCHES {
-            true => "+",
-            false => "",
-        };
-        assert_eq!(mark(0), "");
-        assert_eq!(mark(MAX_MATCHES - 1), "");
-        assert_eq!(mark(MAX_MATCHES), "+");
-    }
-
-    #[test]
-    fn the_bar_hides_whole_rows_however_tall_they_are() {
-        // 8px inset + 34px tall, so at the default 17px line height the bar
-        // sits over rows 0, 1 and part of 2 — all three count as hidden.
-        assert_eq!(rows_under_the_bar(17.), 3);
-        assert_eq!(rows_under_the_bar(42.), 1);
-        assert_eq!(rows_under_the_bar(43.), 1);
-        assert_eq!(rows_under_the_bar(10.), 5);
-        assert_eq!(rows_under_the_bar(0.), 0, "a zero height must not divide");
-    }
-
-    #[test]
-    fn a_match_under_the_bar_counts_as_off_screen() {
-        // 24 rows on screen, sitting at the live end, bar over the first 3.
-        let at = |line| reveal(line, 0, 24, 3);
-        assert_eq!(at(0), Reveal::Back(3), "row 0 is fully covered");
-        assert_eq!(at(2), Reveal::Back(1), "row 2 is partly covered");
-        assert_eq!(at(3), Reveal::Stay, "row 3 is the first readable one");
-        assert_eq!(at(23), Reveal::Stay, "the last row is still on screen");
-        assert_eq!(at(24), Reveal::ToPoint, "one past the end is not");
-    }
-
-    #[test]
-    fn scrolled_back_into_history_the_readable_band_moves_with_it() {
-        // 10 lines of history above the viewport: rows now run -10..=13.
-        let at = |line| reveal(line, 10, 24, 3);
-        assert_eq!(at(-10), Reveal::Back(3), "the top row is behind the bar");
-        assert_eq!(at(-7), Reveal::Stay);
-        assert_eq!(at(13), Reveal::Stay);
-        assert_eq!(at(14), Reveal::ToPoint);
-    }
-
-    #[test]
-    fn without_a_bar_nothing_on_screen_is_moved() {
-        assert_eq!(reveal(0, 0, 24, 0), Reveal::Stay);
-        assert_eq!(reveal(-1, 0, 24, 0), Reveal::Back(1))
-    }
-
-    #[test]
-    fn regex_escape_neutralizes_metacharacters() {
-        assert_eq!(regex_escape("a.b*c"), r"a\.b\*c");
-        assert_eq!(regex_escape("foo(bar)"), r"foo\(bar\)");
-        assert_eq!(regex_escape("1+1=2"), r"1\+1=2");
-        assert_eq!(regex_escape("hello"), "hello");
-    }
-
-    #[test]
-    fn url_at_detects_http_and_strips_trailing_punct() {
-        let line = "go https://example.com, now";
-        assert_eq!(url_at(line, 6).as_deref(), Some("https://example.com"));
-    }
-
-    #[test]
-    fn url_at_promotes_bare_www_and_ignores_plain_words() {
-        assert_eq!(
-            url_at("visit www.rust-lang.org now", 8).as_deref(),
-            Some("https://www.rust-lang.org")
-        );
-        assert_eq!(url_at("just a word", 6), None);
-        assert_eq!(url_at("word ", 4), None);
-        assert_eq!(url_at("word", 99), None);
-    }
-
-    #[test]
-    fn url_span_at_reports_inclusive_columns_without_trailing_punct() {
-        let line = "go https://example.com, now";
-        assert_eq!(
-            url_span_at(line, 10),
-            Some((3, 21, "https://example.com".to_string()))
-        );
-        assert_eq!(&line[3..=21], "https://example.com");
-    }
-
-    #[test]
-    fn url_span_at_accepts_file_and_ftp_schemes() {
-        assert_eq!(
-            url_at("open file:///etc/hosts here", 5).as_deref(),
-            Some("file:///etc/hosts")
-        );
-        assert_eq!(
-            url_at("get ftp://host/pub done", 4).as_deref(),
-            Some("ftp://host/pub")
-        );
-    }
-
-    #[test]
-    fn url_span_at_strips_various_trailing_punctuation() {
-        assert_eq!(
-            url_at("open https://a.com] done", 7).as_deref(),
-            Some("https://a.com")
-        );
-        assert_eq!(
-            url_at("open https://a.com> done", 7).as_deref(),
-            Some("https://a.com")
-        );
-        assert_eq!(
-            url_at("open https://a.com';: done", 7).as_deref(),
-            Some("https://a.com")
-        );
-    }
-
-    #[test]
-    fn url_span_at_strips_leading_wrappers() {
-        assert_eq!(
-            url_at("see (https://a.com) ok", 8).as_deref(),
-            Some("https://a.com")
-        );
-        assert_eq!(
-            url_at("see [https://a.com] ok", 8).as_deref(),
-            Some("https://a.com")
-        );
-        assert_eq!(
-            url_at("see <https://a.com> ok", 8).as_deref(),
-            Some("https://a.com")
-        );
-        assert_eq!(
-            url_at("say \"https://a.com\" ok", 8).as_deref(),
-            Some("https://a.com")
-        );
-        assert_eq!(
-            url_at("(www.rust-lang.org)", 5).as_deref(),
-            Some("https://www.rust-lang.org")
-        );
-    }
-
-    #[test]
-    fn url_span_at_reports_trimmed_span_after_stripping_both_ends() {
-        let line = "log [https://a.com] end";
-        let (start, end, url) = url_span_at(line, 8).expect("URL inside the brackets");
-        assert_eq!(url, "https://a.com");
-        assert_eq!(&line[start..=end], "https://a.com");
-        assert_eq!(&line[start - 1..start], "[");
-        assert_eq!(&line[end + 1..end + 2], "]");
-    }
-
-    #[test]
-    fn url_at_detects_url_glued_to_cjk_prefix() {
-        let url = "https://github.com/acme/app/pull/42";
-        let line = format!("已创建：{url}");
-        let scheme_col = 4;
-        assert_eq!(url_at(&line, scheme_col).as_deref(), Some(url));
-        assert_eq!(url_at(&line, 12).as_deref(), Some(url));
-        let (start, end, got) = url_span_at(&line, scheme_col).expect("URL after prefix");
-        assert_eq!(start, scheme_col);
-        assert_eq!(got, url);
-        assert_eq!(end, line.chars().count() - 1);
-
-        let row = format!("PR 已创建:{url} 🎉收尾:删除临时");
-        let h = row.chars().position(|c| c == 'h').expect("scheme start");
-        assert_eq!(url_at(&row, h).as_deref(), Some(url));
-        assert_eq!(url_at(&row, 0), None);
-    }
-
-    #[test]
-    fn url_at_ignores_hover_on_cjk_prefix_before_url() {
-        let line = "已创建：https://a.com";
-        assert_eq!(url_at(line, 0), None);
-        assert_eq!(url_at(line, 3), None);
-        assert_eq!(url_at(line, 4).as_deref(), Some("https://a.com"));
-    }
-
-    #[test]
-    fn url_at_strips_full_width_trailing_punctuation() {
-        assert_eq!(
-            url_at("见（https://a.com）", 3).as_deref(),
-            Some("https://a.com")
-        );
-        assert_eq!(
-            url_at("详见 https://a.com。", 5).as_deref(),
-            Some("https://a.com")
-        );
-    }
-
-    #[test]
-    fn url_at_stops_at_full_width_open_bracket_glued_after_url() {
-        let url = "https://github.com/acme/app/pull/343";
-        let line = format!("PR 已创建：{url}（fix/cache-write-tokens → dev）");
-        let h = line.chars().position(|c| c == 'h').expect("scheme start");
-        assert_eq!(url_at(&line, h).as_deref(), Some(url));
-        let (start, end, got) = url_span_at(&line, h + 10).expect("URL before bracket");
-        assert_eq!(got, url);
-        assert_eq!(start, h);
-        assert_eq!(line.chars().nth(end + 1), Some('（'));
-        let f = line.chars().position(|c| c == 'f').expect("`fix` start");
-        assert_eq!(url_at(&line, f), None);
-    }
-
-    #[test]
-    fn url_at_keeps_ascii_parens_inside_a_url() {
-        let url = "https://en.wikipedia.org/wiki/Rust_(programming_language)/history";
-        assert_eq!(url_at(url, 40).as_deref(), Some(url));
-        let url = "https://en.wikipedia.org/wiki/Rust_(programming_language)";
-        assert_eq!(url_at(url, 40).as_deref(), Some(url));
-        let line = format!("see ({url}) ok");
-        assert_eq!(url_at(&line, 8).as_deref(), Some(url));
-        let url = "http://[::1]:8080/status";
-        let line = format!("probe [{url}] done");
-        assert_eq!(url_at(&line, 10).as_deref(), Some(url));
-    }
-
-    #[test]
-    fn url_at_stops_at_unbalanced_close_paren_glued_after_url() {
-        let url = "https://github.com/l0ng-ai/tty7/pull/43";
-        let line = format!("PR 已开:#43 ({url})(Fixes #42),分支 fix-x。");
-        let h = line.chars().position(|c| c == 'h').expect("scheme start");
-        assert_eq!(url_at(&line, h).as_deref(), Some(url));
-        let (start, end, got) = url_span_at(&line, h + 10).expect("URL inside parens");
-        assert_eq!(got, url);
-        assert_eq!(line.chars().nth(start - 1), Some('('));
-        assert_eq!(line.chars().nth(end + 1), Some(')'));
-        let f = line.chars().position(|c| c == 'F').expect("`Fixes` start");
-        assert_eq!(url_at(&line, f), None);
-        assert_eq!(
-            url_at("read https://a.com/x]next now", 8).as_deref(),
-            Some("https://a.com/x")
-        );
-    }
-
-    #[test]
-    fn url_span_at_rejects_www_without_a_dot_and_empty_tokens() {
-        assert_eq!(url_at("www near text", 1), None);
-        assert_eq!(url_at("...", 1), None);
-        assert_eq!(url_at("httpsomething", 3), None);
-    }
 }

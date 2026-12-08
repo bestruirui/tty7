@@ -1,24 +1,22 @@
 //! Quick launch for the coding agents this machine can run (#955).
 //!
 //! Launching an agent never types into a pane that already exists. It opens a
-//! new shell — a tab in the active tab's directory, or a split when the entry
-//! point was asked for one — and types the agent's command line into *that*
-//! shell once it is there. The agent then runs the way a hand-typed one does:
-//! the daemon detects it from the pane's foreground, status and resume work as
-//! usual, and quitting it leaves the shell behind.
+//! new shell tab in the active tab's directory and types the agent's command
+//! line into that shell once it is there. The daemon detects the agent from
+//! the pane's foreground, status and resume work as usual, and quitting it
+//! leaves the shell behind.
 //!
 //! The server supplies installed agents; the app orders them by frecency.
 
-use crate::ui::agent_display::AgentDisplay as _;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use gpui::component::WindowExt as _;
-use gpui::{App, Axis, Context, Window};
+use gpui::{App, Context, Window};
 
 use crate::core::config::{Config, ProfileUsage, unix_now};
 use crate::ui::agent_display::CLIAgent;
-use crate::ui::app::{SpawnWhere, Tty7App};
+use crate::ui::app::Tty7App;
 use crate::ui::i18n::L10nKey;
 use crate::ui::pane::PaneSlot;
 
@@ -128,7 +126,6 @@ impl Tty7App {
     pub(crate) fn launch_agent(
         &mut self,
         agent: CLIAgent,
-        at: SpawnWhere,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -136,24 +133,17 @@ impl Tty7App {
             return;
         };
         let command = agent.launch_command(&config.agent_launch);
-        match at {
-            SpawnWhere::NewTab => {
-                let cwd = self.tabs.get(self.active).and_then(|t| {
-                    t.pane
-                        .focused_or_first(window, cx)
-                        .and_then(|leaf| leaf.read(cx).spawnable_cwd())
-                });
-                let group = self
-                    .sidebar_group_keys(cx)
-                    .get(self.active)
-                    .cloned()
-                    .flatten();
-                self.create_tab(cwd, None, Some(command), group, window, cx)
-            }
-            SpawnWhere::Split => {
-                self.split_slot(Axis::Horizontal, Some(None), Some(command), window, cx)
-            }
-        }
+        let cwd = self.tabs.get(self.active).and_then(|t| {
+            t.pane
+                .focused_or_first(window, cx)
+                .and_then(|leaf| leaf.read(cx).cwd())
+        });
+        let group = self
+            .sidebar_group_keys(cx)
+            .get(self.active)
+            .cloned()
+            .flatten();
+        self.create_tab(cwd, None, Some(command), group, window, cx);
         // Recency only: the run is counted when the pane reports the agent
         // actually running, so a launch and its detection are one use, not two.
         self.update_config(cx, |cfg| {
@@ -168,7 +158,7 @@ impl Tty7App {
     pub(crate) fn new_agent_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let offered = self.offered_agents(cx);
         match most_recent(&offered, &cx.global::<Config>().agent_frecency) {
-            Some(agent) => self.launch_agent(agent, SpawnWhere::NewTab, window, cx),
+            Some(agent) => self.launch_agent(agent, window, cx),
             None => {
                 window.push_notification(crate::ui::i18n::t(L10nKey::AppNoAgentOnPath), cx);
             }
@@ -216,12 +206,12 @@ mod tests {
             ("codex", 3, NOW - DAY),
             ("claude", 12, NOW - 2 * DAY),
             // Used a lot, but so long ago that it has decayed below Codex.
-            ("gemini", 20, NOW - 200 * DAY),
+            ("antigravity", 20, NOW - 200 * DAY),
         ]);
         let offered = by_frecency(
             [
                 CLIAgent::Aider,
-                CLIAgent::Gemini,
+                CLIAgent::Antigravity,
                 CLIAgent::Codex,
                 CLIAgent::Claude,
                 CLIAgent::Amp,
@@ -234,7 +224,7 @@ mod tests {
             vec![
                 CLIAgent::Claude,
                 CLIAgent::Codex,
-                CLIAgent::Gemini,
+                CLIAgent::Antigravity,
                 // Never used: they keep the order they were found in.
                 CLIAgent::Aider,
                 CLIAgent::Amp,
@@ -244,7 +234,7 @@ mod tests {
 
     #[test]
     fn new_agent_tab_opens_the_most_recently_used_agent() {
-        let offered = [CLIAgent::Claude, CLIAgent::Codex, CLIAgent::Gemini];
+        let offered = [CLIAgent::Claude, CLIAgent::Codex, CLIAgent::Antigravity];
         // Claude is used more, but Codex was the last one run or launched.
         let used = usage(&[
             ("claude", 40, NOW - DAY),
@@ -260,8 +250,11 @@ mod tests {
         );
         assert_eq!(most_recent(&[], &used), None);
         // A launch that only stamped recency counts as the most recent.
-        let launched = usage(&[("claude", 40, NOW - DAY), ("gemini", 0, NOW)]);
-        assert_eq!(most_recent(&offered, &launched), Some(CLIAgent::Gemini));
+        let launched = usage(&[("claude", 40, NOW - DAY), ("antigravity", 0, NOW)]);
+        assert_eq!(
+            most_recent(&offered, &launched),
+            Some(CLIAgent::Antigravity)
+        );
     }
 
     #[test]

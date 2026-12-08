@@ -869,7 +869,7 @@ fn restart_replaces_the_running_daemon() {
     let killed = journal
         .iter()
         .position(
-            |j| matches!(j, Journal::Exec(c) if *c == format!("{} --stop", shell_quote(BINARY))),
+            |j| matches!(j, Journal::Exec(c) if *c == format!("{} --stop", quote_literal(BINARY, Quoting::PosixOrFish))),
         )
         .expect("the old daemon is asked to stop");
     let launched = journal.iter().position(|j| *j == Journal::Launch).unwrap();
@@ -903,7 +903,7 @@ fn a_restart_with_nothing_to_start_leaves_the_running_daemon_alone() {
     );
     assert!(
         !remote.journal().iter().any(
-            |j| matches!(j, Journal::Exec(c) if *c == format!("{} --stop", shell_quote(BINARY)))
+            |j| matches!(j, Journal::Exec(c) if *c == format!("{} --stop", quote_literal(BINARY, Quoting::PosixOrFish)))
         ),
         "nothing was stopped: {:?}",
         remote.journal()
@@ -941,7 +941,7 @@ fn replacing_installs_the_matching_server_and_then_restarts_into_it() {
     let killed = journal
         .iter()
         .position(
-            |j| matches!(j, Journal::Exec(c) if *c == format!("{} --stop", shell_quote(&old))),
+            |j| matches!(j, Journal::Exec(c) if *c == format!("{} --stop", quote_literal(&old, Quoting::PosixOrFish))),
         )
         .expect("the old daemon is asked to stop");
     let written = journal
@@ -1007,7 +1007,7 @@ fn manual_deployment_replaces_the_installed_binary_and_restarts() {
     let killed = journal
         .iter()
         .position(
-            |j| matches!(j, Journal::Exec(c) if *c == format!("{} --stop", shell_quote(BINARY))),
+            |j| matches!(j, Journal::Exec(c) if *c == format!("{} --stop", quote_literal(BINARY, Quoting::PosixOrFish))),
         )
         .expect("the old daemon is asked to stop");
     let launched = journal
@@ -1023,13 +1023,19 @@ fn manual_deployment_replaces_the_installed_binary_and_restarts() {
 
 #[test]
 fn remote_paths_are_shell_quoted() {
-    assert_eq!(shell_quote("/home/me/bin"), "'/home/me/bin'");
     assert_eq!(
-        shell_quote("/home/my box/tty7-server"),
+        quote_literal("/home/me/bin", Quoting::PosixOrFish),
+        "'/home/me/bin'"
+    );
+    assert_eq!(
+        quote_literal("/home/my box/tty7-server", Quoting::PosixOrFish),
         "'/home/my box/tty7-server'"
     );
-    assert_eq!(shell_quote("/home/o'brien/x"), r"'/home/o'\''brien/x'");
-    let quoted = shell_quote("/tmp/x'; rm -rf ~; echo '");
+    assert_eq!(
+        quote_literal("/home/o'brien/x", Quoting::PosixOrFish),
+        r"'/home/o'\''brien/x'"
+    );
+    let quoted = quote_literal("/tmp/x'; rm -rf ~; echo '", Quoting::PosixOrFish);
     let inner = quoted
         .strip_prefix('\'')
         .and_then(|s| s.strip_suffix('\''))
@@ -1100,56 +1106,6 @@ fn exec_failures_quote_stderr_when_there_is_any() {
     };
     assert!(killed.failure_reason().contains("killed"));
     assert!(!killed.success());
-}
-
-#[test]
-fn a_bundle_is_used_instead_of_downloading() {
-    let dir = std::env::temp_dir().join(format!("tty7-bundle-src-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join(ASSET_LINUX_X86_64), b"\x7fELF local build").unwrap();
-
-    let release = FakeRelease::new();
-    let source = BundledOrRelease {
-        fetch: &release,
-        bundled: bundled::BundledServerBinary::in_dirs(vec![dir.clone()]),
-    };
-    let loaded = source
-        .load("26.7.5", ASSET_LINUX_X86_64)
-        .expect("loads locally");
-    assert_eq!(loaded.bytes, b"\x7fELF local build");
-    assert!(
-        release.fetched().is_empty(),
-        "a local install must not touch the network"
-    );
-    assert!(
-        loaded.origin.contains(&dir.display().to_string()),
-        "the prompt names where the bytes came from: {}",
-        loaded.origin
-    );
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn missing_bundled_binary_respects_the_build_channel() {
-    let dir = std::env::temp_dir().join(format!("tty7-bundle-discover-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-
-    let release = FakeRelease::new();
-    let source = BundledOrRelease {
-        fetch: &release,
-        bundled: bundled::BundledServerBinary::in_dirs(vec![dir.clone()]),
-    };
-    let loaded = source.load("26.7.5", ASSET_LINUX_X86_64);
-    if cfg!(debug_assertions) {
-        assert!(matches!(loaded, Err(InstallError::MissingBundled { .. })));
-        assert!(release.fetched().is_empty());
-    } else {
-        assert_eq!(loaded.unwrap().bytes, SERVER_BYTES);
-        assert_eq!(release.fetched().len(), 2);
-    }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[derive(Default)]

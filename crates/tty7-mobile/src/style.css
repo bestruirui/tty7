@@ -661,7 +661,7 @@ code {
   box-shadow: inset 0 0 0 2px var(--waiting);
 }
 
-/* Machine tiles and pane avatars: quiet greys, the agent's mark in ink. */
+/* Machine tiles and pane avatars: no background disc or circular clip. */
 
 .tile {
   display: grid;
@@ -695,35 +695,20 @@ code {
   display: grid;
   place-items: center;
   flex: none;
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
-  background: var(--fill);
+  width: 28px;
+  height: 28px;
+  color: var(--ink);
+}
+
+.avatar.terminal {
   color: var(--ink-soft);
 }
 
-.avatar .mark {
-  width: 17px;
-  height: 17px;
-  background: var(--ink-soft);
-  -webkit-mask: var(--mark) center / contain no-repeat;
-  mask: var(--mark) center / contain no-repeat;
-}
-
-/* A hairline keeps a disc as dark as the page (Codex's black) a shape. */
-.avatar.branded {
-  background: var(--brand-field);
-  color: var(--brand-ink);
-  box-shadow: inset 0 0 0 0.5px var(--hair);
-}
-
-.avatar.branded .mark {
-  background: var(--brand-ink);
-}
-
-.avatar .glyph {
-  font: 600 12px var(--mono);
-  letter-spacing: -0.06em;
+.avatar svg,
+.avatar img {
+  width: 22px;
+  height: 22px;
+  display: block;
 }
 
 /* Loading */
@@ -733,6 +718,7 @@ code {
 }
 
 .skeleton .avatar {
+  border-radius: 50%;
   background: var(--hair);
 }
 
@@ -1218,32 +1204,19 @@ html.scanning #app {
   overflow-x: auto;
 }
 
-/* Panning, xterm's box has to span every column: at the view's width it ends
-   partway across the pane, so its scrollback stops taking touches past that
-   point and its scrollbar pans off with the text. `pinScrollbar` keeps the
-   bar at the visible edge. */
-.term.panning .xterm {
+/* Keep every terminal column reachable during horizontal panning. */
+.term.panning .ghostty-terminal {
   width: max-content;
 }
 
-/* xterm's vertical scrollbar is VS Code's: a 14px square slider. Shape it like
-   the thin rounded indicator WebKit draws for the sideways pan, so the two
-   axes read as one kind of thing. The colours come from the theme. */
-.term .xterm-scrollable-element > .scrollbar.vertical > .slider {
-  left: auto !important;
-  right: 2px;
-  width: 3px !important;
-  border-radius: 1.5px;
-}
-
-.term .xterm {
+.term .ghostty-terminal {
   -webkit-user-select: text;
   user-select: text;
 }
 
 /* Shifted by part of a row while a swipe scrolls it (main.ts `setFrac`):
    kept on its own layer so that is a move, not a repaint. */
-.term .xterm-screen {
+.term .ghostty-screen {
   will-change: transform;
 }
 
@@ -1346,7 +1319,7 @@ html.scanning #app {
 
 /* Room above the first row for the find bar, so a match there can be
    scrolled out from under it. */
-.term-screen.finding .term .xterm {
+.term-screen.finding .term .ghostty-terminal {
   margin-top: 60px;
 }
 
@@ -1712,22 +1685,17 @@ html.scanning #app {
 }
 
 .agent-choice {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
+  display: grid;
+  place-items: center;
   height: 84px;
   border-radius: 18px;
   background: var(--cell);
   box-shadow: 0 0 0 0.5px var(--hair);
-  font-size: 14px;
   transition: box-shadow 0.2s;
 }
 
 .agent-choice.on {
   box-shadow: 0 0 0 1.5px var(--ink);
-  font-weight: 600;
 }
 
 .row.choice {
@@ -2523,8 +2491,7 @@ html[data-nav="pop"]::view-transition-new(root) {
   inset: -3px;
 }
 
-/* The cursor and an input method's composing text, over the pane while it
-   is typed into (main.ts `caret`). */
+/* Input method composing text over the pane (main.ts `caret`). */
 .term-caret {
   position: absolute;
   z-index: 1;
@@ -2544,28 +2511,8 @@ html[data-nav="pop"]::view-transition-new(root) {
   align-items: center;
   white-space: pre;
   background: var(--term);
-  color: var(--ink);
+  color: inherit;
   text-decoration: underline;
   text-underline-offset: 2px;
 }
 
-.term-preedit:empty {
-  display: none;
-}
-
-.term-caret-block {
-  width: var(--cell);
-  background: var(--ink);
-  opacity: 0.75;
-  animation: caret-blink 1.1s steps(1) infinite;
-}
-
-.term-caret.bare .term-caret-block {
-  display: none;
-}
-
-@keyframes caret-blink {
-  50% {
-    opacity: 0.2;
-  }
-}

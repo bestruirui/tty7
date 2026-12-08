@@ -11,23 +11,19 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::core::actions::*;
-use crate::core::config::{
-    Config, CursorStyle as ConfigCursorStyle, MouseZoomModifier, NewTabPosition, ShellConfig,
-    WindowBackdrop,
-};
+use crate::core::config::{Config, MouseZoomModifier, NewTabPosition, ShellConfig, WindowBackdrop};
 use crate::core::session::{WorkspaceId, WorkspaceStore};
 use crate::core::window_state::WindowState;
 use crate::terminal::view::{ChildExited, TerminalView};
-use crate::ui::forwards::{ForwardFields, added_forward, rule_of};
+use crate::ui::forwards::{ForwardFields, added_forward};
 use crate::ui::host_registry::HostId;
 use crate::ui::i18n::{L10nKey, set_locale, t, t_fmt};
 use crate::ui::pane::{Dir, Pane, PaneSlot};
 use crate::ui::presets::Fill;
 use crate::ui::settings::{Recording, SettingsSection, SettingsState, ThemeEditor};
 use crate::ui::theme::{apply_theme, set_menus};
-use tty7_client::v1::ListShellsResponse as ShellInventory;
-use tty7_client::v1::RemoteKind;
-use tty7_client::v1::ShellLaunch;
+use tty7_client::v1::CursorShape;
+use tty7_client::v1::ShellInfo;
 
 /// Where a row taken out of the new-tab menu lands.
 ///
@@ -372,26 +368,13 @@ pub(crate) fn window_mark() -> Option<impl IntoElement> {
 
 pub struct Tab {
     pub pane: Pane,
-    pub name: Option<String>,
+    pub data: tty7_client::v1::Tab,
     last_focused: Option<gpui::EntityId>,
     /// The pane zoomed in this tab, stashed here by `activate` while another
     /// tab is on screen — zoom is a tab's view state, not the window's, so
     /// looking at another tab and coming back must not lose it (#599). `None`
     /// while the tab is active: then the zoom lives in `Tty7App::maximized`.
     pub(crate) zoomed: Option<Entity<TerminalView>>,
-    /// The pinned sidebar group this tab was put in, by id, or `None` to
-    /// leave it to auto grouping. A `Cell` because the sidebar files a tab
-    /// that walks into a pinned folder while it is working out where to draw
-    /// it, which it does from `&self`.
-    pub(crate) group: std::cell::Cell<Option<crate::ui::groups::GroupId>>,
-    /// The auto group this tab last resolved to. Stored nowhere — an auto
-    /// group is derived — but remembered here so a tab whose repo probe is
-    /// still in flight stays where it was instead of bouncing through
-    /// Ungrouped for the frames the probe takes.
-    pub(crate) auto_group: std::cell::RefCell<Option<tty7_client::v1::AutoGroupKey>>,
-    /// Which pinned folder this tab was last seen inside, so it joins one only
-    /// on the way *in* — see [`tty7_client::proto::group::EntryWatch`].
-    pub(crate) tree_id: std::cell::Cell<uuid::Uuid>,
     /// Where a directional focus move started, keyed by the pane it landed on
     /// and the direction that undoes it, so reversing a move comes back here
     /// instead of wherever geometry ranks first (#738). Per tab because the
@@ -416,15 +399,19 @@ impl Tab {
     pub(crate) fn new(pane: Pane) -> Self {
         Self {
             pane,
-            name: None,
+            data: tty7_client::v1::Tab {
+                id: Some(uuid::Uuid::new_v4().to_string()),
+                ..Default::default()
+            },
             last_focused: None,
             zoomed: None,
 
-            group: std::cell::Cell::new(None),
-            auto_group: std::cell::RefCell::new(None),
-            tree_id: std::cell::Cell::new(uuid::Uuid::new_v4()),
             focus_origin: Default::default(),
         }
+    }
+
+    pub(crate) fn id(&self) -> uuid::Uuid {
+        self.data.id.as_ref().unwrap().parse().unwrap()
     }
 
     fn focus_target(&self) -> Option<crate::ui::pane::PaneSlot> {
@@ -468,7 +455,8 @@ impl Tab {
     }
 
     pub(crate) fn label(&self, cx: &App) -> String {
-        self.name
+        self.data
+            .name
             .clone()
             .or_else(|| {
                 self.pane
@@ -655,6 +643,7 @@ pub struct Tty7App {
     pub(crate) tabs: Vec<Tab>,
     pub(crate) active: usize,
     pending_tab: Option<uuid::Uuid>,
+    pub(crate) pending_pane: Option<uuid::Uuid>,
     pub(crate) font_size: f32,
     pub(crate) line_height: f32,
     pub(crate) font_family: String,
@@ -662,8 +651,6 @@ pub struct Tty7App {
     pub(crate) font_family_italic: Option<String>,
     pub(crate) font_fallbacks: Vec<String>,
     pub(crate) font_features: Option<gpui::FontFeatures>,
-    terminal_cursor_style: ConfigCursorStyle,
-    terminal_scrollback_limit: usize,
     _config_watch: Subscription,
     _keystroke_watch: Subscription,
     _activation_watch: Subscription,
@@ -686,8 +673,8 @@ pub struct Tty7App {
     /// half-second tick as the home cursor, and only while some tab has an
     /// agent at work — two repaints a second, not an animation's sixty.
     pub(crate) working_dot_on: bool,
-    pub(crate) shells: ShellInventory,
-    pub(crate) server_config: Option<tty7_client::v1::ServerConfig>,
+    pub(crate) shells: Vec<ShellInfo>,
+    pub(crate) server_config: Option<tty7_client::v1::ServerSettings>,
     pub(crate) installed_agents: Vec<crate::ui::agent_display::CLIAgent>,
     server_config_save: Option<gpui::Task<()>>,
     pub(crate) shells_host: HostId,
@@ -782,6 +769,7 @@ pub struct Tty7App {
     pub(crate) group_rename: Option<GroupRename>,
     window_title: std::cell::RefCell<String>,
     pub(crate) connect: Option<crate::ui::remote_workspace::ConnectFlow>,
+    pub(crate) ssh_test: Option<crate::ui::ssh_connect::SshConnectionTest>,
     pub(crate) switcher: Option<crate::ui::switcher::Switcher>,
     pub(crate) host_snapshots: std::collections::HashMap<
         crate::ui::host_registry::HostId,
@@ -898,10 +886,6 @@ fn close_prompt(
             t(L10nKey::CloseTabsBody).to_string(),
         ),
     }
-}
-
-pub(crate) struct TabAgentSession {
-    pub(crate) session_id: Option<String>,
 }
 
 /// The name the settings backdrop menu gives a material.
@@ -1035,9 +1019,9 @@ impl Tty7App {
         let detail = t_fmt(
             L10nKey::AppRestartServerMismatchDetail,
             &[
-                ("build", mismatch.build.as_deref().unwrap()),
+                ("version", mismatch.version.as_deref().unwrap()),
                 ("protocol", &mismatch.api_version.unwrap().to_string()),
-                ("ours", "1"),
+                ("ours", &tty7_client::API_VERSION.to_string()),
             ],
         );
         // The one prompt here that does not use `confirm_answers`, because
@@ -1082,8 +1066,6 @@ impl Tty7App {
             font_family_italic,
             font_fallbacks,
             font_features,
-            terminal_cursor_style,
-            terminal_scrollback_limit,
         ) = {
             let cfg = cx.global::<Config>();
             (
@@ -1096,8 +1078,6 @@ impl Tty7App {
                 cfg.font_features
                     .as_ref()
                     .map(crate::core::config::gpui_font_features),
-                cfg.cursor_style,
-                cfg.scrollback_limit,
             )
         };
         let mf_bind_host = cx.new(|cx| InputState::new(window, cx).default_value("127.0.0.1"));
@@ -1161,6 +1141,7 @@ impl Tty7App {
             tabs,
             active,
             pending_tab: None,
+            pending_pane: None,
             font_size,
             line_height,
             font_family,
@@ -1168,8 +1149,6 @@ impl Tty7App {
             font_family_italic,
             font_fallbacks,
             font_features,
-            terminal_cursor_style,
-            terminal_scrollback_limit,
             _config_watch: config_watch,
             _keystroke_watch: keystroke_watch,
             _activation_watch: activation_watch,
@@ -1182,7 +1161,7 @@ impl Tty7App {
             home_focus: cx.focus_handle(),
             home_cursor_on: true,
             working_dot_on: true,
-            shells: ShellInventory::default(),
+            shells: Vec::new(),
             shells_host: HostId::LOCAL,
             server_config: None,
             installed_agents: Vec::new(),
@@ -1238,6 +1217,7 @@ impl Tty7App {
             group_rename: None,
             window_title: std::cell::RefCell::new(String::new()),
             connect: None,
+            ssh_test: None,
             switcher: None,
             host_snapshots: std::collections::HashMap::new(),
             remote_host_errors: std::collections::HashMap::new(),
@@ -1450,6 +1430,7 @@ impl Tty7App {
         }
         // Anything parked for the workspace we are leaving is now meaningless.
         self.pending_tab = None;
+        self.pending_pane = None;
         if self.tabs.is_empty() && crate::ui::tree_sync::workspace_is_disposable(cx, previous) {
             crate::ui::tree_sync::remove_workspace(cx, previous);
             WorkspaceStore::remove(cx, previous);
@@ -1566,10 +1547,12 @@ impl Tty7App {
                     .filter(|s| s.status() == AgentStatus::Waiting)
                     .and_then(|s| s.status_age_secs(now_ms))
                     .map(crate::ui::home::waiting_for);
-                let dir = view
+                let detail = view
                     .cwd()
-                    .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
-                let detail = dir.unwrap_or_default();
+                    .and_then(|path| {
+                        tty7_common::path::file_name(path.to_str()?).map(str::to_owned)
+                    })
+                    .unwrap_or_default();
                 agents.push(crate::ui::tray::AgentRow {
                     leaf_id: leaf.entity_id().as_u64(),
                     agent,
@@ -1643,6 +1626,26 @@ impl Tty7App {
         }
         match action {
             TrayAction::ShowWindow => surface_window(window, cx),
+            TrayAction::RevealSession { pane_id } => {
+                let leaf = self
+                    .tabs
+                    .iter()
+                    .flat_map(|tab| tab.pane.leaves())
+                    .find(|leaf| leaf.pane_id(cx) == pane_id);
+                if let Some(leaf) = leaf {
+                    self.pending_pane = None;
+                    self.handle_tray_action(
+                        TrayAction::RevealPane {
+                            leaf_id: leaf.entity_id().as_u64(),
+                        },
+                        window,
+                        cx,
+                    );
+                } else {
+                    self.pending_pane = Some(pane_id);
+                    surface_window(window, cx);
+                }
+            }
             TrayAction::RevealPane { leaf_id } => {
                 let tab_ix = self.tabs.iter().position(|t| {
                     t.pane
@@ -1777,20 +1780,10 @@ impl Tty7App {
     }
 
     pub(crate) fn restart_daemon(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Two different actions wearing one name. Where the service can rewrite
-        // itself in place, nothing in a pane is interrupted and promising the
-        // user a bloodbath would be a lie that costs them the feature; where it
-        // cannot, every running command really does end, and that is the one
-        // thing they need to be told before they agree.
-        let in_place = crate::core::launch::local_daemon_supports("handoff");
         let answer = window.prompt(
             PromptLevel::Warning,
             t(L10nKey::AppRestartServerTitle),
-            Some(t(if in_place {
-                L10nKey::AppRestartServerBodyInPlace
-            } else {
-                L10nKey::AppRestartServerBody
-            })),
+            Some(t(L10nKey::AppRestartServerBody)),
             &crate::ui::confirm_answers(
                 t(L10nKey::AppRestart),
                 t(crate::ui::i18n::L10nKey::Cancel),
@@ -1821,13 +1814,7 @@ impl Tty7App {
                 return;
             }
             let restarted = crate::core::server::runtime()
-                .spawn(async {
-                    if crate::core::launch::local_daemon_supports("handoff") {
-                        crate::core::launch::hand_off().await
-                    } else {
-                        crate::core::launch::restart().await
-                    }
-                })
+                .spawn(crate::core::launch::restart())
                 .await
                 .unwrap_or_else(|error| Err(error.into()));
             Self::settle_after_restart(this, restarted, cx).await;
@@ -1852,13 +1839,6 @@ impl Tty7App {
         restarted: anyhow::Result<()>,
         cx: &mut gpui::AsyncApp,
     ) {
-        // A refused handoff leaves the daemon exactly as it was, still serving
-        // the panes this window just dropped. Leaving it at the error here
-        // strands them: every restore path is tree-driven, and the next sync of
-        // this emptied window would diff into "close every tab" against the
-        // mirror — deleting the pane records under the still-running shells, or
-        // the whole workspace if the user simply closes the window first (#554).
-        // So the resync below runs either way; this step only says so on screen.
         if this
             .update_in(cx, |this, window, cx| {
                 if let Err(e) = &restarted {
@@ -1883,12 +1863,6 @@ impl Tty7App {
         // window from the tree. Where the restart failed and the daemon is
         // really gone, the pull misses and the rehydration debt keeps the empty
         // window from being pushed back up.
-        //
-        // The invalidating helper, not the one the reconnect uses: nothing here
-        // handshaked a link. Half of `hand_off`'s failures happen *after* the
-        // exec — a daemon that never started listening again is gone, and the
-        // client we still hold points at its socket, which `is_connected` keeps
-        // calling good until its reader sees the EOF.
         let _ = cx.update(crate::ui::tree_sync::resync_after_local_daemon_change);
 
         let _ = this.update_in(cx, |this, window, cx| {
@@ -2448,36 +2422,10 @@ impl Tty7App {
         cx.notify();
     }
 
-    fn apply_terminal_config_to_panes(&self, config: &Config, cx: &mut Context<Self>) {
-        for tab in &self.tabs {
-            for leaf in tab.pane.terminals() {
-                leaf.update(cx, |v, cx| {
-                    v.terminal.apply_user_config(config);
-                    cx.notify();
-                });
-            }
-        }
-    }
-
-    pub(crate) fn set_cursor_style(&mut self, style: ConfigCursorStyle, cx: &mut Context<Self>) {
-        self.update_config(cx, |cfg| cfg.cursor_style = style);
-        let cfg = cx.global::<Config>().clone();
-        self.terminal_cursor_style = cfg.cursor_style;
-        self.terminal_scrollback_limit = cfg.scrollback_limit;
-        self.apply_terminal_config_to_panes(&cfg, cx);
-    }
-
-    pub(crate) fn set_prompt_cursor_style(
-        &mut self,
-        style: crate::core::config::PromptCursorStyle,
-        cx: &mut Context<Self>,
-    ) {
-        self.update_config(cx, |cfg| cfg.prompt_cursor_style = style);
-        for tab in &self.tabs {
-            for leaf in tab.pane.terminals() {
-                leaf.update(cx, |_, cx| cx.notify());
-            }
-        }
+    pub(crate) fn set_cursor_shape(&mut self, shape: CursorShape, cx: &mut Context<Self>) {
+        self.update_server_config(cx, move |settings| {
+            settings.terminal.as_mut().unwrap().cursor_shape = shape as i32;
+        });
     }
 
     pub(crate) fn persist_settings_config(&mut self, cx: &mut Context<Self>) {
@@ -2523,7 +2471,7 @@ impl Tty7App {
     pub(crate) fn update_server_config(
         &mut self,
         cx: &mut Context<Self>,
-        change: impl FnOnce(&mut tty7_client::v1::ServerConfig) + 'static,
+        change: impl FnOnce(&mut tty7_client::v1::ServerSettings) + 'static,
     ) {
         let host = self.spawn_host(cx);
         let Some(client) = crate::ui::tree_sync::control_for(cx, host) else {
@@ -2538,37 +2486,28 @@ impl Tty7App {
             if let Some(previous) = previous {
                 previous.await;
             }
-            let Ok(Some((config, inventory_changed))) = this.update(cx, |app, cx| {
+            let Ok(Some(config)) = this.update(cx, |app, cx| {
                 if app.spawn_host(cx) != host {
                     return None;
                 }
                 let previous = app.server_config.as_ref()?;
                 let mut config = previous.clone();
                 change(&mut config);
-                let inventory_changed = previous.shell != config.shell
-                    || previous.custom_shells != config.custom_shells
-                    || previous.agent_launch != config.agent_launch;
-                (previous != &config).then_some((config, inventory_changed))
+                (previous != &config).then_some(config)
             }) else {
                 return;
             };
             let requested_client = client.clone();
-            let connection =
-                cx.update(|cx| crate::ui::host_registry::HostRegistry::lookup(cx, host));
             let result = crate::core::server::runtime()
                 .spawn(async move {
-                    let config = client
+                    client
                         .rpc
                         .clone()
-                        .set_config(tty7_client::v1::SetConfigRequest {
-                            config: Some(config),
+                        .set_server_settings(tty7_client::v1::SetServerSettingsRequest {
+                            settings: Some(config),
                         })
-                        .await?
-                        .into_inner();
-                    if inventory_changed && let Some(connection) = connection {
-                        connection.invalidate_inventory().await;
-                    }
-                    Ok::<_, tonic::Status>(config)
+                        .await
+                        .map(|response| response.into_inner())
                 })
                 .await
                 .unwrap_or_else(|error| Err(tonic::Status::internal(error.to_string())));
@@ -2586,11 +2525,7 @@ impl Tty7App {
                         if let Some(settings) = app.active_settings_mut() {
                             settings.save_error = None;
                         }
-                        if inventory_changed {
-                            app.refresh_shells(cx);
-                        }
                         app.server_config = Some(config);
-                        app.refresh_settings_controls(L10nKey::SettingsProgram, window, cx);
                         app.refresh_settings_controls(L10nKey::SettingsCustomPath, window, cx);
                     }
                     Err(error) => {
@@ -2668,7 +2603,7 @@ impl Tty7App {
         cx: &mut Context<Self>,
     ) {
         let fields = self.managed_forward_fields(cx);
-        let Some(mut rule) = fields.collect() else {
+        let Some(mut rule) = fields.collect("127.0.0.1") else {
             // Add is disabled while the fields do not make a rule and the form
             // already says what is missing, so there is nothing to do here and
             // nothing left to explain.
@@ -2678,7 +2613,7 @@ impl Tty7App {
         let previous = self.loopback_panel.mf_editing.clone();
         // Editing a switched-off rule edits it; it does not switch it on.
         if let Some(old) = &previous {
-            rule.enabled = old.enabled;
+            rule.enabled = old.rule.enabled;
         }
         // A saved edit is a replace, and the rule being replaced has to come
         // out first: the ordinary edit keeps the bind port, and the far side
@@ -2732,7 +2667,10 @@ impl Tty7App {
             // open on the rule and the reason underneath it.
             if let Some(old) = &previous {
                 let before: Vec<u64> = self.loopback_panel.managed.iter().map(|m| m.id).collect();
-                if let Some(list) = route.add(rule_of(old)) {
+                if let Some(list) = route.add(crate::core::ssh::SshForwardRule {
+                    bind_port: old.bind_port,
+                    ..old.rule.clone()
+                }) {
                     // The rule comes back under a new id and the form is still
                     // editing it, so the form has to be pointed at the entry
                     // that now exists — otherwise the next Save would remove
@@ -2787,7 +2725,7 @@ impl Tty7App {
         // A switched-off rule reports an error status because it binds
         // nothing, and that is what it was asked to do.
         let broken = added_forward(&before, &list)
-            .filter(|added| added.enabled)
+            .filter(|added| added.rule.enabled)
             .and_then(|added| match &added.status {
                 ForwardStatus::Error(msg) => Some((added.id, msg.clone())),
                 ForwardStatus::Listening => None,
@@ -2809,32 +2747,35 @@ impl Tty7App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.loopback_panel.mf_kind = forward.kind;
+        self.loopback_panel.mf_kind = forward.rule.kind;
         self.loopback_panel.form_pane_id = Some(pane_id);
         self.loopback_panel.mf_error = None;
         // A rule that already exists is shown whole: the short form cannot
         // spell a bind host or a remote forward, so editing one through it
         // would silently rewrite the parts it cannot see.
         self.loopback_panel.mf_advanced = true;
-        let target_port = if forward.target_port == 0 {
+        let target_port = if forward.rule.target_port == 0 {
             String::new()
         } else {
-            forward.target_port.to_string()
+            forward.rule.target_port.to_string()
         };
         let fields: [(&Entity<InputState>, String); 5] = [
-            (&self.loopback_panel.mf_bind_host, forward.bind_host.clone()),
+            (
+                &self.loopback_panel.mf_bind_host,
+                forward.rule.bind_host.clone(),
+            ),
             (
                 &self.loopback_panel.mf_bind_port,
                 forward.bind_port.to_string(),
             ),
             (
                 &self.loopback_panel.mf_target_host,
-                forward.target_host.clone(),
+                forward.rule.target_host.clone(),
             ),
             (&self.loopback_panel.mf_target_port, target_port),
             (
                 &self.loopback_panel.mf_description,
-                forward.description.clone().unwrap_or_default(),
+                forward.rule.description.clone().unwrap_or_default(),
             ),
         ];
         for (input, value) in fields {
@@ -2923,11 +2864,7 @@ impl Tty7App {
         else {
             return;
         };
-        let Some(profile_id) = spec
-            .profile_id
-            .as_ref()
-            .and_then(|id| uuid::Uuid::parse_str(id).ok())
-        else {
+        let Some(profile_id) = spec.profile_id else {
             return;
         };
         let key = crate::core::ssh::ConnectionKey::from_spec(spec);
@@ -3047,21 +2984,6 @@ impl Tty7App {
         self.update_config(cx, |cfg| cfg.auto_download_updates = on);
     }
 
-    /// Moves this installation to another release feed. See
-    /// `update::switch_channel` for what a switch invalidates, and why moving
-    /// back to Stable does not roll the running build back.
-    pub(crate) fn set_update_channel(
-        &mut self,
-        channel: crate::core::config::UpdateChannel,
-        cx: &mut Context<Self>,
-    ) {
-        if cx.global::<Config>().update_channel == channel {
-            return;
-        }
-        self.update_config(cx, |cfg| cfg.update_channel = channel);
-        crate::core::update::switch_channel(cx);
-    }
-
     /// Takes effect at next launch: `core::cli_install` runs once from `main`,
     /// before there is a window to flip this in. Turning it off does not remove
     /// a symlink already placed — the install is idempotent, not reversible.
@@ -3082,27 +3004,16 @@ impl Tty7App {
     }
 
     pub(crate) fn set_cursor_blink(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.update_config(cx, |cfg| cfg.cursor_blink = on);
-        if !on {
-            for tab in &self.tabs {
-                for leaf in tab.pane.terminals() {
-                    leaf.update(cx, |v, cx| {
-                        v.cursor_visible = true;
-                        cx.notify();
-                    });
-                }
-            }
-        }
+        self.update_server_config(cx, move |settings| {
+            settings.terminal.as_mut().unwrap().cursor_blink = on;
+        });
     }
 
     pub(crate) fn set_scrollback_limit(&mut self, lines: usize, cx: &mut Context<Self>) {
-        self.update_config(cx, |cfg| {
-            cfg.scrollback_limit = lines.clamp(100, crate::core::config::MAX_SCROLLBACK)
+        self.update_server_config(cx, move |settings| {
+            settings.terminal.as_mut().unwrap().max_scrollback_lines =
+                lines.clamp(100, 100_000) as u32;
         });
-        let cfg = cx.global::<Config>().clone();
-        self.terminal_cursor_style = cfg.cursor_style;
-        self.terminal_scrollback_limit = cfg.scrollback_limit;
-        self.apply_terminal_config_to_panes(&cfg, cx);
     }
 
     pub(crate) fn set_new_tab_position(&mut self, pos: NewTabPosition, cx: &mut Context<Self>) {
@@ -3211,10 +3122,6 @@ impl Tty7App {
 
     pub(crate) fn set_copy_on_select(&mut self, on: bool, cx: &mut Context<Self>) {
         self.update_config(cx, |cfg| cfg.copy_on_select = on);
-    }
-
-    pub(crate) fn set_smart_select(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.update_config(cx, |cfg| cfg.smart_select = on);
     }
 
     pub(crate) fn set_startup_mode(
@@ -3419,33 +3326,7 @@ impl Tty7App {
     }
 
     pub(crate) fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let source = self
-            .tabs
-            .get(self.active)
-            .and_then(|tab| tab.pane.focused_or_first(window, cx))
-            .and_then(|view| {
-                let view = view.read(cx);
-                let remote = view
-                    .remote_context()
-                    .filter(|remote| remote.kind() == RemoteKind::Ssh)?;
-                Some((remote, view.cwd()))
-            });
-        if let Some((remote, cwd)) = source {
-            let line = remote
-                .argv
-                .iter()
-                .map(|arg| tty7_common::shell_quote::quote_for_shell(arg, None))
-                .collect::<Vec<_>>()
-                .join(" ");
-            let group = self
-                .sidebar_group_keys(cx)
-                .get(self.active)
-                .cloned()
-                .flatten();
-            self.create_tab(cwd, None, Some(line), group, window, cx);
-        } else {
-            self.new_tab_with_shell(None, window, cx);
-        }
+        self.new_tab_with_shell(None, window, cx);
     }
 
     pub(crate) fn new_tab_at(
@@ -3479,14 +3360,14 @@ impl Tty7App {
 
     pub(crate) fn new_tab_with_shell(
         &mut self,
-        shell: Option<ShellLaunch>,
+        shell: Option<ShellInfo>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let cwd = self.tabs.get(self.active).and_then(|t| {
             t.pane
                 .focused_or_first(window, cx)
-                .and_then(|leaf| leaf.read(cx).spawnable_cwd())
+                .and_then(|leaf| leaf.read(cx).cwd())
         });
         let group = self
             .sidebar_group_keys(cx)
@@ -3500,21 +3381,21 @@ impl Tty7App {
     /// it.
     pub(crate) fn open_shell(
         &mut self,
-        shell: Option<ShellLaunch>,
+        shell: Option<ShellInfo>,
         at: SpawnWhere,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match at {
             SpawnWhere::NewTab => self.new_tab_with_shell(shell, window, cx),
-            SpawnWhere::Split => self.split_into(Axis::Horizontal, Some(shell), window, cx),
+            SpawnWhere::Split => self.split_slot(Axis::Horizontal, shell, window, cx),
         }
     }
 
     pub(crate) fn create_tab(
         &mut self,
         cwd: Option<std::path::PathBuf>,
-        shell: Option<ShellLaunch>,
+        shell: Option<ShellInfo>,
         command: Option<String>,
         group: Option<crate::ui::groups::GroupKey>,
         window: &mut Window,
@@ -3585,7 +3466,6 @@ impl Tty7App {
         let workspace = self.workspace;
         let pane_workspace = self.window_workspace(cx);
         let route = crate::terminal::PaneRoute::for_workspace(pane_workspace.as_ref());
-        let config = crate::terminal::remote::terminal_config_from_user(cx.global::<Config>());
         let queue = self.terminal_creation.clone();
         cx.spawn_in(window, async move |this, cx| {
             let _creating = queue.lock_owned().await;
@@ -3602,6 +3482,8 @@ impl Tty7App {
                         &mut client,
                         TerminalOpen {
                             target: Some(target),
+                            size: None,
+                            resumed: false,
                             mode: Some(TerminalMode::Control as i32),
                             allow_remote_clipboard_write: route
                                 .spec()
@@ -3614,11 +3496,10 @@ impl Tty7App {
                     let pane_id = pane.id.as_ref().unwrap().parse().unwrap();
                     let terminal = crate::terminal::RemoteTerminal::from_session(
                         session,
-                        &route,
                         crate::terminal::TermSize::new(80, 24),
                         pane,
-                        config,
-                    );
+                    )
+                    .map_err(|error| tonic::Status::internal(error.to_string()))?;
                     Ok::<_, tonic::Status>((
                         created,
                         crate::terminal::view::ShellParts {
@@ -3643,27 +3524,24 @@ impl Tty7App {
                 match result {
                     Ok((created, parts)) => {
                         app.startup_error = None;
-                        app.creation_revision =
-                            Some((host.info.instance.clone().unwrap(), created.revision));
                         let id = parts.pane_id;
                         let slot =
                             PaneSlot::Ready(build_terminal_view(parts, app.font_size, window, cx));
                         let mut existing = std::collections::HashMap::new();
                         for tab in &app.tabs {
                             for leaf in tab.pane.leaves() {
-                                if let Some(id) = leaf.pane_id(cx) {
-                                    existing.insert(id, leaf);
-                                }
+                                existing.insert(leaf.pane_id(cx), leaf);
                             }
                         }
                         existing.insert(id, slot.clone());
                         let data = created.tab.unwrap();
-                        let tab_id = data.id.as_ref().unwrap().parse().unwrap();
-                        let index = app.tabs.iter().position(|tab| tab.tree_id.get() == tab_id);
+                        let index = app.tabs.iter().position(|tab| tab.data.id == data.id);
                         let mut tab = index
                             .map(|index| app.tabs.remove(index))
                             .unwrap_or_else(|| Tab::new(Pane::Empty));
                         let mut state = host.state.read().unwrap().clone();
+                        app.creation_revision =
+                            Some((state.server_instance_id.clone(), created.revision));
                         let state = Arc::make_mut(&mut state);
                         state
                             .panes
@@ -3677,10 +3555,7 @@ impl Tty7App {
                             window,
                             cx,
                         );
-                        tab.tree_id.set(tab_id);
-                        tab.name = data.name;
-                        tab.group.set(data.group_id.map(|id| id.parse().unwrap()));
-                        *tab.auto_group.borrow_mut() = data.auto_group;
+                        tab.data = data;
                         let index = index.unwrap_or(at).min(app.tabs.len());
                         app.tabs.insert(index, tab);
                         app.active = index;
@@ -3708,28 +3583,13 @@ impl Tty7App {
     }
 
     pub(crate) fn split(&mut self, axis: Axis, window: &mut Window, cx: &mut Context<Self>) {
-        self.split_into(axis, None, window, cx);
-    }
-
-    /// `spawn` of `None` is what ⌘D has always done: copy the pane being split
-    /// — same shell, or the same host dialled again. A `Some` names the new
-    /// pane outright, which is how a row taken out of the new-tab menu with ⌥
-    /// held lands beside the current pane instead of in a tab of its own.
-    pub(crate) fn split_into(
-        &mut self,
-        axis: Axis,
-        spawn: Option<Option<ShellLaunch>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.split_slot(axis, spawn, None, window, cx);
+        self.split_slot(axis, None, window, cx);
     }
 
     pub(crate) fn split_slot(
         &mut self,
         axis: Axis,
-        spawn: Option<Option<ShellLaunch>>,
-        command: Option<String>,
+        shell: Option<ShellInfo>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -3742,19 +3602,6 @@ impl Tty7App {
             return;
         };
         let target = target.read(cx);
-        let shell = spawn.unwrap_or_else(|| target.shell_spec());
-        let start = PaneStart {
-            cwd: target
-                .spawnable_cwd()
-                .map(|path| path.to_string_lossy().into_owned()),
-            shell,
-            size: Some(TerminalSize {
-                cols: Some(80),
-                rows: Some(24),
-                cell_w: 8,
-                cell_h: 17,
-            }),
-        };
         let request = SplitPaneRequest {
             pane_id: Some(target.pane_id.to_string()),
             axis: Some(match axis {
@@ -3763,14 +3610,12 @@ impl Tty7App {
             } as i32),
             ratio: Some(0.5),
             first: Some(false),
-            start: Some(start),
+            start: shell.map(|shell| PaneStart {
+                shell: Some(shell),
+                ..Default::default()
+            }),
         };
-        self.create_terminal(
-            terminal_open::Target::SplitPane(request),
-            command,
-            window,
-            cx,
-        );
+        self.create_terminal(terminal_open::Target::SplitPane(request), None, window, cx);
     }
 
     fn close_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3980,10 +3825,10 @@ impl Tty7App {
         }
         let area = self.pane_area.get()?;
         let host = self.tabs.get(self.active)?;
-        if host.tree_id.get() == id {
+        if host.id() == id {
             return None;
         }
-        let sub = &self.tabs.iter().find(|t| t.tree_id.get() == id)?.pane;
+        let sub = &self.tabs.iter().find(|t| t.id() == id)?.pane;
         let leaves = host.pane.leaves();
         let bounds = pane_drag::leaf_bounds(&host.pane, area);
         let zone = pane_drag::tab_zone_at(area, &bounds, window.mouse_position())?;
@@ -4018,7 +3863,7 @@ impl Tty7App {
         };
         let (target, dir) = match zone {
             DropZone::Edge(dir) => (
-                merge_tabs_request::Target::ToTabId(host.tree_id.get().to_string()),
+                merge_tabs_request::Target::ToTabId(host.data.id.clone().unwrap()),
                 dir,
             ),
             DropZone::Side(id, dir) => {
@@ -4027,7 +3872,7 @@ impl Tty7App {
                     .leaves()
                     .iter()
                     .find(|slot| slot.entity_id() == id)
-                    .and_then(|slot| slot.pane_id(cx))
+                    .map(|slot| slot.pane_id(cx))
                 else {
                     return;
                 };
@@ -4162,7 +4007,7 @@ impl Tty7App {
             .leaves()
             .iter()
             .find(|slot| slot.entity_id() == pane)
-            .and_then(|slot| slot.pane_id(cx))
+            .map(|slot| slot.pane_id(cx))
         else {
             return;
         };
@@ -4229,7 +4074,7 @@ impl Tty7App {
             leaves
                 .iter()
                 .find(|slot| slot.entity_id() == id)
-                .and_then(|slot| slot.pane_id(cx))
+                .map(|slot| slot.pane_id(cx))
         };
         let Some(id) = pane_id(from) else {
             return;
@@ -4262,7 +4107,7 @@ impl Tty7App {
             DropZone::Edge(dir) => (
                 None,
                 Some((
-                    move_pane_request::Target::ToTabId(tab.tree_id.get().to_string()),
+                    move_pane_request::Target::ToTabId(tab.data.id.clone().unwrap()),
                     dir,
                 )),
             ),
@@ -4307,7 +4152,7 @@ impl Tty7App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match self.tabs.iter().position(|t| t.tree_id.get() == id) {
+        match self.tabs.iter().position(|t| t.id() == id) {
             Some(index) => self.activate(index, window, cx),
             None => self.pending_tab = Some(id),
         }
@@ -4317,7 +4162,7 @@ impl Tty7App {
         let Some(want) = self.pending_tab else {
             return;
         };
-        let Some(index) = self.tabs.iter().position(|t| t.tree_id.get() == want) else {
+        let Some(index) = self.tabs.iter().position(|t| t.id() == want) else {
             return;
         };
         self.pending_tab = None;
@@ -4382,8 +4227,7 @@ impl Tty7App {
                     .iter()
                     .any(|l| l.entity_id() == leaf.entity_id())
             });
-            self.sidebar_reveal
-                .set(Some(self.tabs[index].tree_id.get()));
+            self.sidebar_reveal.set(Some(self.tabs[index].id()));
             self.focus_active(window, cx);
             self.save_session(cx);
             cx.notify();
@@ -4462,11 +4306,11 @@ impl Tty7App {
             return;
         }
         if !confirmed && let Some(reason) = self.tab_close_reason(index, cx) {
-            let id = self.tabs[index].tree_id.get();
+            let id = self.tabs[index].id();
             self.ask_before_closing(CloseTarget::Tab(id), reason, window, cx);
             return;
         }
-        let id = self.tabs[index].tree_id.get().to_string();
+        let id = self.tabs[index].data.id.clone().unwrap();
         let Some(client) = crate::ui::tree_sync::control_for(cx, self.spawn_host(cx)) else {
             return;
         };
@@ -4539,7 +4383,7 @@ impl Tty7App {
             let count = self
                 .bulk_closable((0..self.tabs.len()).filter(|&i| i != index), cx)
                 .len();
-            let keep = CloseTarget::OtherTabs(self.tabs[index].tree_id.get());
+            let keep = CloseTarget::OtherTabs(self.tabs[index].id());
             if self.ask_before_bulk_close(keep, count, window, cx) {
                 return;
             }
@@ -4582,7 +4426,7 @@ impl Tty7App {
             .collect();
         if !confirmed && let Some(tab) = self.tabs.get(index) {
             let count = self.bulk_closable(below.iter().copied(), cx).len();
-            let from = CloseTarget::TabsBelow(tab.tree_id.get());
+            let from = CloseTarget::TabsBelow(tab.id());
             if self.ask_before_bulk_close(from, count, window, cx) {
                 return;
             }
@@ -4616,24 +4460,11 @@ impl Tty7App {
         cx.notify();
     }
 
-    /// A tab's working directory, spelled for the clipboard.
-    ///
-    /// A cwd on this machine is re-spelled with this OS's separators, because
-    /// what goes on the clipboard is meant to be pasted into a shell and a
-    /// mixed-separator path is not one Windows will take. A remote pane's cwd
-    /// keeps the spelling its own machine uses — it is already native over
-    /// there. Both "Copy working directory" entry points (the app-menu action
+    /// Both "Copy working directory" entry points (the app-menu action
     /// and the tab context menu) come through here so the two cannot drift.
     pub(crate) fn tab_cwd_text(&self, index: usize, window: &Window, cx: &App) -> Option<String> {
         let leaf = self.tabs.get(index)?.pane.focused_or_first(window, cx)?;
-        let view = leaf.read(cx);
-        let cwd = view.cwd()?;
-        Some(match view.local_cwd().is_some() {
-            true => crate::ui::path_display::native_separators(&cwd)
-                .display()
-                .to_string(),
-            false => cwd.display().to_string(),
-        })
+        leaf.read(cx).terminal.cwd()
     }
 
     pub(crate) fn copy_active_cwd(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -4647,14 +4478,11 @@ impl Tty7App {
         index: usize,
         window: &Window,
         cx: &App,
-    ) -> Option<(Entity<TerminalView>, TabAgentSession)> {
+    ) -> Option<tty7_client::v1::AgentState> {
         let leaf = self.tabs.get(index)?.pane.focused_or_first(window, cx)?;
         let view = leaf.read(cx);
         view.agent()?;
-        let session = TabAgentSession {
-            session_id: view.agent_session().and_then(|s| s.session_id),
-        };
-        Some((leaf, session))
+        view.agent_session()
     }
 
     pub(crate) fn copy_agent_session_id(
@@ -4665,7 +4493,7 @@ impl Tty7App {
     ) {
         if let Some(id) = self
             .tab_agent_session(index, window, cx)
-            .and_then(|(_, s)| s.session_id)
+            .and_then(|session| session.session_id)
         {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(id));
         }
@@ -4687,7 +4515,7 @@ impl Tty7App {
             .map_or(self.workspace, |remote| remote.workspace);
         let tab_ids = order
             .iter()
-            .map(|&index| self.tabs[index].tree_id.get().to_string())
+            .map(|&index| self.tabs[index].data.id.clone().unwrap())
             .collect();
         crate::core::server::runtime().spawn(async move {
             if let Err(error) = client
@@ -4737,7 +4565,7 @@ impl Tty7App {
             },
         )];
         self.renaming = Some(Renaming {
-            tab: self.tabs[index].tree_id.get(),
+            tab: self.tabs[index].id(),
             input,
             prefill,
             _subs: subs,
@@ -4815,168 +4643,6 @@ impl Tty7App {
         cx.notify();
     }
 
-    pub(crate) fn reset_settings_value(
-        &mut self,
-        title: L10nKey,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let defaults = Config::default();
-        match title {
-            L10nKey::SettingsDimInactivePanes => {
-                self.set_dim_inactive_panes(defaults.dim_inactive_panes, cx)
-            }
-            L10nKey::SettingsAutoHideTitlebarButtons => {
-                self.set_auto_hide_titlebar_buttons(defaults.auto_hide_titlebar_buttons, cx)
-            }
-            L10nKey::SettingsShowContentTitle => {
-                self.set_show_content_title(defaults.show_content_title, cx)
-            }
-            L10nKey::SettingsCursorBlink => self.set_cursor_blink(defaults.cursor_blink, cx),
-            L10nKey::SettingsCursorShape => self.set_cursor_style(defaults.cursor_style, cx),
-            L10nKey::SettingsPromptCursorShape => {
-                self.set_prompt_cursor_style(defaults.prompt_cursor_style, cx)
-            }
-            L10nKey::SettingsScrollback => self.set_scrollback_limit(defaults.scrollback_limit, cx),
-            L10nKey::SettingsNewTabPosition => {
-                self.set_new_tab_position(defaults.new_tab_position, cx)
-            }
-            L10nKey::SettingsConfirmClose => self.set_confirm_close(defaults.confirm_close, cx),
-            L10nKey::SettingsSidebarGrouping => {
-                self.set_sidebar_auto_grouping(defaults.sidebar_auto_grouping, cx)
-            }
-            L10nKey::SettingsNotifyOnCommandFinish => {
-                self.set_notify_mode(defaults.notify_on_command_finish, cx)
-            }
-            L10nKey::SettingsNotifyThreshold => {
-                self.set_notify_threshold(defaults.notify_threshold_secs, cx)
-            }
-            L10nKey::SettingsTerminalBell => self.set_bell_mode(defaults.bell, cx),
-            L10nKey::SettingsRestoreLastLayout => self.set_restore_session(true, cx),
-            L10nKey::SettingsShowTrayIcon => self.set_show_tray_icon(defaults.show_tray_icon, cx),
-            L10nKey::SettingsMobileAccess => self.set_mobile_access(false, cx),
-            L10nKey::SettingsOptionAsMeta => {
-                self.set_macos_option_as_alt(defaults.macos_option_as_alt, cx)
-            }
-            L10nKey::SettingsHideMouseWhileTyping => {
-                self.set_mouse_hide_while_typing(defaults.mouse_hide_while_typing, cx)
-            }
-            L10nKey::SettingsFocusFollowsMouse => {
-                self.set_focus_follows_mouse(defaults.focus_follows_mouse, cx)
-            }
-            L10nKey::SettingsReportMouseToApps => {
-                self.set_mouse_reporting(defaults.mouse_reporting, cx)
-            }
-            L10nKey::SettingsScrollSpeed => {
-                self.set_mouse_scroll_multiplier(defaults.mouse_scroll_multiplier, cx)
-            }
-            L10nKey::SettingsSmoothScroll => self.set_smooth_scroll(defaults.smooth_scroll, cx),
-            L10nKey::SettingsMouseZoom => {
-                self.set_mouse_zoom_modifier(defaults.mouse_zoom_modifier, cx)
-            }
-            L10nKey::SettingsMouseRightClick => {
-                self.update_config(cx, |cfg| cfg.mouse_right_click = defaults.mouse_right_click)
-            }
-            L10nKey::SettingsTrimTrailingSpaces => {
-                self.set_clipboard_trim(defaults.clipboard_trim_trailing_spaces, cx)
-            }
-            L10nKey::SettingsCopyJoinWrapped => {
-                self.update_config(cx, |c| c.copy_join_wrapped = defaults.copy_join_wrapped)
-            }
-            L10nKey::SettingsCopyOnSelect => self.set_copy_on_select(defaults.copy_on_select, cx),
-            L10nKey::SettingsSmartSelection => self.set_smart_select(defaults.smart_select, cx),
-            L10nKey::SettingsStartupWindow => self.set_startup_mode(defaults.startup_mode, cx),
-            L10nKey::SettingsRememberWindowSize => {
-                self.set_remember_window_size(defaults.remember_window_size, cx)
-            }
-            L10nKey::SettingsCheckUpdatesOnLaunch => {
-                self.set_check_for_updates(defaults.check_for_updates, cx)
-            }
-            L10nKey::SettingsAutoDownload => {
-                self.set_auto_download_updates(defaults.auto_download_updates, cx)
-            }
-            L10nKey::SettingsUpdateChannel => self.set_update_channel(defaults.update_channel, cx),
-            L10nKey::DetectUrls => self.set_link_url(defaults.link_url, cx),
-            L10nKey::ForwardSshLoopbackLinks => {
-                self.set_ssh_loopback_forward(defaults.ssh_loopback_forward, cx)
-            }
-            L10nKey::SettingsVerifyHostKeys => {
-                self.set_verify_host_keys(defaults.verify_host_keys, cx)
-            }
-            L10nKey::WarnBeforeClosing => {
-                self.set_ssh_warn_on_close(defaults.ssh_warn_on_close, cx)
-            }
-            L10nKey::SettingsLanguage => self.set_gui_language(
-                Self::normalize_gui_language(&defaults.gui_language),
-                window,
-                cx,
-            ),
-            L10nKey::SettingsFontSize => self.reset_font_size(cx),
-            L10nKey::SettingsUiFontSize => self.reset_ui_font_size(cx),
-            L10nKey::SettingsLineHeight => self.reset_line_height(cx),
-            L10nKey::SettingsFontFamily => {
-                self.commit_font_family(defaults.font_family.clone(), cx)
-            }
-            L10nKey::SettingsBoldFont => self.commit_font_family_emphasis(
-                true,
-                crate::ui::settings::font_default_label().to_string(),
-                cx,
-            ),
-            L10nKey::SettingsItalicFont => self.commit_font_family_emphasis(
-                false,
-                crate::ui::settings::font_default_label().to_string(),
-                cx,
-            ),
-            L10nKey::SettingsUiFontFamily => self.commit_ui_font_family(
-                crate::ui::settings::ui_font_default_label().to_string(),
-                window,
-                cx,
-            ),
-            L10nKey::SettingsSyncWithSystem => {
-                self.set_theme_follow_system(defaults.theme_follow_system, window, cx)
-            }
-            L10nKey::SettingsLegiblePalette => {
-                self.set_theme_legible_palette(defaults.theme_legible_palette, window, cx)
-            }
-            L10nKey::SettingsOpacity => {
-                self.update_config(cx, |cfg| cfg.window_opacity = None);
-                apply_theme(Some(window), cx);
-            }
-            L10nKey::SettingsBlur => {
-                self.update_config(cx, |cfg| cfg.window_blur = None);
-                apply_theme(Some(window), cx);
-            }
-            #[cfg(target_os = "windows")]
-            L10nKey::SettingsBackdrop => {
-                self.set_window_backdrop(defaults.window_backdrop, window, cx)
-            }
-            L10nKey::SettingsFontLigatures => self.set_font_ligatures(
-                defaults
-                    .font_features
-                    .as_ref()
-                    .is_some_and(|f| f.is_calt_enabled() == Some(true)),
-                cx,
-            ),
-            L10nKey::SettingsProgram => self.update_server_config(cx, |cfg| cfg.shell = None),
-            L10nKey::SettingsArguments => self.update_server_config(cx, |cfg| {
-                if let Some(shell) = &mut cfg.shell {
-                    shell.args.clear();
-                }
-            }),
-            L10nKey::SettingsStartIn => self.update_server_config(cx, |cfg| {
-                cfg.working_directory.as_mut().unwrap().strategy = Default::default()
-            }),
-            L10nKey::SettingsCustomPath => self.update_server_config(cx, |cfg| {
-                cfg.working_directory.as_mut().unwrap().path.clear()
-            }),
-            L10nKey::SettingsAppHttpProxy => {
-                self.update_config(cx, |cfg| cfg.http_proxy = defaults.http_proxy.clone())
-            }
-            _ => return,
-        }
-        self.refresh_settings_controls(title, window, cx);
-    }
-
     pub(crate) fn refresh_settings_controls(
         &mut self,
         title: L10nKey,
@@ -4987,7 +4653,9 @@ impl Tty7App {
         match title {
             L10nKey::SettingsProgram | L10nKey::SettingsArguments => {
                 let (program, args, _) = self.build_shell_inputs(&mut subs, window, cx);
+                let selection = self.default_shell().cloned();
                 if let Some(s) = self.active_settings_mut() {
+                    s.shell_selection = selection;
                     s.shell_program_input = program;
                     s.shell_args_input = args;
                 }
@@ -5198,6 +4866,7 @@ impl Tty7App {
             search_anchor,
             reveal_first_hit: Cell::new(false),
             font_names,
+            shell_selection: self.default_shell().cloned(),
             shell_program_input,
             shell_args_input,
             wd_path_input,
@@ -5217,7 +4886,6 @@ impl Tty7App {
             rebinding_note: None,
             ssh_form: None,
             ssh_open: None,
-            ssh_show_all: false,
             ssh_confirm_remove: false,
             ssh_copied: None,
             mobile_pairing: None,
@@ -5230,7 +4898,6 @@ impl Tty7App {
             mobile_error: None,
             mobile_pair_pending: false,
             ssh_filter,
-            ssh_collapsed_groups: std::collections::HashSet::new(),
             ssh_list_scroll: gpui::ScrollHandle::new(),
             agent_hooks_host: crate::ui::host_ops::HostId::LOCAL,
             agent_hooks_states: crate::ui::settings::AgentHooksView::Loading,
@@ -5305,11 +4972,6 @@ impl Tty7App {
             s.shell_args_input.update(cx, |state, cx| {
                 state.set_placeholder(t(L10nKey::AppPlaceholderNone), window, cx)
             });
-            if !cfg!(windows) {
-                s.shell_program_input.update(cx, |state, cx| {
-                    state.set_placeholder(t(L10nKey::AppPlaceholderLoginShell), window, cx)
-                });
-            }
         }
         cx.notify();
     }
@@ -5320,36 +4982,17 @@ impl Tty7App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Entity<InputState>, Entity<InputState>, Entity<InputState>) {
-        let (shell_program, shell_args) = match self
-            .server_config
-            .as_ref()
-            .and_then(|config| config.shell.as_ref())
-        {
-            // Quote each argument back into field text rather than joining on
-            // spaces: `join(" ")` cannot spell an argument that contains one,
-            // so a perfectly legal `"args": ["-c", "echo hi"]` in config.json
-            // refilled as three words and re-committed as three argv the moment
-            // the field lost focus — the user never typed a thing (#551).
-            // `join_shell_args` quotes only what needs it, and `commit_shell`'s
-            // matching `split_shell_args` parses it back losslessly.
-            Some(s) => (s.program.clone().unwrap(), join_shell_args(&s.args)),
-            None => (String::new(), String::new()),
-        };
+        let (shell_label, shell_args) = self
+            .default_shell()
+            .map(|entry| (entry.label.clone().unwrap(), join_shell_args(&entry.args)))
+            .unwrap_or_default();
         let wd_path = self
             .server_config
             .as_ref()
             .map(|config| config.working_directory.as_ref().unwrap().path.clone())
             .unwrap_or_default();
-        let platform_default = if cfg!(windows) {
-            "PowerShell"
-        } else {
-            t(L10nKey::AppPlaceholderLoginShell)
-        };
-        let shell_program_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(platform_default)
-                .default_value(shell_program)
-        });
+        let shell_program_input =
+            cx.new(|cx| InputState::new(window, cx).default_value(shell_label));
         let shell_args_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(t(L10nKey::AppPlaceholderNone))
@@ -5360,26 +5003,27 @@ impl Tty7App {
                 .placeholder("/path/to/directory")
                 .default_value(wd_path)
         });
-        let commit_shell = |this: &mut Self, ev: &InputEvent, cx: &mut Context<Self>| {
-            if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                this.commit_shell(cx);
-            }
-        };
         let commit_wd = |this: &mut Self, ev: &InputEvent, cx: &mut Context<Self>| {
             if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                 this.commit_working_directory_path(cx);
             }
         };
-        subs.push(
-            cx.subscribe_in(&shell_program_input, window, move |this, _i, ev, _w, cx| {
-                commit_shell(this, ev, cx)
-            }),
-        );
-        subs.push(
-            cx.subscribe_in(&shell_args_input, window, move |this, _i, ev, _w, cx| {
-                commit_shell(this, ev, cx)
-            }),
-        );
+        for input in [&shell_program_input, &shell_args_input] {
+            let mut committed = input.read(cx).value();
+            subs.push(
+                cx.subscribe_in(input, window, move |this, input, event, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur)
+                        && input.read(cx).value() != committed
+                        && this.active_settings().is_some_and(|s| {
+                            &s.shell_program_input == input || &s.shell_args_input == input
+                        })
+                    {
+                        committed = input.read(cx).value();
+                        this.commit_shell(window, cx);
+                    }
+                }),
+            );
+        }
         subs.push(
             cx.subscribe_in(&wd_path_input, window, move |this, _i, ev, _w, cx| {
                 commit_wd(this, ev, cx)
@@ -5519,29 +5163,6 @@ impl Tty7App {
         then(self, window, cx);
     }
 
-    /// Close settings, then run `then` in the workspace window — where a tab it
-    /// opens belongs, whichever window the request came from.
-    pub(crate) fn close_settings_then(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-    ) {
-        let owner = self.settings_window.map(|(_, owner)| owner);
-        self.close_settings(window, cx);
-        match owner {
-            None => then(self, window, cx),
-            Some(owner) => {
-                let app = cx.entity().downgrade();
-                cx.defer(move |cx| {
-                    let _ = owner.update(cx, |_, window, cx| {
-                        let _ = app.update(cx, |this, cx| then(this, window, cx));
-                    });
-                });
-            }
-        }
-    }
-
     /// Resolve a pending form before performing both parts of an external
     /// navigation. Opening the page and loading its form must be one action.
     pub(crate) fn open_ssh_profile_form(
@@ -5579,26 +5200,6 @@ impl Tty7App {
                 this.open_settings_section(SettingsSection::Ssh, window, cx);
             }
         });
-    }
-
-    pub(crate) fn open_ssh_profile_new_from_target(
-        &mut self,
-        target: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let mut profile = crate::core::ssh::profile::SshProfile::new(String::new());
-        if let Some(qc) = crate::core::ssh::profile::parse_quick_connect(&target) {
-            profile.port = qc.port_or_default();
-            profile.host = qc.host;
-            if let Some(user) = qc.user {
-                profile.user = user;
-            }
-            if profile.name.is_empty() {
-                profile.name = profile.host.clone();
-            }
-        }
-        self.open_ssh_profile_form(profile, window, cx);
     }
 
     pub(crate) fn commit_font_family(&mut self, family: String, cx: &mut Context<Self>) {
@@ -5669,14 +5270,6 @@ impl Tty7App {
 
     fn reload_from_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         apply_theme(Some(window), cx);
-        let config = cx.global::<Config>().clone();
-        if config.cursor_style != self.terminal_cursor_style
-            || config.scrollback_limit != self.terminal_scrollback_limit
-        {
-            self.terminal_cursor_style = config.cursor_style;
-            self.terminal_scrollback_limit = config.scrollback_limit;
-            self.apply_terminal_config_to_panes(&config, cx);
-        }
         let (font_size, line_height, font_family, font_fallbacks, font_features) = {
             let cfg = cx.global::<Config>();
             (
@@ -5788,17 +5381,7 @@ impl Tty7App {
         cx.notify();
     }
 
-    /// Saves the shell after the detected-shell menu wrote into the field.
-    ///
-    /// The field itself only commits on Enter or blur, and picking from a menu
-    /// is neither — without this the choice would sit in the box unsaved until
-    /// the user happened to click into it and out again.
-    pub(crate) fn commit_shell_from_picker(&mut self, cx: &mut Context<Self>) {
-        self.commit_shell(cx);
-        cx.notify();
-    }
-
-    fn commit_shell(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn commit_shell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(settings) = self.active_settings() else {
             return;
         };
@@ -5808,6 +5391,12 @@ impl Tty7App {
             .value()
             .trim()
             .to_string();
+        let program = settings
+            .shell_selection
+            .as_ref()
+            .filter(|shell| shell.label.as_deref() == Some(program.as_str()))
+            .map(|shell| shell.program.clone().unwrap())
+            .unwrap_or(program);
         // Split the way a command line splits, not on raw whitespace: the text
         // goes on to become argv verbatim, and `split_whitespace` kept the
         // quote characters while tearing the quoted string apart — `-c "echo
@@ -5823,14 +5412,19 @@ impl Tty7App {
             // theirs to lose over the field below it.
             Err(_) => {
                 cx.notify();
-                self.server_config
-                    .as_ref()
-                    .and_then(|config| config.shell.as_ref())
-                    .map(|s| s.args.clone())
+                self.default_shell()
+                    .map(|shell| shell.args.clone())
                     .unwrap_or_default()
             }
         };
         let shell = if program.is_empty() {
+            if self
+                .server_config
+                .as_ref()
+                .is_some_and(|config| config.shell.is_none())
+            {
+                self.refresh_settings_controls(L10nKey::SettingsProgram, window, cx);
+            }
             None
         } else {
             Some(ShellConfig {
@@ -5871,15 +5465,6 @@ impl Tty7App {
         self.settings.as_mut()
     }
 
-    pub(crate) fn tab_ssh_dot(&self, tab: &Tab, cx: &App) -> Option<u32> {
-        let leaf = tab.pane.first_leaf()?;
-        leaf.terminal()?
-            .read(cx)
-            .remote_context()
-            .filter(|remote| remote.kind() != RemoteKind::Wsl)
-            .map(|_| 0x9CA3AF)
-    }
-
     fn leaf_is_warn_ssh(&self, leaf: &Entity<TerminalView>, cx: &App) -> bool {
         let v = leaf.read(cx);
         let connected = v.workspace().is_some() && !v.terminal.exited;
@@ -5889,8 +5474,7 @@ impl Tty7App {
         let cfg = cx.global::<Config>();
         let per_profile = v
             .ssh_spec()
-            .and_then(|s| s.profile_id.clone())
-            .and_then(|id| uuid::Uuid::parse_str(&id).ok())
+            .and_then(|s| s.profile_id)
             .and_then(|id| cfg.ssh_profiles.iter().find(|p| p.id == id))
             .and_then(|p| p.warn_on_close);
         per_profile.unwrap_or(cfg.ssh_warn_on_close)
@@ -5975,18 +5559,18 @@ impl Tty7App {
                     // The tab may have moved, or gone, while the question was
                     // up; find it by id and let it be if it is already closed.
                     CloseTarget::Tab(id) => {
-                        if let Some(i) = this.tabs.iter().position(|t| t.tree_id.get() == id) {
+                        if let Some(i) = this.tabs.iter().position(|t| t.id() == id) {
                             this.close_tab_inner(i, true, window, cx);
                         }
                     }
                     CloseTarget::Pane(id) => this.close_pane_by_id(id, window, cx),
                     CloseTarget::OtherTabs(id) => {
-                        if let Some(i) = this.tabs.iter().position(|t| t.tree_id.get() == id) {
+                        if let Some(i) = this.tabs.iter().position(|t| t.id() == id) {
                             this.close_other_tabs_inner(i, true, window, cx);
                         }
                     }
                     CloseTarget::TabsBelow(id) => {
-                        if let Some(i) = this.tabs.iter().position(|t| t.tree_id.get() == id) {
+                        if let Some(i) = this.tabs.iter().position(|t| t.id() == id) {
                             this.close_tabs_below_inner(i, true, window, cx);
                         }
                     }
@@ -6653,42 +6237,38 @@ impl Tty7App {
         )
     }
 
-    /// One pill per pane in the active tab that a phone is running at its own
-    /// size. The window keeps its grid meanwhile and shows the pane's output
-    /// laid out for the phone, so it says why, and offers the pane back.
-    fn render_lease_notices(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+    fn render_size_notices(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         use gpui::component::Sizable as _;
         use gpui::component::button::ButtonVariants as _;
         let Some(tab) = self.tabs.get(self.active) else {
             return Vec::new();
         };
-        let theme = cx.theme();
-        let (info, foreground, popover) = (theme.info, theme.foreground, theme.popover);
         tab.pane
             .terminals()
             .into_iter()
             .filter_map(|leaf| {
-                let by = leaf.read(cx).terminal.leased_by()?;
-                let id = leaf.entity_id().as_u64();
+                if !leaf.read(cx).terminal.size_taken() {
+                    return None;
+                }
                 Some(
-                    crate::ui::notice::pill(info, cx)
+                    crate::ui::notice::pill(cx.theme().info, cx)
                         .child(
                             div()
                                 .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(foreground)
+                                .text_color(cx.theme().foreground)
                                 .child(crate::ui::i18n::t_fmt(
                                     crate::ui::i18n::L10nKey::PaneLeasedBy,
-                                    &[("by", &by)],
+                                    &[("by", "phone")],
                                 )),
                         )
                         .child(
                             gpui::component::button::Button::new(gpui::SharedString::from(
-                                format!("lease-take-back-{id}"),
+                                format!("size-take-back-{}", leaf.entity_id().as_u64()),
                             ))
                             .label(crate::ui::i18n::t(
                                 crate::ui::i18n::L10nKey::RemoteActionTakeBack,
                             ))
-                            .custom(crate::ui::theme::inverted_button(popover, cx))
+                            .custom(crate::ui::theme::inverted_button(cx.theme().popover, cx))
                             .small()
                             .on_click(move |_, _, cx| leaf.read(cx).terminal.take_back()),
                         )
@@ -6961,7 +6541,7 @@ impl Render for Tty7App {
                     [self.render_remote_input_notice(cx)]
                         .into_iter()
                         .flatten()
-                        .chain(self.render_lease_notices(cx))
+                        .chain(self.render_size_notices(cx))
                         .collect(),
                 ),
                 |this, el| this.child(el),
@@ -7265,7 +6845,7 @@ impl Render for Tty7App {
                     }),
                 )
                 .on_action(cx.listener(|this, action: &LaunchAgent, window, cx| {
-                    this.launch_agent(action.agent, SpawnWhere::NewTab, window, cx)
+                    this.launch_agent(action.agent, window, cx)
                 }))
                 .on_action(cx.listener(|this, _: &ShowKeyboardShortcuts, window, cx| {
                     this.open_settings_section(SettingsSection::Keybindings, window, cx)
@@ -7293,7 +6873,7 @@ impl Render for Tty7App {
                 .when_some(detach_caret, |this, caret| this.child(caret))
                 .when_some(settings_overlay, |this, overlay| this.child(overlay))
                 .children(self.render_switcher(window, cx))
-                .when_some(self.render_ssh_prompt_overlay(cx), |this, el| {
+                .when_some(self.render_ssh_prompt_overlay(window, cx), |this, el| {
                     this.child(el)
                 });
 
@@ -7398,7 +6978,6 @@ fn start_pane_attach(
     let slot_id = pending.entity_id();
     let font_size = attach.font_size;
     let client = crate::ui::tree_sync::control_for(cx, WorkspaceStore::host_of(cx, attach.owner));
-    let config = crate::terminal::remote::terminal_config_from_user(cx.global::<Config>());
     cx.spawn_in(window, async move |this, cx| {
         let parts = crate::core::server::runtime()
             .spawn(async move {
@@ -7410,7 +6989,6 @@ fn start_pane_attach(
                     &route,
                     crate::terminal::TermSize::new(80, 24),
                     attach.pane,
-                    config,
                 )
                 .await?;
                 Ok::<_, anyhow::Error>(crate::terminal::view::ShellParts {
@@ -8294,6 +7872,7 @@ pub(crate) mod test_window {
         cx.update(|cx| {
             gpui::component::init(cx);
             cx.set_global(Config::default());
+            crate::core::session::WorkspaceStore::init(cx);
             crate::ui::keymap::init(cx);
         });
         let window = cx.add_window(|window, cx| {
@@ -8330,11 +7909,6 @@ pub(crate) mod test_window {
         use crate::ui::pane::{Pane, PaneSlot};
 
         let (app, mut vcx) = harness(cx);
-        vcx.update(|_, cx| {
-            let mut cfg = cx.global::<Config>().clone();
-            cfg.cursor_blink = false;
-            cx.set_global(cfg);
-        });
         let streams = app.update_in(&mut vcx, |app, window, cx| {
             let mut streams = Vec::new();
             for i in 0..n {
@@ -8355,7 +7929,6 @@ pub(crate) mod test_window {
 #[cfg(test)]
 mod cursor_blink_gpui_tests {
     use super::test_window::harness;
-    use crate::core::config::Config;
     use crate::terminal::view::quiet_test_pane;
     use crate::ui::pane::{Pane, PaneSlot};
     use gpui::TestAppContext;
@@ -8363,15 +7936,12 @@ mod cursor_blink_gpui_tests {
     #[gpui::test]
     fn only_the_focused_pane_advances_its_blink_phase(cx: &mut TestAppContext) {
         let (app, mut vcx) = harness(cx);
-        vcx.update(|_, cx| {
-            let mut cfg = cx.global::<Config>().clone();
-            cfg.cursor_blink = true;
-            cx.set_global(cfg);
-        });
 
         let (left, right, _streams) = app.update_in(&mut vcx, |app, window, cx| {
             let (left, left_stream) = quiet_test_pane(1, window, cx);
             let (right, right_stream) = quiet_test_pane(2, window, cx);
+            left.read(cx).terminal.term.lock().write(b"\x1b[1 q");
+            right.read(cx).terminal.term.lock().write(b"\x1b[1 q");
             app.tabs.push(super::Tab::new(Pane::split_node(
                 gpui::Axis::Horizontal,
                 0.5,
@@ -8671,6 +8241,7 @@ mod restart_server_gpui_tests {
         cx.update(|cx| {
             gpui::component::init(cx);
             cx.set_global(Config::default());
+            crate::core::session::WorkspaceStore::init(cx);
             crate::ui::keymap::init(cx);
             crate::ui::windows::WindowRegistry::init(cx);
         });
@@ -8717,7 +8288,7 @@ mod rename_gpui_tests {
         let (app, mut vcx, _streams) = harness_with_tabs(cx, 1);
 
         app.update_in(&mut vcx, |app, window, cx| {
-            app.tabs[0].name = Some("work".into());
+            app.tabs[0].data.name = Some("work".into());
             app.start_rename(0, window, cx);
         });
         vcx.background_executor.run_until_parked();
@@ -8987,14 +8558,17 @@ mod managed_forward_gpui_tests {
     fn listening(id: u64) -> ManagedForward {
         ManagedForward {
             id,
-            kind: SshForwardKind::Local,
-            bind_host: "127.0.0.1".to_string(),
+            rule: crate::core::ssh::SshForwardRule {
+                kind: SshForwardKind::Local,
+                bind_host: "127.0.0.1".to_string(),
+                bind_port: 8080,
+                target_host: "10.0.0.5".to_string(),
+                target_port: 80,
+                description: None,
+                enabled: true,
+            },
             bind_port: 8080,
-            target_host: "10.0.0.5".to_string(),
-            target_port: 80,
-            description: None,
             status: ForwardStatus::Listening,
-            enabled: true,
         }
     }
 
@@ -9134,6 +8708,7 @@ mod unfocused_shortcut_tests {
         cx.update(|cx| {
             gpui::component::init(cx);
             cx.set_global(Config::default());
+            crate::core::session::WorkspaceStore::init(cx);
             crate::ui::keymap::init(cx);
             WindowRegistry::init(cx);
         });
@@ -9260,6 +8835,7 @@ mod close_window_action_tests {
         cx.update(|cx| {
             gpui::component::init(cx);
             cx.set_global(Config::default());
+            crate::core::session::WorkspaceStore::init(cx);
             crate::ui::keymap::init(cx);
             WindowRegistry::init(cx);
         });

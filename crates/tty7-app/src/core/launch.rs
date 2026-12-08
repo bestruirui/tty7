@@ -7,7 +7,7 @@ use std::process::Command;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tty7_client::connection as transport;
-use tty7_client::v1::{GetServerInfoRequest, HandoffRequest, ServerInfo};
+use tty7_client::v1::{GetServerInfoRequest, ServerInfo};
 #[cfg(target_os = "linux")]
 use tty7_common::config;
 
@@ -15,8 +15,7 @@ use tty7_common::config;
 mod windows;
 
 static MISMATCHED_DAEMON: std::sync::Mutex<Option<ServerInfo>> = std::sync::Mutex::new(None);
-static LOCAL_DAEMON: std::sync::Mutex<Option<(tty7_client::Client, ServerInfo)>> =
-    std::sync::Mutex::new(None);
+static LOCAL_DAEMON_VERSION: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 pub fn take_mismatched_daemon() -> Option<ServerInfo> {
     MISMATCHED_DAEMON.lock().unwrap().take()
@@ -25,33 +24,19 @@ pub fn note_daemon_mismatch(info: ServerInfo) {
     *MISMATCHED_DAEMON.lock().unwrap() = Some(info);
 }
 
-pub fn local_daemon_supports(feature: &str) -> bool {
-    LOCAL_DAEMON
+pub fn local_daemon_stale_version() -> Option<String> {
+    LOCAL_DAEMON_VERSION
         .lock()
         .unwrap()
-        .as_ref()
-        .is_some_and(|(_, info)| info.features.iter().any(|value| value == feature))
+        .clone()
+        .filter(|version| version != env!("CARGO_PKG_VERSION"))
 }
 
-pub fn local_daemon_stale_build() -> Option<String> {
-    LOCAL_DAEMON
-        .lock()
-        .unwrap()
-        .as_ref()
-        .filter(|(_, info)| info.api_version == Some(1))
-        .and_then(|(_, info)| info.build.clone())
-        .filter(|build| build != env!("CARGO_PKG_VERSION"))
+pub fn remember_local_version(version: Option<String>) {
+    *LOCAL_DAEMON_VERSION.lock().unwrap() = version;
 }
 
-pub fn local_connection() -> Option<(tty7_client::Client, ServerInfo)> {
-    LOCAL_DAEMON.lock().unwrap().clone()
-}
-
-pub fn remember_local_connection(client: tty7_client::Client, info: ServerInfo) {
-    *LOCAL_DAEMON.lock().unwrap() = Some((client, info));
-}
-
-async fn query_server() -> anyhow::Result<ServerInfo> {
+async fn query_server() -> anyhow::Result<Option<tty7_client::Client>> {
     let (client, info) = tokio::time::timeout(Duration::from_secs(1), async {
         let mut client = tty7_client::Client::local().await?;
         let info = client
@@ -62,77 +47,27 @@ async fn query_server() -> anyhow::Result<ServerInfo> {
         Ok::<_, tonic::Status>((client, info))
     })
     .await??;
-    *MISMATCHED_DAEMON.lock().unwrap() = (info.api_version != Some(1)).then(|| info.clone());
-    remember_local_connection(client, info.clone());
-    Ok(info)
+    if info.api_version != Some(tty7_client::API_VERSION) {
+        note_daemon_mismatch(info);
+        remember_local_version(None);
+        return Ok(None);
+    }
+    *MISMATCHED_DAEMON.lock().unwrap() = None;
+    remember_local_version(info.version);
+    Ok(Some(client))
 }
 
-pub async fn ensure_running() -> anyhow::Result<()> {
-    if query_server().await.is_ok() {
-        return Ok(());
-    }
-    #[cfg(windows)]
-    {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        while tty7_common::update_guard::held() {
-            if tokio::time::Instant::now() >= deadline {
-                anyhow::bail!("a tty7 update is being installed");
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+pub async fn ensure_running() -> anyhow::Result<Option<tty7_client::Client>> {
+    if let Ok(client) = query_server().await {
+        return Ok(client);
     }
     tokio::task::spawn_blocking(start_server).await??;
-    query_server().await?;
-    Ok(())
+    query_server().await
 }
 
 pub async fn restart() -> anyhow::Result<()> {
     stop().await?;
-    ensure_running().await
-}
-
-pub async fn adopt_this_build() -> anyhow::Result<()> {
-    if cfg!(debug_assertions)
-        || local_daemon_stale_build().is_none()
-        || !local_daemon_supports("handoff")
-    {
-        return Ok(());
-    }
-    hand_off().await
-}
-
-pub async fn hand_off() -> anyhow::Result<()> {
-    let (mut client, before) = match local_connection() {
-        Some(connection) => connection,
-        None => {
-            query_server().await?;
-            local_connection().unwrap()
-        }
-    };
-    let exe = tokio::task::spawn_blocking(server_executable).await??;
-    client
-        .rpc
-        .handoff(HandoffRequest {
-            exe: Some(exe.to_string_lossy().into_owned()),
-        })
-        .await?;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    loop {
-        if let Ok(info) = query_server().await {
-            if info.instance != before.instance {
-                if info.api_version != Some(1)
-                    || info.build.as_deref() != Some(env!("CARGO_PKG_VERSION"))
-                {
-                    anyhow::bail!("replacement server does not match this build");
-                }
-                return Ok(());
-            }
-        }
-        if tokio::time::Instant::now() >= deadline {
-            anyhow::bail!("server handoff did not complete within 30 seconds");
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    ensure_running().await.map(|_| ())
 }
 
 pub async fn stop() -> anyhow::Result<()> {
@@ -148,7 +83,7 @@ pub async fn stop() -> anyhow::Result<()> {
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
-    *LOCAL_DAEMON.lock().unwrap() = None;
+    remember_local_version(None);
     *MISMATCHED_DAEMON.lock().unwrap() = None;
     Ok(())
 }
@@ -172,12 +107,6 @@ fn recorded_daemon_is_dead_with(recorded: Option<u32>, alive: impl Fn(u32) -> bo
     pid > 4 && pid != std::process::id() && !alive(pid)
 }
 
-#[cfg(windows)]
-fn daemon_process_alive(pid: u32) -> bool {
-    !tty7_common::winproc::wait_for_exit(pid, Duration::ZERO)
-}
-
-#[cfg(not(windows))]
 fn daemon_process_alive(pid: u32) -> bool {
     let Ok(mut system) = sysinfo::System::new() else {
         return true;

@@ -67,7 +67,7 @@ impl Subscription {
                 state_change::Change::RemovedPaneId(id) => {
                     self.state.panes.retain(|v| v.id.as_ref() != Some(&id));
                 }
-                state_change::Change::Config(config) => self.state.config = Some(config),
+                state_change::Change::Settings(settings) => self.state.settings = Some(settings),
                 state_change::Change::Access(access) => self.state.access = Some(access),
             }
         }

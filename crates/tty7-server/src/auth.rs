@@ -17,7 +17,7 @@ impl Auth {
         }
     }
 
-    pub fn authorize<T>(&self, request: &Request<T>) -> Result<(), Status> {
+    pub fn authorize(&self, request: &Request<()>) -> Result<(), Status> {
         if let Some(peer) = request.extensions().get::<EndpointId>() {
             return if self.devices.read().unwrap().contains(peer) {
                 Ok(())

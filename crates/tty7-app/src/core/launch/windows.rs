@@ -1,12 +1,13 @@
-use std::ffi::{OsStr, OsString, c_void};
+use std::ffi::{OsString, c_void};
 use std::io;
 use std::mem::size_of;
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::ExitStatusExt;
 use std::path::Path;
 use std::ptr;
 
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use tty7_common::winstr::{push_quoted_arg, wide_z};
+use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::Threading::{
     CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
     GetProcessMitigationPolicy, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
@@ -66,19 +67,6 @@ fn desktop_shell_pid() -> io::Result<u32> {
         return Err(io::Error::last_os_error());
     }
     Ok(pid)
-}
-
-/// Owns a Windows handle and closes it exactly once on every return path.
-struct OwnedHandle(HANDLE);
-
-impl Drop for OwnedHandle {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: Each wrapped handle comes from a successful OpenProcess
-            // or CreateProcessW call and is moved into exactly one owner.
-            unsafe { CloseHandle(self.0) };
-        }
-    }
 }
 
 /// The only attribute a daemon spawn sets.
@@ -185,30 +173,6 @@ impl Drop for SpawnAttributes {
     }
 }
 
-/// Appends one argument using the Windows CRT command-line quoting rules.
-fn push_quoted_arg(command_line: &mut Vec<u16>, arg: &OsStr) {
-    command_line.push(b'"' as u16);
-    let mut backslashes = 0usize;
-    for unit in arg.encode_wide() {
-        if unit == b'\\' as u16 {
-            backslashes += 1;
-            continue;
-        }
-        if unit == b'"' as u16 {
-            command_line.extend(std::iter::repeat_n(b'\\' as u16, backslashes * 2 + 1));
-            command_line.push(unit);
-        } else {
-            command_line.extend(std::iter::repeat_n(b'\\' as u16, backslashes));
-            command_line.push(unit);
-        }
-        backslashes = 0;
-    }
-    // Backslashes immediately before the closing quote must be doubled so
-    // they cannot escape that quote and merge adjacent arguments.
-    command_line.extend(std::iter::repeat_n(b'\\' as u16, backslashes * 2));
-    command_line.push(b'"' as u16);
-}
-
 /// Runs a child whose logical parent is `parent_pid`.
 ///
 /// The actual caller remains tty7, but Windows derives the child token, device
@@ -230,10 +194,11 @@ pub(super) fn run_with_parent(
             format!("open logical parent process {parent_pid}: {error}"),
         ));
     }
-    let parent = OwnedHandle(parent);
-    let mut attributes = SpawnAttributes::new(parent.0)?;
+    // SAFETY: OpenProcess succeeded and ownership of its handle is transferred once.
+    let parent = unsafe { OwnedHandle::from_raw_handle(parent) };
+    let mut attributes = SpawnAttributes::new(parent.as_raw_handle())?;
 
-    let application: Vec<u16> = program.as_os_str().encode_wide().chain([0]).collect();
+    let application = wide_z(program);
     let mut command_line = Vec::new();
     push_quoted_arg(&mut command_line, program.as_os_str());
     for arg in args {
@@ -276,15 +241,20 @@ pub(super) fn run_with_parent(
         ));
     }
 
-    let _thread = OwnedHandle(process_info.hThread);
-    let process = OwnedHandle(process_info.hProcess);
+    // SAFETY: CreateProcessW succeeded and each returned handle gets one owner.
+    let (_thread, process) = unsafe {
+        (
+            OwnedHandle::from_raw_handle(process_info.hThread),
+            OwnedHandle::from_raw_handle(process_info.hProcess),
+        )
+    };
     let mut code = 0;
     unsafe {
         use windows_sys::Win32::System::Threading::{
             GetExitCodeProcess, INFINITE, WaitForSingleObject,
         };
-        if WaitForSingleObject(process.0, INFINITE) != 0
-            || GetExitCodeProcess(process.0, &mut code) == 0
+        if WaitForSingleObject(process.as_raw_handle(), INFINITE) != 0
+            || GetExitCodeProcess(process.as_raw_handle(), &mut code) == 0
         {
             return Err(io::Error::last_os_error());
         }
@@ -295,6 +265,7 @@ pub(super) fn run_with_parent(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsStr;
 
     fn quoted(arg: &str) -> String {
         let mut units = Vec::new();

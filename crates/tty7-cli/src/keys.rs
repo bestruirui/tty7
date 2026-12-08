@@ -13,13 +13,15 @@
 //! them. What is missing can still be sent as literal text.
 
 use std::fmt;
+use tty7_ghostty::*;
 
-/// A parsed key: the bytes to write, plus the spelling the caller used so
-/// errors and `--json` can name it back to them.
+/// A parsed key event and its command-line spelling.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Key {
     pub name: String,
-    pub bytes: Vec<u8>,
+    pub key: GhosttyKey,
+    pub mods: GhosttyMods,
+    pub text: String,
 }
 
 impl fmt::Display for Key {
@@ -29,28 +31,22 @@ impl fmt::Display for Key {
 }
 
 /// The named keys, in the order `--help` should list them.
-///
-/// Cursor keys are written in their CSI ("normal") form rather than the SS3
-/// form a terminal in application-cursor mode sends. Both are widely accepted
-/// by readline and by TUI toolkits, and CSI is what a pane emits until an
-/// application asks for the other — so it is the form that is right when we
-/// cannot know which mode the pane is in.
-const NAMED: &[(&str, &[u8])] = &[
-    ("enter", b"\r"),
-    ("escape", b"\x1b"),
-    ("tab", b"\t"),
-    ("backtab", b"\x1b[Z"),
-    ("space", b" "),
-    ("backspace", b"\x7f"),
-    ("delete", b"\x1b[3~"),
-    ("up", b"\x1b[A"),
-    ("down", b"\x1b[B"),
-    ("right", b"\x1b[C"),
-    ("left", b"\x1b[D"),
-    ("home", b"\x1b[H"),
-    ("end", b"\x1b[F"),
-    ("pageup", b"\x1b[5~"),
-    ("pagedown", b"\x1b[6~"),
+const NAMED: &[(&str, GhosttyKey)] = &[
+    ("enter", GHOSTTY_KEY_ENTER),
+    ("escape", GHOSTTY_KEY_ESCAPE),
+    ("tab", GHOSTTY_KEY_TAB),
+    ("backtab", GHOSTTY_KEY_TAB),
+    ("space", GHOSTTY_KEY_SPACE),
+    ("backspace", GHOSTTY_KEY_BACKSPACE),
+    ("delete", GHOSTTY_KEY_DELETE),
+    ("up", GHOSTTY_KEY_ARROW_UP),
+    ("down", GHOSTTY_KEY_ARROW_DOWN),
+    ("right", GHOSTTY_KEY_ARROW_RIGHT),
+    ("left", GHOSTTY_KEY_ARROW_LEFT),
+    ("home", GHOSTTY_KEY_HOME),
+    ("end", GHOSTTY_KEY_END),
+    ("pageup", GHOSTTY_KEY_PAGE_UP),
+    ("pagedown", GHOSTTY_KEY_PAGE_DOWN),
 ];
 
 /// Spellings that mean one of the above. Keeping these as aliases rather than
@@ -113,41 +109,42 @@ pub fn parse(spelling: &str) -> Result<Key, String> {
         .find_map(|(from, to)| (*from == folded).then_some(*to))
         .unwrap_or(folded.as_str());
 
-    if let Some((_, bytes)) = NAMED.iter().find(|(name, _)| *name == canonical) {
+    if let Some((_, key)) = NAMED.iter().find(|(name, _)| *name == canonical) {
         return Ok(Key {
             name: canonical.to_string(),
-            bytes: bytes.to_vec(),
+            key: *key,
+            mods: if canonical == "backtab" {
+                GHOSTTY_MODS_SHIFT as GhosttyMods
+            } else {
+                0
+            },
+            text: if canonical == "space" {
+                " ".to_owned()
+            } else {
+                String::new()
+            },
         });
     }
-    // Ctrl reads the folded spelling: the C0 rule clears the top three bits, so
-    // C-c and C-C are the same byte and always were.
     if let Some(rest) = strip_modifier(canonical, &["c-", "ctrl-", "control-"]) {
-        return control(rest).map(|byte| Key {
+        control(rest)?;
+        return Ok(Key {
             name: format!("c-{rest}"),
-            bytes: vec![byte],
+            key: GHOSTTY_KEY_UNIDENTIFIED,
+            mods: GHOSTTY_MODS_CTRL as GhosttyMods,
+            text: rest.to_owned(),
         });
     }
-    // Alt is a prefixed ESC — the encoding every Unix terminal has used for it
-    // since long before there was a modifier-reporting protocol to do better.
-    // Which means the character rides through as itself, so unlike Ctrl this
-    // one has to read the spelling as written: M-X is not M-x.
-    // Stripped from `folded` rather than `canonical`: only that one is the
-    // caller's own spelling with the case knocked out of it, which is what
-    // makes the tail recoverable from `trimmed` by length.
     if let Some(rest) =
         strip_modifier(&folded, &["m-", "alt-", "meta-"]).map(|rest| as_written(trimmed, rest))
     {
         let mut chars = rest.chars();
         return match (chars.next(), chars.next()) {
-            (Some(ch), None) => {
-                let mut bytes = vec![0x1b];
-                let mut buf = [0u8; 4];
-                bytes.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
-                Ok(Key {
-                    name: format!("m-{rest}"),
-                    bytes,
-                })
-            }
+            (Some(_), None) => Ok(Key {
+                name: format!("m-{rest}"),
+                key: GHOSTTY_KEY_UNIDENTIFIED,
+                mods: GHOSTTY_MODS_ALT as GhosttyMods,
+                text: rest.to_owned(),
+            }),
             _ => Err(format!(
                 "'{spelling}' is not a key — Alt takes a single character, as in M-x"
             )),
@@ -175,10 +172,7 @@ fn as_written<'a>(original: &'a str, folded_rest: &str) -> &'a str {
     &original[original.len() - folded_rest.len()..]
 }
 
-/// The C0 control byte a Ctrl-chord produces. This is the ASCII table's own
-/// rule — clear the top three bits — which is why the range runs past the
-/// letters and into `[ \ ] ^ _`, and why Ctrl-? is the odd one out at 0x7f.
-fn control(rest: &str) -> Result<u8, String> {
+fn control(rest: &str) -> Result<(), String> {
     let mut chars = rest.chars();
     let (Some(ch), None) = (chars.next(), chars.next()) else {
         return Err(format!(
@@ -186,14 +180,7 @@ fn control(rest: &str) -> Result<u8, String> {
         ));
     };
     match ch {
-        'a'..='z' => Ok(ch as u8 - b'a' + 1),
-        '@' => Ok(0),
-        '[' => Ok(0x1b),
-        '\\' => Ok(0x1c),
-        ']' => Ok(0x1d),
-        '^' => Ok(0x1e),
-        '_' => Ok(0x1f),
-        '?' => Ok(0x7f),
+        'a'..='z' | '@' | '[' | '\\' | ']' | '^' | '_' | '?' => Ok(()),
         _ => Err(format!(
             "Ctrl-{ch} is not a control character — Ctrl takes a-z or one of @ [ \\ ] ^ _ ?"
         )),
@@ -205,9 +192,27 @@ mod tests {
     use super::*;
 
     fn bytes(spelling: &str) -> Vec<u8> {
-        parse(spelling)
-            .unwrap_or_else(|e| panic!("{spelling} should parse: {e}"))
-            .bytes
+        let key = parse(spelling).unwrap_or_else(|e| panic!("{spelling} should parse: {e}"));
+        let terminal = Terminal::new(80, 24).unwrap();
+        let mut event =
+            KeyEvent::new(GHOSTTY_KEY_ACTION_PRESS, key.key, key.mods, &key.text).unwrap();
+        let mut chars = key.text.chars();
+        if let (Some(ch), None) = (chars.next(), chars.next()) {
+            event.set_unshifted_codepoint(ch).unwrap();
+        }
+        let mut encoder = KeyEncoder::new().unwrap();
+        encoder.set_from_terminal(&terminal).unwrap();
+        unsafe {
+            encoder
+                .set_option(
+                    GHOSTTY_KEY_ENCODER_OPT_MACOS_OPTION_AS_ALT,
+                    (&GHOSTTY_OPTION_AS_ALT_TRUE as *const GhosttyOptionAsAlt).cast(),
+                )
+                .unwrap();
+        }
+        let mut bytes = Vec::new();
+        encoder.encode(&event, &mut bytes).unwrap();
+        bytes
     }
 
     #[test]
@@ -237,12 +242,16 @@ mod tests {
     }
 
     #[test]
-    fn the_control_range_follows_the_ascii_rule_not_a_lookup_table() {
+    fn control_chords_follow_terminal_encoding() {
         assert_eq!(bytes("C-a"), vec![0x01]);
         assert_eq!(bytes("C-d"), vec![0x04], "end of input");
         assert_eq!(bytes("C-l"), vec![0x0c], "clear");
         assert_eq!(bytes("C-z"), vec![0x1a], "suspend");
-        assert_eq!(bytes("C-["), vec![0x1b], "the same byte as Escape");
+        assert_eq!(
+            bytes("C-["),
+            b"\x1b[91;5u",
+            "Ctrl-[ is distinct from Escape"
+        );
         assert_eq!(bytes("C-?"), vec![0x7f], "the one that is not 0x00..0x1f");
     }
 

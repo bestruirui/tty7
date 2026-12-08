@@ -17,10 +17,6 @@ impl HostRegistry {
         cx.try_global::<HostRegistry>()?.hosts.get(&id).cloned()
     }
 
-    pub fn home(cx: &App, id: HostId) -> Option<std::path::PathBuf> {
-        Self::get(cx, id).and_then(|host| host.info.home.clone().map(Into::into))
-    }
-
     pub fn lookup(cx: &App, id: HostId) -> Option<SharedHost> {
         Self::get(cx, id).filter(|host| host.connected())
     }
@@ -38,11 +34,14 @@ impl HostRegistry {
             return previous;
         }
         let updates = host.updates.clone();
-        let host = std::sync::Arc::downgrade(&host);
+        if id.is_local() {
+            crate::ui::local_link::LocalLink::on_connected(cx, &host);
+        }
+        let weak = std::sync::Arc::downgrade(&host);
         cx.spawn(async move |cx| {
             while let Ok(update) = updates.recv().await {
                 let current = cx.update(|cx| {
-                    let Some(host) = host.upgrade() else {
+                    let Some(host) = weak.upgrade() else {
                         return false;
                     };
                     if !Self::get(cx, id)
@@ -70,6 +69,7 @@ impl HostRegistry {
             }
         })
         .detach();
+        crate::ui::tree_sync::on_state(cx, id, true);
         previous
     }
 

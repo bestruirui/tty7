@@ -1,7 +1,6 @@
 use anyhow::{Context as _, Result};
 use gpui::{AnyWindowHandle, App, AsyncApp, Global, PromptLevel, Window};
 use smol::future::FutureExt as _;
-use std::io::Read as _;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -9,26 +8,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use tty7_common::download::AssetFetcher as _;
 
-use crate::core::config::{Config, UpdateChannel};
+use crate::core::config::Config;
 use crate::ui::i18n::{L10nKey, t, t_fmt};
 
-const REPO: &str = "bestruirui/tty7";
-
-/// The rolling prerelease the Nightly channel follows. Force-moved to a new
-/// commit every night, which is exactly why it cannot double as a version.
-const NIGHTLY_TAG: &str = "nightly";
-
-/// Published beside the nightly packages so the version is stated rather than
-/// inferred. See `resolve_version`.
-const NIGHTLY_MANIFEST: &str = "nightly.json";
-
 pub const RELEASES_URL: &str = "https://github.com/bestruirui/tty7/releases/latest";
-
-/// The nightly release's own page. Unlike Stable's, this URL is stable across
-/// nights — the tag stays put even as the commit under it moves. Spelled out
-/// rather than built from `NIGHTLY_TAG`, which `concat!` cannot take; the tail
-/// is asserted against it in `each_channel_reads_its_own_feed` instead.
-pub const NIGHTLY_RELEASE_URL: &str = "https://github.com/bestruirui/tty7/releases/tag/nightly";
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -42,23 +25,14 @@ const RECHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 /// update once removes it from the user's world permanently.
 const REMIND_LATER: Duration = Duration::from_secs(3 * 24 * 60 * 60);
 
-/// Staging directories older than this belong to a run that died before its
-/// updater could clean up — a download the user cancelled by quitting, or a
-/// crash. On macOS they sit in /Applications, so nobody finds them by accident.
+/// Completed or abandoned staging directories expire after one day.
+/// Uncommitted replacement backups are retained for recovery.
 const STAGE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Set by `cancel_download`, read by the transfer's progress callback. One
 /// download runs at a time (`spawn_download` refuses to start a second), so a
 /// single flag is the whole mechanism.
 static DOWNLOAD_CANCELLED: AtomicBool = AtomicBool::new(false);
-
-/// Bumped by `switch_channel`. A download carries the value it started under,
-/// so a package prepared for the feed the user just left is thrown away instead
-/// of being staged. `DOWNLOAD_CANCELLED` handles the common case — a transfer
-/// still reading bytes — but stops being observed once the download is through
-/// and the work moves on to hashing and unpacking, and that tail is exactly
-/// long enough for a switch to land inside it.
-static CHANNEL_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// Whether the user has asked to install as soon as the package is ready. Set
 /// by pressing the install button while a background download is still going,
@@ -87,15 +61,6 @@ const WINDOWS_INNO_INSTALL_MARKER: &str = ".tty7-inno-install";
 const WINDOWS_PORTABLE_MARKER: &str = ".tty7-portable";
 #[cfg(target_os = "windows")]
 const WINDOWS_PORTABLE_MARKER_CONTENT: &[u8] = b"portable-v1";
-/// What the updater names the directory it moves the old portable files into.
-#[cfg(target_os = "windows")]
-const WINDOWS_PORTABLE_BACKUP_PREFIX: &str = ".tty7-update-backup-";
-/// Present inside that backup from before the first installed file moves
-/// until the replacement is complete — see `PORTABLE_BACKUP_INCOMPLETE` in
-/// src/bin/tty7-updater.rs, which this duplicates like the markers above.
-#[cfg(target_os = "windows")]
-const WINDOWS_PORTABLE_BACKUP_INCOMPLETE: &str = ".tty7-replace-incomplete";
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AvailableUpdate {
     pub version: String,
@@ -131,47 +96,16 @@ pub enum UpdateInstallHint {
     #[cfg(target_os = "linux")]
     UnsupportedLinux,
     /// The Linux shapes that still update by hand — a tarball install, or an
-    /// AppImage that cannot replace itself (read-only directory, no bundled
-    /// helper). "Use the release page" would leave the user to work out which
+    /// AppImage in a read-only directory). "Use the release page" would leave the user to work out which
     /// of five files is theirs; this names it.
     #[cfg(target_os = "linux")]
     LinuxManualPackage(String),
     #[cfg(target_os = "windows")]
     UnsupportedWindows,
-    #[cfg(target_os = "windows")]
-    WindowsAllUsersInstall,
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     UnsupportedPlatform,
     MissingPackage(String),
     MissingChecksums,
-}
-
-impl UpdateInstallHint {
-    /// The reason in plain English, pinned by tests. Anything a user reads
-    /// goes through `localized_update_install_hint` instead (#602).
-    #[cfg(all(test, target_os = "windows"))]
-    fn english(&self) -> String {
-        match self {
-            #[cfg(target_os = "macos")]
-            Self::UnsupportedMacos => "This copy is not running from a writable tty7.app bundle, so replacing it would be unsafe. Move tty7 to Applications or another writable folder, or open the release page to install the update.".to_string(),
-            #[cfg(target_os = "linux")]
-            Self::UnsupportedLinux => "The release has no Linux package for this architecture. Build from source or use your package manager.".to_string(),
-            #[cfg(target_os = "linux")]
-            Self::LinuxManualPackage(name) => format!(
-                "Linux installations are updated by hand. Download {name} from the release page, or use your package manager."
-            ),
-            #[cfg(target_os = "windows")]
-            Self::UnsupportedWindows => "Automatic Windows updates are available for recognized Inno Setup and portable ZIP installations. This copy is missing a valid installation marker, updater, or writable portable directory, so open the release page to update it manually.".to_string(),
-            #[cfg(target_os = "windows")]
-            Self::WindowsAllUsersInstall => "tty7 is installed for all users, which needs administrator rights to replace. tty7 will not raise an elevation prompt on its own behalf, so open the release page and run the installer yourself to update it.".to_string(),
-            #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-            Self::UnsupportedPlatform => "Automatic installation is not available on this platform. Open the release page.".to_string(),
-            Self::MissingPackage(name) => format!(
-                "The release has no {name} package for this installation. Open the release page to choose another package."
-            ),
-            Self::MissingChecksums => "The release has no checksums.txt, so tty7 refuses to install it automatically.".to_string(),
-        }
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -184,7 +118,7 @@ pub enum UpdatePhase {
         received: u64,
         total: Option<u64>,
     },
-    /// Hashing the package and running the updater's pre-flight checks. Split
+    /// Hashing the package and checking its contents. Split
     /// out from `Downloading` because it is the part with no progress to show,
     /// and a percentage frozen at 100 reads as a hang.
     Verifying,
@@ -215,35 +149,13 @@ pub struct UpdateStatus {
 impl Global for UpdateStatus {}
 
 pub fn spawn_check(cx: &mut App) {
-    // Before hydration and before the config gate: an interrupted portable
-    // replacement has to surface whether or not checking is on, and it is
-    // recorded as a failure so `restore_update_status` below carries it into the
-    // UI. The scan itself is one `read_dir`; the deletions it hands back ride
-    // the background sweep.
-    #[cfg(target_os = "windows")]
-    let finished_backups = reconcile_portable_backups();
-    #[cfg(not(target_os = "windows"))]
-    let finished_backups: Vec<PathBuf> = Vec::new();
-    // Before the config gate: a package staged by an earlier run, or a failure
-    // from one, has to reach Settings whether or not checking is still on.
     restore_update_status(cx);
-    // Off the startup path: this can remove a 30 MB directory, and nothing
-    // waits on the result.
     let keep = UpdateState::current()
         .pending
         .as_ref()
         .map(|pending| pending.stage.clone());
     cx.background_executor()
-        .spawn(async move {
-            for backup in finished_backups {
-                log::info!(
-                    "removing a completed update's leftover backup at {}",
-                    backup.display()
-                );
-                let _ = std::fs::remove_dir_all(&backup);
-            }
-            sweep_orphaned_stages(keep)
-        })
+        .spawn(async move { sweep_orphaned_stages(keep) })
         .detach();
     if !cx.global::<Config>().check_for_updates {
         return;
@@ -267,7 +179,9 @@ fn restore_update_status(cx: &mut App) {
         let stage = pending.stage.clone();
         state.pending = None;
         state.save();
-        let _ = std::fs::remove_dir_all(stage);
+        if !stage.join("backup").exists() || stage.join("installed").is_file() {
+            let _ = std::fs::remove_dir_all(stage);
+        }
     }
     let (ready, failure) = (state.pending.clone(), state.last_failure.clone());
     drop(state);
@@ -302,37 +216,36 @@ fn spawn_check_inner(report_failure: bool, cx: &mut App) {
 
     let manual_proxy = cx.global::<Config>().http_proxy.clone();
     let auto_download = cx.global::<Config>().auto_download_updates;
-    let channel = cx.global::<Config>().update_channel;
 
     cx.spawn(async move |cx| {
         let current = current_version();
-        let (release, version) =
-            match smol::unblock(move || fetch_latest_release(channel, manual_proxy))
-                .or(async {
-                    cx.background_executor().timer(CHECK_TIMEOUT).await;
-                    Err(anyhow::anyhow!("timed out after {CHECK_TIMEOUT:?}"))
-                })
-                .await
-            {
-                Ok(v) => v,
-                Err(e) => {
-                    log::debug!("update check skipped: {e:#}");
-                    let detail = format!("{e:#}");
-                    cx.update(|cx| {
-                        update_status(cx, |status| {
-                            status.phase = if report_failure {
-                                UpdatePhase::Failed(UpdateFailure::Check(detail))
-                            } else {
-                                UpdatePhase::Idle
-                            };
-                        })
-                    });
-                    return;
-                }
-            };
+        let release = match smol::unblock(move || fetch_latest_release(manual_proxy))
+            .or(async {
+                cx.background_executor().timer(CHECK_TIMEOUT).await;
+                Err(anyhow::anyhow!("timed out after {CHECK_TIMEOUT:?}"))
+            })
+            .await
+        {
+            Ok(v) => v,
+            Err(e) => {
+                log::debug!("update check skipped: {e:#}");
+                let detail = format!("{e:#}");
+                cx.update(|cx| {
+                    update_status(cx, |status| {
+                        status.phase = if report_failure {
+                            UpdatePhase::Failed(UpdateFailure::Check(detail))
+                        } else {
+                            UpdatePhase::Idle
+                        };
+                    })
+                });
+                return;
+            }
+        };
 
+        let version = release.version().to_string();
         if !is_update_available(&version, current) {
-            log::debug!("update check: up to date ({channel:?} {version}, running {current})");
+            log::debug!("update check: up to date ({version}, running {current})");
             cx.update(|cx| {
                 update_status(cx, |status| {
                     status.available = None;
@@ -342,7 +255,7 @@ fn spawn_check_inner(report_failure: bool, cx: &mut App) {
             return;
         }
 
-        let selection = select_release_asset(&version, &release.assets);
+        let selection = select_release_asset(&version, release.assets());
         let available = AvailableUpdate {
             version: version.clone(),
             installable: selection.asset.is_some(),
@@ -539,7 +452,7 @@ fn prompt_update(update: &AvailableUpdate, window: &mut Window, cx: &mut App) {
             Ok(0) if installable => {
                 cx.update(install_available);
             }
-            Ok(0) => cx.update(|cx| open_releases_page(cx.global::<Config>().update_channel)),
+            Ok(0) => cx.update(|_| open_releases_page()),
             Ok(1) if offered_next_launch => {
                 cx.update(|cx| stage_for_next_launch(update, cx));
             }
@@ -558,41 +471,6 @@ fn remind_later() {
     let mut state = UpdateState::current();
     state.remind_after = Some(now_secs() + REMIND_LATER.as_secs());
     state.save();
-}
-
-/// Drops everything the previous channel produced, then checks the new feed.
-///
-/// A staged package and a deferred prompt are both answers to a question the
-/// old feed asked; neither carries over. The staged package especially — one
-/// armed for the next launch would otherwise install a Stable build onto
-/// someone who just moved to Nightly.
-///
-/// "Everything" includes a download still in flight, which is the likely one:
-/// checking starts a background transfer on its own, so the seconds spent
-/// finding this setting are seconds that transfer is running. Cancelling stops
-/// it where it can be stopped, and the generation bump covers the rest.
-///
-/// Nightly to Stable deliberately does *not* downgrade. The nightly in hand
-/// keeps running until a stable release supersedes it, which is already how
-/// `parse_version` orders a release above the prerelease sharing its core
-/// version. Rolling back to an older build to honour the switch immediately
-/// would be a bigger surprise than arriving there one release later.
-pub fn switch_channel(cx: &mut App) {
-    CHANNEL_GENERATION.fetch_add(1, Ordering::Relaxed);
-    cancel_download(cx);
-    discard_pending(cx);
-    let mut state = UpdateState::current();
-    state.last_prompted = None;
-    state.remind_after = None;
-    state.last_failure = None;
-    state.save();
-    drop(state);
-    update_status(cx, |status| {
-        status.available = None;
-        status.failure = None;
-        status.phase = UpdatePhase::Idle;
-    });
-    spawn_check_forced(cx);
 }
 
 /// Abandons the transfer. The staging directory is removed by the download
@@ -619,12 +497,12 @@ pub fn install_available(cx: &mut App) {
         return;
     };
     if !update.installable {
-        open_releases_page(cx.global::<Config>().update_channel);
+        open_releases_page();
         return;
     }
     INSTALL_WHEN_READY.store(true, Ordering::Relaxed);
     // Asking to install now overrides an earlier "at next launch": whatever
-    // lands is being handed straight to the updater.
+    // lands will be installed immediately.
     APPLY_ON_LAUNCH.store(false, Ordering::Relaxed);
     // A check with auto-download on has usually started one already; joining it
     // beats running a second copy of the same transfer.
@@ -684,7 +562,9 @@ fn arm_pending(mut pending: PendingUpdate, cx: &mut App) {
 pub fn discard_pending(cx: &mut App) {
     let mut state = UpdateState::current();
     if let Some(pending) = state.pending.take() {
-        let _ = std::fs::remove_dir_all(&pending.stage);
+        if !pending.stage.join("backup").exists() || pending.stage.join("installed").is_file() {
+            let _ = std::fs::remove_dir_all(&pending.stage);
+        }
     }
     state.save();
     drop(state);
@@ -713,7 +593,7 @@ fn spawn_download(update: AvailableUpdate, cx: &mut App) {
         return;
     }
     let Some(asset) = update.asset.clone() else {
-        open_releases_page(cx.global::<Config>().update_channel);
+        open_releases_page();
         return;
     };
 
@@ -731,7 +611,6 @@ fn spawn_download(update: AvailableUpdate, cx: &mut App) {
     });
     spawn_progress_pump(cx);
 
-    let generation = CHANNEL_GENERATION.load(Ordering::Relaxed);
     let version = update.version.clone();
     let proxy = cx.global::<Config>().http_proxy.clone();
     let task = cx.background_executor().spawn(smol::unblock(move || {
@@ -757,10 +636,7 @@ fn spawn_download(update: AvailableUpdate, cx: &mut App) {
                 APPLY_ON_LAUNCH.store(false, Ordering::Relaxed);
                 if DOWNLOAD_CANCELLED.load(Ordering::Relaxed) {
                     log::info!("update download cancelled");
-                    // Only if nothing has claimed the phase since. A channel
-                    // switch cancels this download and starts a check in the
-                    // same breath, and the check is already the live work by
-                    // the time the transfer notices it was called off.
+                    // A new check may already own the status after cancellation.
                     cx.update(|cx| {
                         update_status(cx, |status| {
                             if matches!(
@@ -785,24 +661,8 @@ fn spawn_download(update: AvailableUpdate, cx: &mut App) {
             }
         };
 
-        let pending = prepared.into_pending(
-            update.version.clone(),
-            APPLY_ON_LAUNCH.load(Ordering::Relaxed),
-        );
-        // The feed moved under this download. Staging it anyway would hand a
-        // Nightly user the Stable package they were mid-way through fetching
-        // when they left — and if they had pressed install, relaunch them into
-        // it. Both flags were consent to a version from the old channel.
-        if CHANNEL_GENERATION.load(Ordering::Relaxed) != generation {
-            log::info!(
-                "discarding {}: the update channel changed while it was being prepared",
-                update.version
-            );
-            INSTALL_WHEN_READY.store(false, Ordering::Relaxed);
-            APPLY_ON_LAUNCH.store(false, Ordering::Relaxed);
-            let _ = std::fs::remove_dir_all(&pending.stage);
-            return;
-        }
+        let mut pending = prepared;
+        pending.apply_on_launch = APPLY_ON_LAUNCH.load(Ordering::Relaxed);
         let mut state = UpdateState::current();
         state.pending = Some(pending.clone());
         state.last_failure = None;
@@ -862,83 +722,23 @@ fn spawn_progress_pump(cx: &mut App) {
 
 fn launch_pending(pending: PendingUpdate, cx: &mut App) {
     update_status(cx, |status| status.phase = UpdatePhase::Installing);
-    #[cfg(target_os = "windows")]
-    if pending.needs_elevation {
-        return launch_pending_elevated(pending, cx);
-    }
-    match pending.launch() {
-        Ok(()) => {
-            // The updater owns the staging directory from here. Forgetting it
-            // now is what stops a relaunch from trying to install it twice.
-            let mut state = UpdateState::current();
-            state.pending = None;
-            state.last_prompted = None;
-            state.save();
-            drop(state);
-            cx.quit();
-        }
-        Err(error) => {
-            let detail = format!("{error:#}");
-            log::error!("could not start the installer: {detail}");
-            record_failure(&pending.version, &detail, cx);
-            update_status(cx, |status| {
-                status.phase = UpdatePhase::Failed(UpdateFailure::Launch(detail));
-            });
-        }
-    }
-}
-
-/// Starts the elevated install chain (#504): a de-elevated watcher that will
-/// relaunch the app, then a single UAC prompt covering the two privileged
-/// stages.
-///
-/// Success looks exactly like a plain install from here — this process quits
-/// and the watcher, not the GUI, owns the relaunch. Declining the UAC prompt
-/// is not a failure: nothing ever ran elevated, nothing needs recording, and
-/// the staged package is still usable, so the plan stays put and the app
-/// stays up. Settings still shows it as ready to install.
-#[cfg(target_os = "windows")]
-fn launch_pending_elevated(pending: PendingUpdate, cx: &mut App) {
-    // ShellExecuteEx cannot run on the UI thread: raising the UAC prompt
-    // pumps this thread's message loop (the shell broadcasts change
-    // notifications through the window), which re-enters gpui while its App
-    // is borrowed and aborts the process on a RefCell double-borrow. The
-    // whole launch — watcher spawn included, so the pairing stays atomic —
-    // runs on a background thread; only the bookkeeping comes back.
-    let launch = cx.background_executor().spawn(smol::unblock(move || {
-        let version = pending.version.clone();
-        (pending.launch_elevated(), version)
+    let task = cx.background_executor().spawn(smol::unblock(move || {
+        let result = pending.launch();
+        (pending, result)
     }));
     cx.spawn(async move |cx| {
-        let (result, version) = launch.await;
+        let (pending, result) = task.await;
         cx.update(|cx| match result {
-            Ok(ElevationStart::Started) => {
-                // The watcher owns the staging directory from here. Forgetting
-                // it now is what stops a relaunch from trying to install it
-                // twice.
-                let mut state = UpdateState::current();
-                state.pending = None;
-                state.last_prompted = None;
-                state.save();
-                drop(state);
-                cx.quit();
-            }
-            Ok(ElevationStart::Declined) => {
-                log::info!(
-                    "administrator approval for the {version} update was declined; \
-                     the package stays staged"
-                );
-                update_status(cx, |status| status.phase = UpdatePhase::Idle);
-            }
+            Ok(true) => cx.quit(),
+            Ok(false) => update_status(cx, |status| status.phase = UpdatePhase::Idle),
             Err(error) => {
                 let detail = format!("{error:#}");
-                log::error!("could not start the elevated install: {detail}");
-                record_failure(&version, &detail, cx);
+                record_failure(&pending.version, &detail, cx);
                 update_status(cx, |status| {
                     status.phase = UpdatePhase::Failed(UpdateFailure::Launch(detail));
                 });
             }
-        })
+        });
     })
     .detach();
 }
@@ -966,15 +766,8 @@ fn record_failure(version: &str, detail: &str, cx: &mut App) {
     update_status(cx, |status| status.failure = Some(record));
 }
 
-/// Opens the page for whichever channel this installation follows. A Nightly
-/// user sent to the Stable release page would be handed the wrong package —
-/// and, since Linux and unsupported installs update by hand, that page is the
-/// entire update path for some of them.
-pub fn open_releases_page(channel: UpdateChannel) {
-    open_url(match channel {
-        UpdateChannel::Stable => RELEASES_URL,
-        UpdateChannel::Nightly => NIGHTLY_RELEASE_URL,
-    });
+pub fn open_releases_page() {
+    open_url(RELEASES_URL);
 }
 
 pub fn open_url(url: &str) {
@@ -1009,58 +802,26 @@ pub fn open_url(url: &str) {
 /// Every failure path clears the plan and returns `false`. An update that
 /// cannot be applied must never become an app that will not start.
 pub fn apply_pending_at_launch() -> bool {
-    let mut state = UpdateState::current();
-    let Some(pending) = state.pending.clone() else {
+    let Some(pending) = UpdateState::current().pending.clone() else {
         return false;
     };
-    if !pending.apply_on_launch {
+    if !pending.apply_on_launch || pending.needs_elevation {
         return false;
     }
     if !pending.is_usable() || !is_update_available(&pending.version, current_version()) {
-        log::info!(
-            "discarding the staged {} update: no longer applicable to {}",
-            pending.version,
-            current_version()
-        );
+        let mut state = UpdateState::current();
         state.pending = None;
         state.save();
-        let _ = std::fs::remove_dir_all(&pending.stage);
         return false;
     }
-
-    #[cfg(target_os = "windows")]
-    if pending.needs_elevation {
-        // An unattended start has nobody to approve a UAC prompt, and raising
-        // one before the first window — unsigned path and all — reads as
-        // malware. The plan stays staged; once the app is up, Settings offers
-        // the install with the window behind it (#504).
-        log::info!(
-            "the staged {} update needs administrator approval; leaving it for an interactive install",
-            pending.version
-        );
-        return false;
-    }
-
-    log::info!(
-        "applying the staged {} update before startup",
-        pending.version
-    );
-    // Cleared before the handover rather than after: the updater takes the
-    // staging directory with it, so a plan left on disk would be retried at the
-    // next launch against a directory that no longer exists.
-    state.pending = None;
-    state.last_prompted = None;
-    state.remind_after = None;
-    state.save();
-
     match pending.launch() {
-        Ok(()) => true,
+        Ok(started) => started,
         Err(error) => {
-            let detail = format!("{error:#}");
-            log::error!("could not apply the staged update: {detail}");
+            let mut state = UpdateState::current();
+            state.pending = None;
             state.last_failure = Some(FailureRecord {
-                version: pending.version.clone(),
-                detail,
+                version: pending.version,
+                detail: format!("{error:#}"),
             });
             state.save();
             false
@@ -1068,89 +829,7 @@ pub fn apply_pending_at_launch() -> bool {
     }
 }
 
-/// Folds the outcome the updater recorded for the install attempt that
-/// produced this launch into the on-disk update state, then removes the file.
-///
-/// This is what a failed install used to lack (#540): the GUI quits as soon
-/// as the helper is spawned, so without the outcome file a failure lived only
-/// in `update.log` — and because launching the helper had already cleared the
-/// prompt state, the next check simply offered the same version again. Runs
-/// before any window exists; `spawn_check`'s hydration carries the result
-/// into Settings.
-pub fn absorb_update_outcome_at_launch() {
-    use crate::core::update_outcome::UpdateOutcome;
-
-    let Some(path) = update_outcome_path() else {
-        return;
-    };
-    let outcome = match tty7_common::config::read_json::<UpdateOutcome>(&path) {
-        Ok(Some(outcome)) => outcome,
-        Ok(None) => return,
-        // A result that exists but cannot be read is itself a result: an
-        // updater ran, and what it left is unusable.
-        Err(error) => UpdateOutcome {
-            version: current_version().to_string(),
-            ok: false,
-            detail: Some(format!(
-                "the update result at {} could not be read: {error}",
-                path.display()
-            )),
-        },
-    };
-    // Consumed either way: an outcome describes the attempt that already ran,
-    // never the next one.
-    let _ = std::fs::remove_file(&path);
-
-    let mut state = UpdateState::current();
-    if outcome.ok {
-        if outcome.version == current_version() {
-            log::info!("the update to {} completed", outcome.version);
-            // A failure recorded by an earlier attempt at this same version
-            // is finished business now.
-            if state
-                .last_failure
-                .as_ref()
-                .is_some_and(|failure| failure.version == outcome.version)
-            {
-                state.last_failure = None;
-                state.save();
-            }
-        } else {
-            // The helper said the install went in, yet this process is a
-            // different version — someone reinstalled by hand in between.
-            // Nothing to show, but the log should have it.
-            log::warn!(
-                "the updater reported installing {} but this is {}; ignoring the stale outcome",
-                outcome.version,
-                current_version()
-            );
-        }
-        return;
-    }
-
-    let detail = outcome
-        .detail
-        .unwrap_or_else(|| "the update failed without recording a reason".to_string());
-    log::error!("the update to {} failed: {detail}", outcome.version);
-    state.last_failure = Some(FailureRecord {
-        version: outcome.version.clone(),
-        detail,
-    });
-    // A failure must not retire the version — `last_prompted` set with no
-    // `remind_after` is "one failed install retires it for good", the
-    // invariant `a_failure_lets_the_version_prompt_again` pins. But this
-    // attempt already restarted the app once, and `spawn_check` runs at every
-    // launch: asking again seconds later is the nag loop #540 is about. The
-    // middle course is the one "Later" already uses — keep the version marked
-    // as asked, and push the next ask out by `REMIND_LATER`. The failure sits
-    // in Settings the whole while.
-    state.last_prompted = Some(outcome.version);
-    state.remind_after = Some(now_secs() + REMIND_LATER.as_secs());
-    state.save();
-}
-
-/// Removes staging directories belonging to a run that died before its updater
-/// could clean up — quitting mid-download is the usual cause.
+/// Removes expired staging while preserving pending updates and recovery backups.
 ///
 /// Worth doing: on macOS staging is created beside the app bundle, which is
 /// normally /Applications, and a hidden 30 MB directory there is one nobody
@@ -1162,7 +841,9 @@ fn sweep_orphaned_stages(keep: Option<PathBuf>) {
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if keep.as_deref() == Some(path.as_path()) {
+            if keep.as_deref() == Some(path.as_path())
+                || path.join("backup").exists() && !path.join("installed").is_file()
+            {
                 continue;
             }
             if !path
@@ -1210,90 +891,19 @@ fn stage_roots() -> Vec<PathBuf> {
     }
     #[cfg(target_os = "windows")]
     {
-        return vec![tty7_common::paths::temp_dir()];
+        let mut roots = vec![tty7_common::paths::temp_dir()];
+        if let Some(layout) = current_windows_update_layout() {
+            roots.push(layout.directory().to_path_buf());
+        }
+        return roots;
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     Vec::new()
 }
 
-/// The prefixes `update_staging_dir` and `system_update_staging_dir` hand to
-/// `tempfile`.
+/// Staging directory names created by update preparation.
 fn is_stage_name(name: &str) -> bool {
     name.starts_with(".tty7-update-") || name.starts_with("tty7-update-")
-}
-
-/// Deals with `.tty7-update-backup-*` directories a previous portable update
-/// left in the installation.
-///
-/// One still carrying the incomplete marker means the replacement was cut
-/// short — power loss, a kill — and the installed files may mix two versions.
-/// That is recorded as an update failure so Settings shows it (and shows it
-/// again at every launch until the user restores or deletes the backup: the
-/// warning describes a condition, not an event). The backup itself is kept —
-/// it holds the only copy of the previous files.
-///
-/// One without the marker is a completed update whose backup deletion lost to
-/// an antivirus scan; those are returned for the background sweep to remove.
-#[cfg(target_os = "windows")]
-fn reconcile_portable_backups() -> Vec<PathBuf> {
-    let Some(WindowsUpdateLayout::Portable(dir)) = current_windows_update_layout() else {
-        return Vec::new();
-    };
-    let (interrupted, finished) = scan_portable_backups(&dir);
-    if !interrupted.is_empty() {
-        // All of them, not the first: two interrupted attempts in a row leave
-        // two backups, and one the user never hears about is one they delete
-        // blind or keep forever.
-        let preserved = interrupted
-            .iter()
-            .map(|backup| backup.display().to_string())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let detail = format!(
-            "a previous update was interrupted while replacing the installed files, so {} may \
-             mix two versions; the files from before are preserved at {preserved} — restore \
-             them or reinstall, then delete the backup",
-            dir.display()
-        );
-        log::warn!("{detail}");
-        let mut state = UpdateState::current();
-        if state.last_failure.as_ref().map(|failure| &failure.detail) != Some(&detail) {
-            state.last_failure = Some(FailureRecord {
-                version: current_version().to_string(),
-                detail,
-            });
-            state.save();
-        }
-    }
-    finished
-}
-
-/// Splits the backups under `dir` into (interrupted, finished) by the
-/// incomplete marker. Pure directory inspection, so the policy above stays
-/// testable without a real installation.
-#[cfg(target_os = "windows")]
-fn scan_portable_backups(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
-    let mut interrupted = Vec::new();
-    let mut finished = Vec::new();
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return (interrupted, finished);
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let named = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with(WINDOWS_PORTABLE_BACKUP_PREFIX));
-        if !named || !path.is_dir() {
-            continue;
-        }
-        if path.join(WINDOWS_PORTABLE_BACKUP_INCOMPLETE).is_file() {
-            interrupted.push(path);
-        } else {
-            finished.push(path);
-        }
-    }
-    (interrupted, finished)
 }
 
 pub(crate) fn localized_update_phase(phase: &UpdatePhase) -> Option<String> {
@@ -1351,10 +961,6 @@ pub(crate) fn localized_update_install_hint(hint: &UpdateInstallHint) -> String 
         UpdateInstallHint::UnsupportedWindows => {
             t(L10nKey::SettingsUpdateUnsupportedWindows).to_string()
         }
-        #[cfg(target_os = "windows")]
-        UpdateInstallHint::WindowsAllUsersInstall => {
-            t(L10nKey::SettingsUpdateWindowsAllUsers).to_string()
-        }
         #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         UpdateInstallHint::UnsupportedPlatform => {
             t(L10nKey::SettingsUpdateUnsupportedPlatform).to_string()
@@ -1373,336 +979,212 @@ fn human_bytes(bytes: u64) -> String {
     format!("{:.1} MB", bytes as f64 / MB)
 }
 
-/// The shape of a persisted [`PendingUpdate`]. A plan written by a build
-/// whose updater invocation differs from this one's is discarded rather than
-/// launched: its staged helper is the *old* build's updater and would not
-/// understand this build's arguments. Absent from pre-parameterization
-/// plans, which deserialize as 0 and never match.
-const PLAN_VERSION: u32 = 2;
-
-/// A downloaded, verified package waiting to be installed.
-///
-/// Splitting "fetch" from "install" is the point of the whole design: it turns
-/// the question put to the user from "will you spend five minutes on this now"
-/// into "may I restart", which is the difference between an update that gets
-/// applied and one that gets postponed indefinitely.
-///
-/// The parent pid is *not* stored. It is the one argument that cannot survive a
-/// restart, so `launch` supplies it fresh — see `PreparedUpdate::args`.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PendingUpdate {
     pub version: String,
-    /// Whether the next launch installs this without asking. False for a
-    /// package that was merely fetched ahead of time: it waits in Settings.
-    #[serde(default)]
     pub apply_on_launch: bool,
-    /// See [`PLAN_VERSION`].
-    #[serde(default)]
-    plan_version: u32,
-    updater: PathBuf,
-    command: String,
-    rest: Vec<PathBuf>,
-
     stage: PathBuf,
-    /// Windows, all-users Inno layout: install through the elevated chain
-    /// (#504) rather than by spawning the staged helper directly.
-    #[serde(default)]
+    archive: PathBuf,
+    target: PathBuf,
+    kind: InstallKind,
+    digest: [u8; 32],
     needs_elevation: bool,
-    /// The staged package's digest as the release server published it. The
-    /// elevated chain's trust anchor: the checksums file beside the package
-    /// cannot serve there, because a medium-integrity process can rewrite
-    /// both together.
-    #[serde(default)]
-    expected_sha256: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+enum InstallKind {
+    Bundle,
+    AppImage,
+    Portable,
+    Setup,
 }
 
 impl PendingUpdate {
-    /// Whether the package is still on disk and still speaks this build's
-    /// updater protocol. Staging lives in a temporary directory that a
-    /// cleaner, an antivirus, or a reboot may have taken; the plan version
-    /// is the other half — see [`PLAN_VERSION`].
     pub fn is_usable(&self) -> bool {
-        self.plan_version == PLAN_VERSION && self.updater.is_file() && self.stage.is_dir()
+        self.archive.is_file() && self.stage.is_dir()
     }
 
-    fn launch(&self) -> Result<()> {
-        PreparedUpdate {
-            updater: self.updater.clone(),
-            command: self.command.clone(),
-            rest: self.rest.clone(),
-
-            stage: self.stage.clone(),
-            needs_elevation: self.needs_elevation,
-            expected_sha256: self.expected_sha256.clone(),
+    fn launch(&self) -> Result<bool> {
+        let bytes = std::fs::read(&self.archive)?;
+        anyhow::ensure!(
+            tty7_common::checksums::sha256(&bytes) == self.digest,
+            "the staged package checksum changed"
+        );
+        #[cfg(windows)]
+        if self.kind == InstallKind::Setup {
+            if !launch_setup(self)? {
+                return Ok(false);
+            }
+            let mut state = UpdateState::current();
+            state.pending = None;
+            state.last_prompted = None;
+            state.save();
+            return Ok(true);
         }
-        .launch()
-    }
-
-    /// The pieces of a staged Inno plan that the elevated launch needs, read
-    /// out of `rest` by position — the order `prepare_windows_update` pushes
-    /// them. A plan that cannot name every piece is not elevated.
-    #[cfg(target_os = "windows")]
-    fn elevated_parts(&self) -> Option<ElevatedPlanParts> {
-        if !self.needs_elevation || self.command != "install" || self.rest.len() != 7 {
-            return None;
+        let payload = self.payload()?;
+        let backup = self.stage.join("backup");
+        std::fs::create_dir_all(&backup).context("creating the update backup")?;
+        let backup = tempfile::tempdir_in(&backup)?.keep();
+        let mut install = self_update::MoveAll::from_temp(&backup);
+        let executable = match self.kind {
+            InstallKind::Bundle => {
+                install.add(&payload, &self.target);
+                self.target.join("Contents/MacOS/tty7-app")
+            }
+            InstallKind::AppImage => {
+                install.add(&payload, &self.target);
+                self.target.clone()
+            }
+            InstallKind::Portable => {
+                for entry in std::fs::read_dir(&payload)? {
+                    let entry = entry?;
+                    install.add(entry.path(), self.target.join(entry.file_name()));
+                }
+                self.target.join("tty7-app.exe")
+            }
+            InstallKind::Setup => anyhow::bail!("unsupported installation format"),
+        };
+        #[cfg(windows)]
+        {
+            let mut stop = Command::new(self.target.join("tty7-server.exe"));
+            stop.arg("--stop");
+            let output = tty7_common::proc::hide_console(&mut stop).output()?;
+            anyhow::ensure!(
+                output.status.success(),
+                "stopping tty7-server: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
         }
-        Some(ElevatedPlanParts {
-            installer: self.rest[0].clone(),
-            asset_name: self.rest[2].to_str()?.to_string(),
-            install_dir: self.rest[3].clone(),
-            version: self.rest[4].to_str()?.to_string(),
-            log: self.rest[5].clone(),
-            stage: self.rest[6].clone(),
-            expected_sha256: self.expected_sha256.clone()?,
-        })
-    }
-}
-
-/// See [`PendingUpdate::elevated_parts`].
-#[cfg(target_os = "windows")]
-struct ElevatedPlanParts {
-    installer: PathBuf,
-    asset_name: String,
-    install_dir: PathBuf,
-    version: String,
-    log: PathBuf,
-    stage: PathBuf,
-    expected_sha256: String,
-}
-
-/// How asking Windows to start the privileged half ended. Only `Started`
-/// hands the machine to elevated processes; `Declined` means the user
-/// answered the UAC prompt with "no" and nothing ever ran elevated.
-#[cfg(target_os = "windows")]
-enum ElevationStart {
-    Started,
-    Declined,
-}
-
-#[cfg(target_os = "windows")]
-impl PendingUpdate {
-    /// Spawns the de-elevated relaunch watcher, then raises the single UAC
-    /// prompt that covers both privileged stages (#504).
-    ///
-    /// The watcher goes first so a declined prompt leaves exactly one
-    /// medium-integrity process to reap. The elevated half is always the
-    /// *installed* updater — the trust root a medium-integrity process cannot
-    /// rewrite — and everything it needs arrives as arguments, because an
-    /// elevated child (over-the-shoulder especially) does not inherit this
-    /// process's environment.
-    fn launch_elevated(&self) -> Result<ElevationStart> {
-        use windows_sys::Win32::Foundation::ERROR_CANCELLED;
-
-        let mut parts = self
-            .elevated_parts()
-            .context("the staged package does not describe an elevated install")?;
-        // The prompt names the installation this process is running from, not
-        // the one the plan names. `update.json` lives in the user's config
-        // directory: a plan naming some other directory would aim a UAC
-        // prompt — and the elevated half's `<install-dir>` — at a binary of
-        // the plan writer's choosing.
-        let installed_updater =
-            bundled_updater().context("tty7-updater.exe is not installed beside this app")?;
-        let installed_dir = installed_updater
-            .parent()
-            .context("the installed updater names no directory")?
-            .to_path_buf();
-        parts.install_dir = installed_dir.clone();
-        let Some(status) = update_elevation_status_path() else {
-            anyhow::bail!("no config directory for the elevation status file");
-        };
-        // The watcher requires it: without the outcome file the install's
-        // result would die with the elevated chain (#540).
-        let Some(outcome) = update_outcome_path() else {
-            anyhow::bail!("no config directory for the install outcome file");
-        };
-        let app = std::env::current_exe().context("locating the running app")?;
-        // Stale markers from an earlier attempt have to be gone: the watcher
-        // reads both files, and would otherwise act on a dead attempt's
-        // answer.
-        let _ = std::fs::remove_file(&status);
-        let _ = std::fs::remove_file(&outcome);
-
-        let mut watcher = Command::new(&self.updater);
-        watcher
-            .arg("relaunch-watcher")
-            .arg("--status-file")
-            .arg(&status)
-            .arg("--result-file")
-            .arg(&outcome)
-            .arg("--app-path")
-            .arg(&app)
-            .arg("--log")
-            .arg(&parts.log)
-            .arg("--expected-version")
-            .arg(&parts.version)
-            // So the watcher can tell a GUI that is quitting from one that
-            // stayed: a declined prompt leaves this process on screen, and
-            // the relaunch it would otherwise perform on its own timeout
-            // would put a second window beside it.
-            .arg("--gui-pid")
-            .arg(std::process::id().to_string());
-
-        let mut watcher = tty7_common::proc::hide_console(&mut watcher)
+        install.commit().with_context(|| {
+            format!(
+                "installing the release package; recovery files are in {}",
+                backup.display()
+            )
+        })?;
+        {
+            let mut state = UpdateState::current();
+            state.pending = None;
+            state.last_prompted = None;
+            state.last_failure = None;
+            state.save();
+        }
+        std::fs::write(self.stage.join("installed"), b"")?;
+        Command::new(&executable)
+            .arg("--relaunch-after-update")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .context("launching the relaunch watcher")?;
+            .with_context(|| format!("relaunching {}", executable.display()))?;
+        Ok(true)
+    }
 
-        let parameters = elevated_stage_arguments(&parts, &status, &outcome);
-        match shell_execute_elevated(&installed_updater, &parameters, &installed_dir) {
-            Ok(()) => Ok(ElevationStart::Started),
-            Err(code) => {
-                // Whatever the answer was, the watcher must not outlive this
-                // process when no elevated half is coming: it would spend its
-                // whole 15-minute grace waiting for a chain that will never
-                // report, while the app it was to relaunch is still running.
-                let _ = watcher.kill();
-                let _ = std::fs::remove_file(&status);
-                if code == ERROR_CANCELLED {
-                    return Ok(ElevationStart::Declined);
-                }
-                Err(anyhow::anyhow!(
-                    "asking Windows to run the install elevated failed (error {code})"
-                ))
-            }
+    fn payload(&self) -> Result<PathBuf> {
+        if self.kind == InstallKind::Setup {
+            #[cfg(windows)]
+            verify_windows_version(&self.archive, &self.version)?;
+            return Ok(self.archive.clone());
         }
-    }
-}
-
-/// The command line for the privileged first stage, as a single string:
-/// ShellExecuteEx hands it to the child's CRT argv splitter verbatim, so
-/// every argument is quoted — the install directory typically lives under
-/// `C:\Program Files`. Built as an `OsString` so a path that is not valid
-/// Unicode survives the round trip.
-#[cfg(target_os = "windows")]
-fn elevated_stage_arguments(
-    parts: &ElevatedPlanParts,
-    status_file: &Path,
-    outcome: &Path,
-) -> std::ffi::OsString {
-    let mut line = std::ffi::OsString::new();
-    let mut push = |arg: &std::ffi::OsStr| push_quoted(&mut line, arg);
-    push(std::ffi::OsStr::new("elevated-stage"));
-    push(std::ffi::OsStr::new(&std::process::id().to_string()));
-    push(parts.installer.as_os_str());
-    push(std::ffi::OsStr::new(&parts.asset_name));
-    push(parts.install_dir.as_os_str());
-    push(std::ffi::OsStr::new(&parts.version));
-    push(parts.log.as_os_str());
-    push(parts.stage.as_os_str());
-    push(std::ffi::OsStr::new("--expected-sha256"));
-    push(std::ffi::OsStr::new(&parts.expected_sha256));
-    push(std::ffi::OsStr::new("--status-file"));
-    push(status_file.as_os_str());
-
-    push(std::ffi::OsStr::new("--result-file"));
-    push(outcome.as_os_str());
-    line
-}
-
-/// Appends one argument the way `CommandLineToArgvW` — and the CRT splitter
-/// the elevated helper is parsed by — reads back verbatim.
-///
-/// Wrapping in quotes is not enough on its own. A backslash is an escape
-/// character only in front of a quote, so a path that *ends* in one
-/// (`--result-file "D:\tty7\"`) escapes its own closing quote and swallows the
-/// rest of the command line into a single argument; an embedded quote splits
-/// one argument into several. Neither can be reached across the integrity
-/// boundary — every value here comes from this user's own session — but the
-/// receiver runs elevated, and an argument list it can misread is not a thing
-/// to leave to the shape of a path.
-#[cfg(target_os = "windows")]
-fn push_quoted(line: &mut std::ffi::OsString, arg: &std::ffi::OsStr) {
-    use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
-
-    const QUOTE: u16 = b'"' as u16;
-    const BACKSLASH: u16 = b'\\' as u16;
-
-    let mut quoted = vec![QUOTE];
-    // The run of backslashes immediately behind the cursor: doubled if a
-    // quote follows it, left alone otherwise.
-    let mut backslashes = 0usize;
-    for unit in arg.encode_wide() {
-        match unit {
-            BACKSLASH => {
-                backslashes += 1;
-                quoted.push(unit);
+        if self.kind == InstallKind::AppImage {
+            #[cfg(target_os = "linux")]
+            {
+                use std::io::Read as _;
+                let mut header = [0; 11];
+                std::fs::File::open(&self.archive)?.read_exact(&mut header)?;
+                anyhow::ensure!(
+                    &header[..4] == b"\x7fELF" && &header[8..] == b"AI\x02",
+                    "the package is not a type-2 AppImage"
+                );
+                let output = Command::new(&self.archive)
+                    .args(["--appimage-extract", "tty7.desktop"])
+                    .current_dir(&self.stage)
+                    .output()?;
+                anyhow::ensure!(
+                    output.status.success(),
+                    "cannot read the AppImage desktop entry"
+                );
+                let desktop =
+                    std::fs::read_to_string(self.stage.join("squashfs-root/tty7.desktop"))?;
+                anyhow::ensure!(
+                    desktop
+                        .lines()
+                        .any(|line| line.strip_prefix("X-AppImage-Version=")
+                            == Some(self.version.as_str())),
+                    "the AppImage version does not match the release"
+                );
             }
-            QUOTE => {
-                quoted.resize(quoted.len() + backslashes, BACKSLASH);
-                quoted.push(BACKSLASH);
-                quoted.push(QUOTE);
-                backslashes = 0;
-            }
-            _ => {
-                backslashes = 0;
-                quoted.push(unit);
-            }
+            return Ok(self.archive.clone());
         }
+        let payload = self.stage.join("payload");
+        if payload.exists() {
+            std::fs::remove_dir_all(&payload)?;
+        }
+        std::fs::create_dir(&payload)?;
+        self_update::Extract::from_source(&self.archive).extract_into(&payload)?;
+        if self.kind == InstallKind::Bundle {
+            let bundle = payload.join("tty7.app");
+            for name in ["tty7-app", "tty7", "tty7-server"] {
+                anyhow::ensure!(
+                    bundle.join("Contents/MacOS").join(name).is_file(),
+                    "the bundle is missing {name}"
+                );
+            }
+            #[cfg(target_os = "macos")]
+            verify_macos_bundle(&self.target, &bundle, &self.version)?;
+            return Ok(bundle);
+        }
+        for name in [
+            "tty7-app.exe",
+            "tty7.exe",
+            "tty7-server.exe",
+            "conpty.dll",
+            "OpenConsole.exe",
+            ".tty7-portable",
+        ] {
+            anyhow::ensure!(
+                payload.join(name).is_file(),
+                "the portable package is missing {name}"
+            );
+        }
+        anyhow::ensure!(
+            std::fs::read(payload.join(".tty7-portable"))? == b"portable-v1",
+            "invalid portable package marker"
+        );
+        #[cfg(windows)]
+        verify_windows_version(&payload.join("tty7-app.exe"), &self.version)?;
+        for entry in std::fs::read_dir(&payload)? {
+            let entry = entry?;
+            anyhow::ensure!(
+                entry.file_type()?.is_file()
+                    && matches!(
+                        entry.file_name().to_str(),
+                        Some(
+                            "tty7-app.exe"
+                                | "tty7.exe"
+                                | "tty7-server.exe"
+                                | "conpty.dll"
+                                | "OpenConsole.exe"
+                                | ".tty7-portable"
+                                | "LICENSE.txt"
+                                | "README.md"
+                                | "LICENSE-ConPTY.txt"
+                        )
+                    ),
+                "unexpected portable package entry: {}",
+                entry.path().display()
+            );
+        }
+        let mut command = Command::new(payload.join("tty7-server.exe"));
+        command.arg("--version");
+        let output = tty7_common::proc::hide_console(&mut command).output()?;
+        anyhow::ensure!(
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout).trim()
+                    == format!("tty7-server {}", self.version),
+            "the server version does not match the release"
+        );
+        Ok(payload)
     }
-    // The closing quote is a quote like any other: the run in front of it has
-    // to be doubled too.
-    quoted.resize(quoted.len() + backslashes, BACKSLASH);
-    quoted.push(QUOTE);
-
-    if !line.is_empty() {
-        line.push(" ");
-    }
-    line.push(std::ffi::OsString::from_wide(&quoted));
-}
-
-/// Starts `executable` elevated — the `runas` verb is what turns the request
-/// into exactly one UAC prompt — and returns as soon as Windows answers. The
-/// elevated process is deliberately not tracked by handle: the status file
-/// and the watcher own liveness from here, which is what lets this process
-/// quit immediately.
-///
-/// The error case carries the raw Windows error code so the caller can tell
-/// "the user said no" (`ERROR_CANCELLED`) apart from a genuine launch
-/// failure.
-#[cfg(target_os = "windows")]
-fn shell_execute_elevated(
-    executable: &Path,
-    parameters: &std::ffi::OsStr,
-    working_dir: &Path,
-) -> std::result::Result<(), u32> {
-    use std::os::windows::ffi::OsStrExt as _;
-    use windows_sys::Win32::Foundation::GetLastError;
-    use windows_sys::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW, ShellExecuteExW};
-    use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
-
-    fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
-        value.encode_wide().chain(std::iter::once(0)).collect()
-    }
-
-    let verb = wide(std::ffi::OsStr::new("runas"));
-    let file = wide(executable.as_os_str());
-    let params = wide(parameters);
-    let directory = wide(working_dir.as_os_str());
-    // SAFETY: zero-initializing is valid for this all-POD struct; every field
-    // that matters is set below.
-    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
-    info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
-    // No error dialog from the shell itself: a decline is a normal answer the
-    // caller handles, and a real failure is reported in-process.
-    info.fMask = SEE_MASK_FLAG_NO_UI;
-    info.lpVerb = verb.as_ptr();
-    info.lpFile = file.as_ptr();
-    info.lpParameters = params.as_ptr();
-    info.lpDirectory = directory.as_ptr();
-    // The updater is a console program; an elevated console window flashing
-    // up beside the GUI reads as a crash.
-    info.nShow = SW_HIDE;
-    // SAFETY: `info` is fully initialized, and every pointer names a
-    // NUL-terminated buffer that outlives the call.
-    if unsafe { ShellExecuteExW(&mut info) } == 0 {
-        // SAFETY: called immediately after the failed call on the same
-        // thread, so the error code is the one ShellExecuteExW set.
-        return Err(unsafe { GetLastError() });
-    }
-    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1758,90 +1240,6 @@ impl UpdateState {
     }
 }
 
-#[derive(Clone, Debug, serde::Deserialize)]
-struct LatestRelease {
-    tag_name: String,
-    assets: Vec<GitHubAsset>,
-    #[serde(default)]
-    draft: bool,
-    #[serde(default)]
-    prerelease: bool,
-}
-
-impl LatestRelease {
-    fn is_stable_desktop(&self) -> bool {
-        !self.draft
-            && !self.prerelease
-            && parse_version(&self.tag_name).is_some_and(|version| version.3)
-            && self.assets.iter().any(|asset| {
-                version_from_assets(std::slice::from_ref(asset))
-                    .is_some_and(|version| parse_version(&version) == parse_version(&self.tag_name))
-            })
-    }
-}
-
-#[derive(Clone, Debug, serde::Deserialize)]
-struct GitHubAsset {
-    name: String,
-    browser_download_url: String,
-}
-
-#[derive(serde::Deserialize)]
-struct GitHubError {
-    message: String,
-}
-
-/// The version read from `nightly.json`, written by the nightly workflow.
-#[derive(Clone, Debug, serde::Deserialize)]
-struct NightlyManifest {
-    version: String,
-}
-
-/// The GitHub endpoint each channel reads.
-///
-/// Keeping the two feeds apart is the whole point of the channel: neither can
-/// hand the other an update, so an installation only changes channel when the
-/// user changes it in Settings.
-fn release_endpoint(channel: UpdateChannel) -> String {
-    match channel {
-        // Excludes prereleases by definition, so Stable can never be offered a
-        // nightly even though both live in the same repository.
-        UpdateChannel::Stable => format!("https://api.github.com/repos/{REPO}/releases/latest"),
-        UpdateChannel::Nightly => {
-            format!("https://api.github.com/repos/{REPO}/releases/tags/{NIGHTLY_TAG}")
-        }
-    }
-}
-
-/// Recovers the version from a package name such as
-/// `tty7-26.8.2-nightly.202608071800-macos-arm64.zip`.
-///
-/// The platform segment is a closed set, which is what makes the split
-/// unambiguous — the version is everything between the `tty7-` prefix and the
-/// platform marker. `tty7-server-linux-x86_64-musl` matches that shape too but
-/// yields `server`, which `parse_version` rejects, so the remote-server assets
-/// sitting in the same release are skipped without special-casing them.
-///
-/// The highest version wins rather than the first one found. Two nights can be
-/// on the release at once: the workflow uploads tonight's packages before
-/// pruning yesterday's, and a prune that never ran leaves them there for good.
-/// GitHub lists assets oldest first, so taking the first match is taking the
-/// older build — which reads as "no update" and stalls the channel silently.
-fn version_from_assets(assets: &[GitHubAsset]) -> Option<String> {
-    assets
-        .iter()
-        .filter_map(|asset| {
-            let rest = asset.name.strip_prefix("tty7-")?;
-            let cut = ["-macos-", "-linux-", "-windows-"]
-                .iter()
-                .find_map(|marker| rest.find(marker))?;
-            let version = &rest[..cut];
-            Some((parse_version(version)?, version.to_string()))
-        })
-        .max()
-        .map(|(_, version)| version)
-}
-
 fn build_http_client(manual_proxy: Option<&str>) -> Result<reqwest::blocking::Client> {
     let user_agent = concat!("tty7/", env!("CARGO_PKG_VERSION"));
     let mut builder = reqwest::blocking::Client::builder()
@@ -1854,179 +1252,27 @@ fn build_http_client(manual_proxy: Option<&str>) -> Result<reqwest::blocking::Cl
         .http2_keep_alive_interval(Duration::from_secs(15))
         .http2_keep_alive_timeout(Duration::from_secs(10))
         .http2_keep_alive_while_idle(true);
-    // Normalise through the same helper the downloader uses, so a bare
-    // `127.0.0.1:7890` proxies the check as well as the download.
-    if let Some(proxy) = manual_proxy
-        .and_then(tty7_common::proxy::normalize_manual)
-        .and_then(|url| reqwest::Proxy::all(url).ok())
-    {
-        builder = builder.proxy(proxy.no_proxy(reqwest::NoProxy::from_env()));
+    builder = builder.no_proxy();
+    if let Some(proxy) = tty7_common::proxy::resolve("https://api.github.com", manual_proxy) {
+        builder = builder.proxy(proxy);
     }
     builder.build().context("building HTTP client")
 }
 
-fn fetch_json<T: serde::de::DeserializeOwned>(
-    client: &reqwest::blocking::Client,
-    url: &str,
-) -> Result<T> {
-    let mut response = client
-        .get(url)
-        .header("Accept", "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", "2022-11-28")
-        .send()
-        .context("sending the request")?;
-
-    if !response.status().is_success() {
-        let status = response.status().as_u16();
-        let rate_remaining = response
-            .headers()
-            .get("x-ratelimit-remaining")
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned);
-        let rate_reset = response
-            .headers()
-            .get("x-ratelimit-reset")
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned);
-        let mut body = Vec::new();
-        let _ = response.take(8 * 1024).read_to_end(&mut body);
-        anyhow::bail!(github_http_error(
-            status,
-            rate_remaining.as_deref(),
-            rate_reset.as_deref(),
-            &body,
-            now_secs(),
-        ));
-    }
-
-    let mut body = Vec::new();
-    response
-        .read_to_end(&mut body)
-        .context("reading response body")?;
-
-    serde_json::from_slice(&body).context("parsing JSON")
-}
-
-fn github_http_error(
-    status: u16,
-    rate_remaining: Option<&str>,
-    rate_reset: Option<&str>,
-    body: &[u8],
-    now: u64,
-) -> String {
-    let message = serde_json::from_slice::<GitHubError>(body)
-        .ok()
-        .map(|error| sanitize_github_message(&error.message));
-    // 403 is what the REST API has always answered a spent quota with; 429 is
-    // what it increasingly answers instead, and both carry the same headers.
-    let rate_limited = matches!(status, 403 | 429)
-        && (rate_remaining == Some("0")
-            || message.as_deref().is_some_and(|message| {
-                message.to_ascii_lowercase().contains("rate limit exceeded")
-            }));
-
-    if rate_limited {
-        let retry = rate_reset
-            .and_then(|reset| reset.parse::<u64>().ok())
-            .filter(|reset| *reset > now)
-            .map(|reset| {
-                let minutes = (reset - now).div_ceil(60);
-                let suffix = if minutes == 1 { "" } else { "s" };
-                format!("try again in about {minutes} minute{suffix}")
-            })
-            .unwrap_or_else(|| "try again shortly".to_string());
-        return format!("GitHub API rate limit exceeded; {retry} (HTTP {status})");
-    }
-
-    match message.filter(|message| !message.is_empty()) {
-        Some(message) => format!("GitHub returned HTTP {status}: {message}"),
-        None => format!("GitHub returned HTTP {status}"),
-    }
-}
-
-fn sanitize_github_message(message: &str) -> String {
-    let single_line = message.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut chars = single_line.chars();
-    let shortened: String = chars.by_ref().take(200).collect();
-    if chars.next().is_some() {
-        format!("{shortened}…")
-    } else {
-        shortened
-    }
-}
-
-/// Returns the release together with the version it advertises, which is not
-/// always something the release object states outright — see `resolve_version`.
-fn fetch_latest_release(
-    channel: UpdateChannel,
-    manual_proxy: Option<String>,
-) -> Result<(LatestRelease, String)> {
-    let client = build_http_client(manual_proxy.as_deref())?;
-    let mut release: LatestRelease =
-        fetch_json(&client, &release_endpoint(channel)).context("requesting the release")?;
-    if channel == UpdateChannel::Stable && !release.is_stable_desktop() {
-        // Mobile releases share this repository and can accidentally be marked
-        // latest when published. Walk past those (and drafts/nightlies), rather
-        // than trying to install a phone app or stranding the desktop updater.
-        release = find_stable_desktop_release(|page| {
-            fetch_json(
-                &client,
-                &format!("https://api.github.com/repos/{REPO}/releases?per_page=100&page={page}"),
-            )
-            .context("requesting desktop releases")
-        })?;
-    }
-    let version = resolve_version(&client, &release)
-        .with_context(|| format!("release {} advertises no usable version", release.tag_name))?;
-    Ok((release, version))
-}
-
-fn find_stable_desktop_release(
-    mut fetch_page: impl FnMut(usize) -> Result<Vec<LatestRelease>>,
-) -> Result<LatestRelease> {
-    let mut page = 1;
-    loop {
-        let releases = fetch_page(page)?;
-        let last_page = releases.len() < 100;
-        if let Some(desktop) = releases.into_iter().find(LatestRelease::is_stable_desktop) {
-            return Ok(desktop);
-        }
-        anyhow::ensure!(!last_page, "no stable desktop release is available");
-        page += 1;
-    }
-}
-
-/// The version a release stands for.
-///
-/// Stable states it in the tag (`v26.8.1`) and needs nothing else. Nightly
-/// cannot: its tag is force-moved to a new commit every night and so is the
-/// literal string `nightly`, which carries no version at all. It publishes
-/// `nightly.json` beside the packages instead.
-///
-/// The fall back to asset names covers the two cases where the manifest is
-/// absent — a nightly published before it existed, and a night where writing it
-/// failed — because neither is a reason to strand the whole channel.
-fn resolve_version(client: &reqwest::blocking::Client, release: &LatestRelease) -> Option<String> {
-    if parse_version(&release.tag_name).is_some() {
-        return Some(release.tag_name.trim_start_matches('v').to_string());
-    }
-    if let Some(asset) = release
-        .assets
-        .iter()
-        .find(|asset| asset.name == NIGHTLY_MANIFEST)
-    {
-        match fetch_json::<NightlyManifest>(client, &asset.browser_download_url) {
-            Ok(manifest) if parse_version(&manifest.version).is_some() => {
-                return Some(manifest.version);
-            }
-            Ok(manifest) => log::warn!(
-                "{NIGHTLY_MANIFEST} declares an unusable version {:?}; falling back to asset names",
-                manifest.version
-            ),
-            Err(e) => log::warn!("could not read {NIGHTLY_MANIFEST}: {e:#}"),
-        }
-    }
-    version_from_assets(&release.assets)
+fn fetch_latest_release(manual_proxy: Option<String>) -> Result<self_update::update::Release> {
+    self_update::backends::github::Update::configure()
+        .repo_owner("bestruirui")
+        .repo_name("tty7")
+        .bin_name("tty7-app")
+        .current_version(current_version())
+        .reqwest_client(build_http_client(manual_proxy.as_deref())?)
+        .no_confirm(true)
+        .show_output(false)
+        .build()?
+        .get_latest_release()?
+        .latest()
+        .cloned()
+        .context("no release is available")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2043,13 +1289,16 @@ struct AssetSelection {
     needs_elevation: bool,
 }
 
-fn select_release_asset(version: &str, assets: &[GitHubAsset]) -> AssetSelection {
+fn select_release_asset(
+    version: &str,
+    assets: &[self_update::update::ReleaseAsset],
+) -> AssetSelection {
     select_release_asset_for(package_for_current_install(version), assets)
 }
 
 fn select_release_asset_for(
     package: Result<PackageOffer, UpdateInstallHint>,
-    assets: &[GitHubAsset],
+    assets: &[self_update::update::ReleaseAsset],
 ) -> AssetSelection {
     let offer = match package {
         Ok(offer) => offer,
@@ -2063,7 +1312,7 @@ fn select_release_asset_for(
         }
     };
     let name = offer.name;
-    let Some(asset) = assets.iter().find(|asset| asset.name == name) else {
+    let Some(asset) = assets.iter().find(|asset| asset.name() == name) else {
         return AssetSelection {
             asset: None,
             reason: Some(UpdateInstallHint::MissingPackage(name)),
@@ -2071,7 +1320,7 @@ fn select_release_asset_for(
             needs_elevation: false,
         };
     };
-    let Some(checksums) = assets.iter().find(|asset| asset.name == "checksums.txt") else {
+    let Some(checksums) = assets.iter().find(|asset| asset.name() == "checksums.txt") else {
         return AssetSelection {
             asset: None,
             reason: Some(UpdateInstallHint::MissingChecksums),
@@ -2082,8 +1331,8 @@ fn select_release_asset_for(
     AssetSelection {
         asset: Some(ReleaseAsset {
             name,
-            url: asset.browser_download_url.clone(),
-            checksums_url: checksums.browser_download_url.clone(),
+            url: asset.download_url().to_string(),
+            checksums_url: checksums.download_url().to_string(),
         }),
         reason: None,
         #[cfg(target_os = "windows")]
@@ -2120,7 +1369,7 @@ fn package_for_current_install(version: &str) -> Result<PackageOffer, UpdateInst
         let Some(app) = current_macos_app_bundle() else {
             return Err(UpdateInstallHint::UnsupportedMacos);
         };
-        if !is_macos_update_writable(&app) || bundled_updater().is_none() {
+        if !is_macos_update_writable(&app) {
             return Err(UpdateInstallHint::UnsupportedMacos);
         }
         let arch = if cfg!(target_arch = "aarch64") {
@@ -2138,20 +1387,13 @@ fn package_for_current_install(version: &str) -> Result<PackageOffer, UpdateInst
     {
         let arch = if cfg!(target_arch = "x86_64") {
             "x86_64"
+        } else if cfg!(target_arch = "aarch64") {
+            "arm64"
         } else {
-            // The release publishes no Linux package for anything else, so
-            // there is no filename worth naming.
             return Err(UpdateInstallHint::UnsupportedLinux);
         };
         let appimage = current_appimage();
-        // An AppImage can replace itself only if a staging directory fits
-        // beside it — the swap is two renames, which need one filesystem —
-        // and only if it carries the helper that performs the swap after
-        // this process exits. Images from before the helper shipped fail the
-        // second check and keep the manual path they always had.
-        let can_self_update = appimage.as_deref().is_some_and(|appimage| {
-            is_appimage_update_writable(appimage) && bundled_updater().is_some()
-        });
+        let can_self_update = appimage.as_deref().is_some_and(is_appimage_update_writable);
         return linux_package_for(version, arch, appimage.is_some(), can_self_update);
     }
     #[cfg(target_os = "windows")]
@@ -2164,15 +1406,6 @@ fn package_for_current_install(version: &str) -> Result<PackageOffer, UpdateInst
             WindowsUpdatability::NeedsElevation => true,
             WindowsUpdatability::Unsupported(hint) => return Err(hint),
         };
-        if !layout.directory().join("tty7-updater.exe").is_file() {
-            return Err(UpdateInstallHint::UnsupportedWindows);
-        }
-        // UAC is pointed at the *installed* updater, so the elevated chain is
-        // only as real as the verbs that binary speaks: one from a release
-        // before the verbs existed keeps today's answer — the release page.
-        if needs_elevation && !updater_speaks_elevation(layout.directory()) {
-            return Err(UpdateInstallHint::WindowsAllUsersInstall);
-        }
         return windows_package_for_layout(version, &layout)
             .map(|name| PackageOffer {
                 name,
@@ -2187,419 +1420,91 @@ fn package_for_current_install(version: &str) -> Result<PackageOffer, UpdateInst
     }
 }
 
-/// Whether the updater installed beside this app speaks the elevation verbs
-/// (`elevated-stage` / `install-elevated` / `relaunch-watcher`). Probed by
-/// execution rather than version comparison: the capability list is the
-/// contract, and a manually downgraded or side-loaded binary answers for
-/// itself. One short-lived process per check; an updater that predates the
-/// verb exits with its usage error, which is the same "no".
-#[cfg(target_os = "windows")]
-fn updater_speaks_elevation(install_dir: &Path) -> bool {
-    let updater = install_dir.join("tty7-updater.exe");
-    let mut command = Command::new(&updater);
-    command
-        .arg("capabilities")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null());
-    let output = tty7_common::proc::hide_console(&mut command).output();
-    let Ok(output) = output else { return false };
-    output.status.success() && capabilities_cover_elevation(&output.stdout)
-}
-
-/// The pure half, so the token matching is testable without spawning a real
-/// helper. Mirrors `ELEVATION_CAPABILITIES` in the updater.
-#[cfg(target_os = "windows")]
-fn capabilities_cover_elevation(stdout: &[u8]) -> bool {
-    let Ok(text) = std::str::from_utf8(stdout) else {
-        return false;
-    };
-    let tokens: std::collections::HashSet<&str> = text.lines().map(str::trim).collect();
-    ["elevated-stage", "install-elevated", "relaunch-watcher"]
-        .iter()
-        .all(|capability| tokens.contains(capability))
-}
-
 fn prepare_update(
     version: &str,
     asset: &ReleaseAsset,
     proxy: Option<&str>,
     on_progress: &dyn Fn(u64, Option<u64>) -> ControlFlow<()>,
-) -> Result<PreparedUpdate> {
-    let fetcher =
-        tty7_common::download::HttpsFetcher::new(proxy).context("building download client")?;
-    // Fetched without progress: a few hundred bytes next to a 30 MB package.
-    let checksums = fetcher
+) -> Result<PendingUpdate> {
+    let fetcher = tty7_common::download::HttpsFetcher::new(proxy)?;
+    let manifest = fetcher
         .get(&asset.checksums_url)
-        .map_err(anyhow::Error::msg)
-        .context("downloading checksums.txt")?;
-    let archive = fetcher
+        .map_err(anyhow::Error::msg)?;
+    let manifest = std::str::from_utf8(&manifest)?;
+    let bytes = fetcher
         .get_cancellable(&asset.url, on_progress)
-        .map_err(anyhow::Error::msg)
-        .with_context(|| format!("downloading {}", asset.name))?;
+        .map_err(anyhow::Error::msg)?;
     DOWNLOAD_VERIFYING.store(true, Ordering::Relaxed);
+    let digest = tty7_common::checksums::expected_digest(manifest, &asset.name)?;
+    tty7_common::checksums::verify(manifest, &asset.name, &bytes)?;
     #[cfg(target_os = "macos")]
-    {
-        return prepare_macos_update(version, &asset.name, &archive, &checksums);
-    }
-    #[cfg(target_os = "windows")]
-    {
-        return prepare_windows_update(version, &asset.name, &archive, &checksums);
-    }
+    let (target, kind, needs_elevation) = (
+        current_macos_app_bundle().context("tty7 is not running from an app bundle")?,
+        InstallKind::Bundle,
+        false,
+    );
     #[cfg(target_os = "linux")]
-    {
-        return prepare_linux_update(version, &asset.name, &archive, &checksums);
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-    anyhow::bail!("automatic installation is not supported on this platform")
-}
-
-#[derive(Debug)]
-struct PreparedUpdate {
-    updater: PathBuf,
-    /// The updater subcommand: `install`, or `install-portable` on Windows.
-    command: String,
-    /// Every argument after the parent pid.
-    rest: Vec<PathBuf>,
-
-    stage: PathBuf,
-    /// Windows, all-users Inno layout: launch through the elevated chain
-    /// (#504), not by spawning the staged helper directly.
-    needs_elevation: bool,
-    /// See [`PendingUpdate::expected_sha256`].
-    expected_sha256: Option<String>,
-}
-
-impl PreparedUpdate {
-    /// The pid is filled in here rather than baked into `rest`, so a plan
-    /// written to disk today still names the right process when a launch
-    /// tomorrow runs it.
-    fn args(&self) -> Vec<PathBuf> {
-        let mut args = Vec::with_capacity(self.rest.len() + 2);
-        args.push(PathBuf::from(&self.command));
-        args.push(std::process::id().to_string().into());
-        args.extend(self.rest.iter().cloned());
-        args
-    }
-
-    fn into_pending(self, version: String, apply_on_launch: bool) -> PendingUpdate {
-        PendingUpdate {
-            version,
-            apply_on_launch,
-            plan_version: PLAN_VERSION,
-            updater: self.updater,
-            command: self.command,
-            rest: self.rest,
-            stage: self.stage,
-            needs_elevation: self.needs_elevation,
-            expected_sha256: self.expected_sha256,
-        }
-    }
-
-    fn launch(&self) -> Result<()> {
-        let mut command = Command::new(&self.updater);
-        command.args(self.args());
-        let outcome = update_outcome_path();
-        for arg in updater_tail_args(outcome.as_deref()) {
-            command.arg(arg);
-        }
-        if let Some(outcome) = &outcome {
-            // A result from an earlier attempt has to be gone before this one
-            // starts: a helper that dies before writing its own would
-            // otherwise be read as having written *that* one.
-            let _ = std::fs::remove_file(outcome);
-        }
-        tty7_common::proc::hide_console(&mut command)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .inspect_err(|_| {
-                let _ = std::fs::remove_dir_all(&self.stage);
-            })
-            .context("launching tty7-updater")?;
-        Ok(())
-    }
-}
-
-/// Where the updater records how the install ended; the next launch merges it
-/// into the update state (`absorb_update_outcome_at_launch`).
-fn update_outcome_path() -> Option<PathBuf> {
-    crate::core::config::config_path("update").map(|dir| dir.join("update-outcome.json"))
-}
-
-/// The file the privileged first stage writes its pid into so the de-elevated
-/// watcher can tell the chain apart from a UAC prompt nobody has answered
-/// yet. It cannot live in the privileged staging directory (the watcher's
-/// token may not read there), so it sits next to the outcome file: an
-/// administrator can write the user's config directory under every elevation
-/// shape, including over-the-shoulder (#504).
-#[cfg(target_os = "windows")]
-fn update_elevation_status_path() -> Option<PathBuf> {
-    crate::core::config::config_path("update/update-elevation.status")
-}
-
-/// The result path stays explicit across Windows elevation.
-fn updater_tail_args(outcome: Option<&Path>) -> Vec<std::ffi::OsString> {
-    let mut args = Vec::new();
-
-    if let Some(outcome) = outcome {
-        args.push(std::ffi::OsString::from("--result-file"));
-        args.push(outcome.as_os_str().to_os_string());
-    }
-    args
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn update_staging_dir(parent: &Path) -> Result<tempfile::TempDir> {
-    tempfile::Builder::new()
+    let (target, kind, needs_elevation) = (
+        current_appimage().context("tty7 is not running from an AppImage")?,
+        InstallKind::AppImage,
+        false,
+    );
+    #[cfg(windows)]
+    let (target, kind, needs_elevation) = {
+        let layout = current_windows_update_layout().context("unrecognized installation")?;
+        let elevated = match windows_layout_updatability(&layout) {
+            WindowsUpdatability::Updatable => false,
+            WindowsUpdatability::NeedsElevation => true,
+            WindowsUpdatability::Unsupported(hint) => {
+                anyhow::bail!("{}", localized_update_install_hint(&hint))
+            }
+        };
+        let kind = match &layout {
+            WindowsUpdateLayout::Inno(_) => InstallKind::Setup,
+            WindowsUpdateLayout::Portable(_) => InstallKind::Portable,
+        };
+        (layout.directory().to_path_buf(), kind, elevated)
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    anyhow::bail!("unsupported platform");
+    let root = match kind {
+        InstallKind::Portable => target.clone(),
+        InstallKind::Setup => tty7_common::paths::temp_dir(),
+        _ => target
+            .parent()
+            .context("installation has no parent directory")?
+            .to_path_buf(),
+    };
+    std::fs::create_dir_all(&root)?;
+    let staging = tempfile::Builder::new()
         .prefix(".tty7-update-")
-        .tempdir_in(parent)
-        .context("creating update staging directory")
-}
-
-#[cfg(target_os = "windows")]
-fn system_update_staging_dir() -> Result<tempfile::TempDir> {
-    let directory = tty7_common::paths::temp_dir();
-    std::fs::create_dir_all(&directory)?;
-    tempfile::Builder::new()
-        .prefix("tty7-update-")
-        .tempdir_in(directory)
-        .context("creating the Windows update staging directory")
-}
-
-fn write_staged_asset(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf> {
-    let path = dir.join(name);
-    std::fs::write(&path, bytes).with_context(|| format!("writing {}", path.display()))?;
-    Ok(path)
-}
-
-#[cfg(target_os = "macos")]
-fn prepare_macos_update(
-    version: &str,
-    asset_name: &str,
-    archive: &[u8],
-    checksums: &[u8],
-) -> Result<PreparedUpdate> {
-    let current =
-        current_macos_app_bundle().context("tty7 is not running from an application bundle")?;
-    let parent = current
-        .parent()
-        .context("tty7.app has no parent directory")?;
-    let updater = bundled_updater().context("tty7-updater is not bundled with this app")?;
-    let staging = update_staging_dir(parent)?;
-    let dir = staging.path().to_path_buf();
-    let archive = write_staged_asset(&dir, asset_name, archive)?;
-    let checksums = write_staged_asset(&dir, "checksums.txt", checksums)?;
-    run_updater(
-        &updater,
-        [
-            PathBuf::from("verify"),
-            current.clone(),
-            archive.clone(),
-            checksums.clone(),
-            PathBuf::from(asset_name),
-            dir.clone(),
-            PathBuf::from(version),
-        ],
-    )?;
-    let log = crate::core::config::config_path("logs/update.log")
-        .context("user directory is unavailable")?;
-    if let Some(parent) = log.parent() {
-        std::fs::create_dir_all(parent).context("creating the update log directory")?;
-    }
-    let dir = staging.keep();
-    Ok(PreparedUpdate {
-        updater,
-        command: "install".to_string(),
-        rest: vec![
-            current,
-            archive,
-            checksums,
-            PathBuf::from(asset_name),
-            dir.clone(),
-            PathBuf::from(version),
-            log,
-        ],
-
-        stage: dir,
-        needs_elevation: false,
-        expected_sha256: None,
-    })
-}
-
-/// Stages a downloaded AppImage beside the installed one and has the bundled
-/// updater verify it while this process is still around to show a failure.
-///
-/// Staging lives in the image's own directory for the same reason macOS
-/// stages beside the bundle: the swap is two renames, and renames only stay
-/// atomic on one filesystem. The helper that performs them is *copied* into
-/// staging rather than run from the image — the image is a FUSE mount the
-/// runtime tears down when the GUI exits, which is precisely the moment the
-/// installer starts working.
-#[cfg(target_os = "linux")]
-fn prepare_linux_update(
-    version: &str,
-    asset_name: &str,
-    archive: &[u8],
-    checksums: &[u8],
-) -> Result<PreparedUpdate> {
-    let current = current_appimage().context("tty7 is not running from an AppImage")?;
-    let parent = current
-        .parent()
-        .context("the AppImage has no parent directory")?;
-    let bundled = bundled_updater().context("tty7-updater is not bundled with this image")?;
-    let staging = update_staging_dir(parent)?;
-    let dir = staging.path().to_path_buf();
-    let archive = write_staged_asset(&dir, asset_name, archive)?;
-    let checksums = write_staged_asset(&dir, "checksums.txt", checksums)?;
-    run_updater(
-        &bundled,
-        [
-            PathBuf::from("verify"),
-            archive.clone(),
-            checksums.clone(),
-            PathBuf::from(asset_name),
-            dir.clone(),
-            PathBuf::from(version),
-        ],
-    )?;
-    let updater = dir.join("tty7-updater");
-    std::fs::copy(&bundled, &updater)
-        .with_context(|| format!("copying the updater to {}", updater.display()))?;
-    let log = crate::core::config::config_path("logs/update.log")
-        .context("user directory is unavailable")?;
-    if let Some(parent) = log.parent() {
-        std::fs::create_dir_all(parent).context("creating the update log directory")?;
-    }
-    let dir = staging.keep();
-    Ok(PreparedUpdate {
-        updater,
-        command: "install".to_string(),
-        rest: vec![
-            current,
-            archive,
-            checksums,
-            PathBuf::from(asset_name),
-            dir.clone(),
-            PathBuf::from(version),
-            log,
-        ],
-
-        stage: dir,
-        needs_elevation: false,
-        expected_sha256: None,
-    })
-}
-
-#[cfg(target_os = "windows")]
-fn prepare_windows_update(
-    version: &str,
-    asset_name: &str,
-    package: &[u8],
-    checksums: &[u8],
-) -> Result<PreparedUpdate> {
-    let layout = current_windows_update_layout()
-        .context("tty7 is not running from a recognized Windows installation")?;
-    // Re-checked here rather than trusting the check that produced the offer:
-    // an installation can be relocated, or its privileges changed, between the
-    // update check and the user pressing the button.
-    let updatability = windows_layout_updatability(&layout);
-    let needs_elevation = match updatability {
-        WindowsUpdatability::Updatable => false,
-        WindowsUpdatability::NeedsElevation => true,
-        // This error surfaces in Settings as the update failure — the moment
-        // the user most needs to understand it — so it is the localized hint,
-        // not the English one meant for logs (#602).
-        WindowsUpdatability::Unsupported(hint) => {
-            anyhow::bail!("{}", localized_update_install_hint(&hint))
-        }
-    };
-    let install_dir = layout.directory().to_path_buf();
-    let bundled = bundled_updater().context("tty7-updater.exe is not bundled with this app")?;
-
-    // The digest the elevated chain trusts, taken from the downloaded
-    // manifest rather than the staged copy of it: the staged file lands in a
-    // user-writable directory, so it cannot anchor its own verification.
-    // Computed for both Inno modes — a plan's elevation answer is re-derived
-    // at launch, and the digest costs one manifest parse.
-    let expected_sha256 = if matches!(layout, WindowsUpdateLayout::Inno(_)) {
-        let manifest =
-            std::str::from_utf8(checksums).context("checksums.txt is not valid UTF-8")?;
-        Some(
-            tty7_common::checksums::expected_digest(manifest, asset_name)
-                .map(|digest| tty7_common::checksums::hex(&digest))
-                .context("reading the staged package's digest from checksums.txt")?,
-        )
-    } else {
-        None
-    };
-
-    let staging = system_update_staging_dir()?;
-    let dir = staging.path().to_path_buf();
-    let package = write_staged_asset(&dir, asset_name, package)?;
-    let checksums = write_staged_asset(&dir, "checksums.txt", checksums)?;
-
-    // Verification runs before the GUI commits to quitting. Both Windows
-    // update modes repeat their archive checks after the parent exits.
-    let install_command = match &layout {
-        WindowsUpdateLayout::Inno(_) => {
-            run_updater(
-                &bundled,
-                [
-                    PathBuf::from("verify"),
-                    package.clone(),
-                    checksums.clone(),
-                    PathBuf::from(asset_name),
-                    PathBuf::from(version),
-                ],
-            )?;
-            "install"
-        }
-        WindowsUpdateLayout::Portable(_) => {
-            run_updater(
-                &bundled,
-                [
-                    PathBuf::from("verify-portable"),
-                    package.clone(),
-                    checksums.clone(),
-                    PathBuf::from(asset_name),
-                    PathBuf::from(version),
-                    dir.clone(),
-                ],
-            )?;
-            "install-portable"
-        }
-    };
-
-    // Windows locks a running executable. Run a private copy from the staging
-    // directory so Inno can replace the bundled helper in the installation.
-    let updater = dir.join("tty7-updater.exe");
-    std::fs::copy(&bundled, &updater)
-        .with_context(|| format!("copying the Windows updater to {}", updater.display()))?;
-
-    let log = crate::core::config::config_path("logs/update.log")
-        .context("user directory is unavailable")?;
-    if let Some(parent) = log.parent() {
-        std::fs::create_dir_all(parent).context("creating the update log directory")?;
-    }
-    let dir = staging.keep();
-    Ok(PreparedUpdate {
-        updater,
-        command: install_command.to_string(),
-        rest: vec![
-            package,
-            checksums,
-            PathBuf::from(asset_name),
-            install_dir,
-            PathBuf::from(version),
-            log,
-            dir.clone(),
-        ],
-
-        stage: dir,
+        .tempdir_in(root)?;
+    let archive = staging.path().join(&asset.name);
+    std::fs::write(&archive, bytes)?;
+    let mut pending = PendingUpdate {
+        version: version.to_string(),
+        apply_on_launch: false,
+        stage: staging.path().to_path_buf(),
+        archive,
+        target,
+        kind,
+        digest,
         needs_elevation,
-        expected_sha256,
-    })
+    };
+    if pending.kind == InstallKind::AppImage {
+        #[cfg(unix)]
+        {
+            let permissions = std::fs::metadata(&pending.target)?.permissions();
+            std::fs::set_permissions(&pending.archive, permissions)?;
+        }
+    }
+    pending.payload()?;
+    anyhow::ensure!(
+        !DOWNLOAD_CANCELLED.load(Ordering::Relaxed),
+        "the download was cancelled"
+    );
+    pending.stage = staging.keep();
+    Ok(pending)
 }
 
 #[cfg(target_os = "macos")]
@@ -2614,40 +1519,11 @@ fn is_macos_update_writable(app: &Path) -> bool {
     app.parent().is_some_and(can_stage_replacement_in)
 }
 
-#[cfg(target_os = "macos")]
-fn bundled_updater() -> Option<PathBuf> {
-    let updater = current_macos_app_bundle()?.join("Contents/MacOS/tty7-updater");
-    updater.is_file().then_some(updater)
-}
-
-#[cfg(target_os = "windows")]
-fn bundled_updater() -> Option<PathBuf> {
-    let updater = current_windows_update_layout()?
-        .directory()
-        .join("tty7-updater.exe");
-    updater.is_file().then_some(updater)
-}
-
-/// The updater shipped inside the mounted image, beside this executable at
-/// `usr/bin`. Resolved through `current_exe` rather than `$APPDIR` so a
-/// stale or hand-set variable cannot point the update machinery at a binary
-/// that is not the one this process actually runs beside.
-#[cfg(target_os = "linux")]
-fn bundled_updater() -> Option<PathBuf> {
-    let updater = std::env::current_exe().ok()?.parent()?.join("tty7-updater");
-    updater.is_file().then_some(updater)
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-fn bundled_updater() -> Option<PathBuf> {
-    None
-}
-
 /// The image this process is running from. The AppImage runtime exports
 /// `$APPIMAGE`, pointing at the file it mounted; nothing else identifies
 /// which of the Linux packages is installed. Required to name an existing
 /// absolute path — the variable outlives moves and deletions, and every
-/// answer given here is a file the updater will later rename.
+/// answer given here is the image file replaced by the update.
 #[cfg(target_os = "linux")]
 fn current_appimage() -> Option<PathBuf> {
     let appimage = PathBuf::from(std::env::var_os("APPIMAGE")?);
@@ -2753,8 +1629,7 @@ enum WindowsUpdatability {
     /// updater runs as the signed-in user, no prompt involved.
     Updatable,
     /// An Inno install replacing it needs administrator rights for (#504):
-    /// the elevated chain handles it — one announced UAC prompt, and the app
-    /// never runs elevated itself.
+    /// Setup requests administrator rights while the GUI stays unelevated.
     NeedsElevation,
     Unsupported(UpdateInstallHint),
 }
@@ -2814,27 +1689,11 @@ fn windows_inno_needs_elevation_for(
     install_dir: &Path,
     writable: bool,
 ) -> bool {
-    if all_users_app_path.is_some_and(|path| same_windows_directory(path, install_dir)) {
+    if all_users_app_path.is_some_and(|path| tty7_common::path::same_local_path(path, install_dir))
+    {
         return true;
     }
     !writable
-}
-
-/// Compares two Windows directory paths the way the filesystem does: without
-/// regard to case, and without letting a trailing separator make
-/// `C:\Program Files\tty7\` a different place from `C:\Program Files\tty7`.
-/// Deliberately textual — `canonicalize` would hit the disk and answers
-/// `\\?\`-prefixed, which is not what the registry stores.
-#[cfg(target_os = "windows")]
-fn same_windows_directory(left: &Path, right: &Path) -> bool {
-    fn normalize(path: &Path) -> Option<String> {
-        let text = path.to_str()?.trim_end_matches(['\\', '/']);
-        (!text.is_empty()).then(|| text.to_lowercase())
-    }
-    match (normalize(left), normalize(right)) {
-        (Some(left), Some(right)) => left == right,
-        _ => false,
-    }
 }
 
 /// The `{app}` directory of an all-users tty7 installation, read from the
@@ -2844,11 +1703,10 @@ fn same_windows_directory(left: &Path, right: &Path) -> bool {
 /// entry lives under `HKCU` instead.
 #[cfg(target_os = "windows")]
 fn windows_all_users_install_path() -> Option<PathBuf> {
-    use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
+    use std::os::windows::ffi::OsStringExt as _;
+    use tty7_common::winstr::wide_z;
     use windows_sys::Win32::Foundation::ERROR_SUCCESS;
-    use windows_sys::Win32::System::Registry::{
-        HKEY, HKEY_LOCAL_MACHINE, KEY_READ, REG_SZ, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
-    };
+    use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 
     const UNINSTALL_KEY: &str = concat!(
         r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\",
@@ -2856,54 +1714,23 @@ fn windows_all_users_install_path() -> Option<PathBuf> {
     );
     const APP_PATH_VALUE: &str = "Inno Setup: App Path";
 
-    struct RegistryKey(HKEY);
-
-    impl Drop for RegistryKey {
-        fn drop(&mut self) {
-            // SAFETY: only constructed from a successful `RegOpenKeyExW`, and
-            // owns exactly one handle.
-            unsafe {
-                RegCloseKey(self.0);
-            }
-        }
-    }
-
-    fn wide(value: &str) -> Vec<u16> {
-        std::ffi::OsStr::new(value)
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect()
-    }
-
-    let path = wide(UNINSTALL_KEY);
-    let mut key: HKEY = std::ptr::null_mut();
-    // SAFETY: `path` is NUL-terminated and live for the call; `key` is a valid
-    // out-parameter, wrapped only when the call reports success. The tty7
-    // installer is x64-only, so the native 64-bit view is the only one its
-    // uninstall entry can appear in.
-    let code = unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, path.as_ptr(), 0, KEY_READ, &mut key) };
-    if code != ERROR_SUCCESS {
-        return None;
-    }
-    let key = RegistryKey(key);
-
-    let name = wide(APP_PATH_VALUE);
-    let mut kind = 0u32;
+    let path = wide_z(UNINSTALL_KEY);
+    let name = wide_z(APP_PATH_VALUE);
     let mut bytes = 0u32;
-    // SAFETY: the key is live, the value name is NUL-terminated, and the
-    // type/size out-parameters are valid; a null data pointer asks for the
-    // size only.
+    // SAFETY: the key path and value name are NUL-terminated; a null data
+    // pointer requests the size, and RRF_RT_REG_SZ restricts the value type.
     let code = unsafe {
-        RegQueryValueExW(
-            key.0,
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            path.as_ptr(),
             name.as_ptr(),
-            std::ptr::null(),
-            &mut kind,
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
             std::ptr::null_mut(),
             &mut bytes,
         )
     };
-    if code != ERROR_SUCCESS || kind != REG_SZ || bytes == 0 || !bytes.is_multiple_of(2) {
+    if code != ERROR_SUCCESS || bytes == 0 || !bytes.is_multiple_of(2) {
         return None;
     }
 
@@ -2911,11 +1738,12 @@ fn windows_all_users_install_path() -> Option<PathBuf> {
     // SAFETY: `value` is sized from the query above and stays live; Win32 is
     // told its capacity in bytes through `bytes`.
     let code = unsafe {
-        RegQueryValueExW(
-            key.0,
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            path.as_ptr(),
             name.as_ptr(),
-            std::ptr::null(),
-            &mut kind,
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
             value.as_mut_ptr().cast(),
             &mut bytes,
         )
@@ -2938,54 +1766,150 @@ fn can_stage_replacement_in(dir: &Path) -> bool {
         .is_ok()
 }
 
-fn run_updater(updater: &Path, args: impl IntoIterator<Item = PathBuf>) -> Result<()> {
-    let mut command = Command::new(updater);
-    command.args(args);
-    let output = tty7_common::proc::hide_console(&mut command)
-        .output()
-        .context("running tty7-updater verification")?;
-    if !output.status.success() {
-        anyhow::bail!(
-            "tty7-updater verification failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )
+#[cfg(windows)]
+fn verify_windows_version(path: &Path, expected: &str) -> Result<()> {
+    use std::ffi::c_void;
+    use tty7_common::winstr::wide_z;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileVersionInfoSizeW, GetFileVersionInfoW, VS_FIXEDFILEINFO, VerQueryValueW,
+    };
+
+    let path = wide_z(path);
+    let mut ignored = 0;
+    // All buffers outlive their Win32 calls; the returned value points into data.
+    let size = unsafe { GetFileVersionInfoSizeW(path.as_ptr(), &mut ignored) };
+    anyhow::ensure!(size != 0, "the package has no Windows version resource");
+    let mut data = vec![0u8; size as usize];
+    if unsafe { GetFileVersionInfoW(path.as_ptr(), 0, size, data.as_mut_ptr().cast()) } == 0 {
+        return Err(std::io::Error::last_os_error().into());
     }
+    let mut value: *mut c_void = std::ptr::null_mut();
+    let mut length = 0;
+    if unsafe {
+        VerQueryValueW(
+            data.as_ptr().cast(),
+            wide_z("\\").as_ptr(),
+            &mut value,
+            &mut length,
+        )
+    } == 0
+        || value.is_null()
+        || length < std::mem::size_of::<VS_FIXEDFILEINFO>() as u32
+    {
+        anyhow::bail!("the package has no fixed Windows version information");
+    }
+    let info = unsafe { std::ptr::read_unaligned(value.cast::<VS_FIXEDFILEINFO>()) };
+    let version = (
+        u64::from(info.dwFileVersionMS >> 16),
+        u64::from(info.dwFileVersionMS & 0xffff),
+        u64::from(info.dwFileVersionLS >> 16),
+    );
+    anyhow::ensure!(
+        Some(version) == parse_version(expected),
+        "the Windows package version does not match {expected}"
+    );
     Ok(())
 }
 
-/// `(major, minor, patch, is_release, build)`.
-///
-/// Ordering the release flag *before* the build number is what lets a stable
-/// release supersede the prerelease that carries the same core version: a
-/// Nightly stamped `26.7.1-nightly.202607161800` is offered `v26.7.1` and
-/// graduates out of the prerelease no matter how recent its build is.
-///
-/// `build` then orders two prereleases sharing a core version against each
-/// other, by the timestamp the nightly workflow stamps. That comparison is the
-/// whole reason the Nightly channel can roll forward at all — without it every
-/// nightly compares equal to the next one. It is unreachable on Stable, which
-/// reads `/releases/latest` and so never sees a prerelease.
-///
-/// Every numeric identifier in the prerelease is collected, not just the last
-/// one, and they are compared left to right the way semver compares them. The
-/// nightly stamp is a single number today, but reading only the last segment
-/// meant that appending one — a counter for a second build in the same day, a
-/// finer clock — would silently *reverse* the ordering (`…20260807.2` scoring
-/// 2) instead of failing where someone would notice. Non-numeric identifiers
-/// are skipped rather than ranked: `-beta` and `-rc` are not versions this
-/// project ships, and guessing an order between them buys nothing. A
-/// prerelease with no number at all yields an empty list, which sorts below
-/// every stamped build.
-fn parse_version(s: &str) -> Option<(u64, u64, u64, bool, Vec<u64>)> {
+#[cfg(windows)]
+fn launch_setup(pending: &PendingUpdate) -> Result<bool> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt as _;
+    use tty7_common::winstr::{push_quoted_arg, wide_z};
+    use windows_sys::Win32::Foundation::{ERROR_CANCELLED, GetLastError};
+    use windows_sys::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW, ShellExecuteExW};
+
+    let mut directory = OsString::from("/DIR=");
+    directory.push(&pending.target);
+    let mut parameters = Vec::new();
+    for arg in [
+        OsString::from("/SP-"),
+        OsString::from("/SILENT"),
+        OsString::from("/SUPPRESSMSGBOXES"),
+        OsString::from("/NORESTART"),
+        OsString::from("/CLOSEAPPLICATIONS"),
+        OsString::from("/RESTARTAPP=1"),
+        OsString::from(if pending.needs_elevation {
+            "/ALLUSERS"
+        } else {
+            "/CURRENTUSER"
+        }),
+        directory,
+    ] {
+        if !parameters.is_empty() {
+            parameters.push(b' ' as u16);
+        }
+        push_quoted_arg(&mut parameters, &arg);
+    }
+    let parameters = wide_z(OsString::from_wide(&parameters));
+    let file = wide_z(&pending.archive);
+    let verb = wide_z("open");
+    // All strings stay alive until ShellExecuteExW returns.
+    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask = SEE_MASK_FLAG_NO_UI;
+    info.lpVerb = verb.as_ptr();
+    info.lpFile = file.as_ptr();
+    info.lpParameters = parameters.as_ptr();
+    info.nShow = 1;
+    if unsafe { ShellExecuteExW(&mut info) } == 0 {
+        let error = unsafe { GetLastError() };
+        if error == ERROR_CANCELLED {
+            return Ok(false);
+        }
+        return Err(std::io::Error::from_raw_os_error(error as i32).into());
+    }
+    Ok(true)
+}
+
+#[cfg(target_os = "macos")]
+fn verify_macos_bundle(current: &Path, replacement: &Path, version: &str) -> Result<()> {
+    let output = Command::new("/usr/libexec/PlistBuddy")
+        .args(["-c", "Print :CFBundleShortVersionString"])
+        .arg(replacement.join("Contents/Info.plist"))
+        .output()?;
+    anyhow::ensure!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == version,
+        "the application bundle version does not match the release"
+    );
+    let output = Command::new("/usr/bin/codesign")
+        .args(["--verify", "--deep", "--strict"])
+        .arg(replacement)
+        .output()?;
+    anyhow::ensure!(
+        output.status.success(),
+        "invalid application signature: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut requirements = Vec::new();
+    for bundle in [current, replacement] {
+        let output = Command::new("/usr/bin/codesign")
+            .args(["-d", "-r-"])
+            .arg(bundle)
+            .output()?;
+        anyhow::ensure!(
+            output.status.success(),
+            "cannot read the application signing requirement"
+        );
+        let requirement = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .chain(String::from_utf8_lossy(&output.stderr).lines())
+            .find_map(|line| line.strip_prefix("designated => ").map(str::to_owned))
+            .context("the application has no designated signing requirement")?;
+        requirements.push(requirement);
+    }
+    anyhow::ensure!(
+        requirements[0] == requirements[1],
+        "the application signing requirement changed"
+    );
+    Ok(())
+}
+
+#[cfg(any(windows, test))]
+fn parse_version(s: &str) -> Option<(u64, u64, u64)> {
     let trimmed = s.trim();
     let core = trimmed.strip_prefix('v').unwrap_or(trimmed);
-    let without_meta = core.split('+').next().unwrap_or(core);
-    let is_release = !without_meta.contains('-');
-    let build = without_meta
-        .split_once('-')
-        .map(|(_, pre)| pre.split('.').filter_map(|id| id.parse().ok()).collect())
-        .unwrap_or_default();
-    let core = core.split(['-', '+']).next().unwrap_or(core);
+    let core = core.split('+').next()?;
     let mut parts = core.split('.');
     let major = parts.next()?.parse().ok()?;
     let minor = parts.next().unwrap_or("0").parse().ok()?;
@@ -2993,197 +1917,25 @@ fn parse_version(s: &str) -> Option<(u64, u64, u64, bool, Vec<u64>)> {
     if parts.next().is_some() {
         return None;
     }
-    Some((major, minor, patch, is_release, build))
+    Some((major, minor, patch))
 }
 
 fn is_update_available(latest: &str, current: &str) -> bool {
-    match (parse_version(latest), parse_version(current)) {
-        (Some(latest), Some(current)) => latest > current,
-        _ => false,
-    }
+    let current = current.trim();
+    let latest = latest.trim();
+    self_update::version::bump_is_greater(
+        current.strip_prefix('v').unwrap_or(current),
+        latest.strip_prefix('v').unwrap_or(latest),
+    )
+    .unwrap_or(false)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn stable_desktop_fallback_reads_past_a_page_of_mobile_releases() {
-        let mut pages = Vec::new();
-        let release = find_stable_desktop_release(|page| {
-            pages.push(page);
-            Ok(if page == 1 {
-                vec![
-                    LatestRelease {
-                        tag_name: "mobile-v0.1.6".into(),
-                        draft: false,
-                        prerelease: false,
-                        assets: vec![github_asset("tty7-0.1.6-android-arm64.apk")],
-                    };
-                    100
-                ]
-            } else {
-                vec![LatestRelease {
-                    tag_name: "v26.9.4".into(),
-                    draft: false,
-                    prerelease: false,
-                    assets: vec![github_asset("tty7-26.9.4-macos-arm64.zip")],
-                }]
-            })
-        })
-        .unwrap();
-        assert_eq!(pages, [1, 2]);
-        assert_eq!(release.tag_name, "v26.9.4");
-    }
-
-    #[test]
-    fn stable_desktop_fallback_stops_at_the_end_and_propagates_errors() {
-        let absent = find_stable_desktop_release(|_| Ok(vec![]));
-        assert!(
-            absent
-                .unwrap_err()
-                .to_string()
-                .contains("no stable desktop release")
-        );
-        let failure =
-            find_stable_desktop_release(|_| anyhow::bail!("GitHub API rate limit exceeded"));
-        assert!(
-            failure
-                .unwrap_err()
-                .to_string()
-                .contains("rate limit exceeded")
-        );
-    }
-
-    #[test]
-    fn stable_desktop_filter_skips_mobile_drafts_and_nightlies() {
-        let releases: Vec<LatestRelease> = serde_json::from_value(serde_json::json!([
-            {"tag_name": "mobile-v0.1.6", "assets": [
-                {"name": "tty7-0.1.6-android-arm64.apk", "browser_download_url": "https://example.com/mobile"}
-            ]},
-            {"tag_name": "v26.9.6", "draft": true, "assets": [
-                {"name": "tty7-26.9.6-macos-arm64.zip", "browser_download_url": "https://example.com/draft"}
-            ]},
-            {"tag_name": "v26.9.5", "prerelease": true, "assets": [
-                {"name": "tty7-26.9.5-macos-arm64.zip", "browser_download_url": "https://example.com/prerelease"}
-            ]},
-            {"tag_name": "v26.9.5-nightly.20261012", "assets": [
-                {"name": "tty7-26.9.5-nightly.20261012-macos-arm64.zip", "browser_download_url": "https://example.com/nightly"}
-            ]},
-            {"tag_name": "v26.9.4", "draft": false, "prerelease": false, "assets": [
-                {"name": "tty7-26.9.4-macos-arm64.zip", "browser_download_url": "https://example.com/desktop"}
-            ]}
-        ])).unwrap();
-        assert!(
-            releases[..4]
-                .iter()
-                .all(|release| !release.is_stable_desktop())
-        );
-        assert_eq!(
-            releases
-                .iter()
-                .find(|release| release.is_stable_desktop())
-                .unwrap()
-                .tag_name,
-            "v26.9.4"
-        );
-    }
-
-    #[test]
-    fn desktop_release_requires_a_matching_desktop_package() {
-        let mut release = LatestRelease {
-            tag_name: "v26.9.4".into(),
-            draft: false,
-            prerelease: false,
-            assets: vec![],
-        };
-        for name in [
-            "SHA256SUMS",
-            "tty7-server-linux-x86_64-musl",
-            "tty7-26.9.4-android-arm64.apk",
-            "tty7-26.9.3-macos-arm64.zip",
-        ] {
-            release.assets.push(github_asset(name));
-        }
-        assert!(!release.is_stable_desktop());
-        release
-            .assets
-            .push(github_asset("tty7-26.9.4-linux-x86_64.tar.gz"));
-        assert!(release.is_stable_desktop());
-    }
-
-    #[test]
-    fn github_rate_limit_error_says_when_to_retry() {
-        let error = github_http_error(
-            403,
-            Some("0"),
-            Some("4600"),
-            br#"{"message":"API rate limit exceeded for 203.0.113.1."}"#,
-            1000,
-        );
-
-        assert_eq!(
-            error,
-            "GitHub API rate limit exceeded; try again in about 60 minutes (HTTP 403)"
-        );
-    }
-
-    /// GitHub answers a spent quota with 403 or 429 depending on the endpoint
-    /// and the era. Only the 403 spelling used to reach the retry advice, so a
-    /// 429 told the reader the quota was gone without saying when it returns.
-    #[test]
-    fn a_429_is_a_rate_limit_too() {
-        let error = github_http_error(
-            429,
-            Some("0"),
-            Some("1600"),
-            br#"{"message":"API rate limit exceeded for 203.0.113.1."}"#,
-            1000,
-        );
-
-        assert_eq!(
-            error,
-            "GitHub API rate limit exceeded; try again in about 10 minutes (HTTP 429)"
-        );
-    }
-
-    #[test]
-    fn expired_github_rate_limit_says_to_retry_shortly() {
-        let error = github_http_error(
-            403,
-            Some("0"),
-            Some("999"),
-            br#"{"message":"API rate limit exceeded."}"#,
-            1000,
-        );
-
-        assert_eq!(
-            error,
-            "GitHub API rate limit exceeded; try again shortly (HTTP 403)"
-        );
-    }
-
-    #[test]
-    fn github_json_error_keeps_a_short_actionable_message() {
-        let error = github_http_error(
-            404,
-            None,
-            None,
-            br#"{"message":"Not Found\nPlease check the repository"}"#,
-            1000,
-        );
-
-        assert_eq!(
-            error,
-            "GitHub returned HTTP 404: Not Found Please check the repository"
-        );
-    }
-
-    fn github_asset(name: &str) -> GitHubAsset {
-        GitHubAsset {
-            name: name.to_string(),
-            browser_download_url: format!("https://example.test/{name}"),
-        }
+    fn github_asset(name: &str) -> self_update::update::ReleaseAsset {
+        self_update::update::ReleaseAsset::new(name, format!("https://example.test/{name}"))
     }
 
     #[test]
@@ -3234,7 +1986,7 @@ mod tests {
     }
 
     /// The one Linux shape that installs itself: an AppImage whose directory
-    /// takes a staging directory and whose image carries the helper.
+    /// can create staging beside the installed image.
     #[cfg(target_os = "linux")]
     #[test]
     fn an_appimage_that_can_replace_itself_is_offered_the_appimage() {
@@ -3250,7 +2002,7 @@ mod tests {
     #[test]
     fn linux_installs_that_cannot_self_update_name_their_package() {
         // An AppImage in a read-only directory, or one from before the
-        // helper shipped: still an AppImage, still updated by hand.
+        // writable staging is available: still updated by hand.
         assert_eq!(
             linux_package_for("27.1.0", "x86_64", true, false).unwrap_err(),
             UpdateInstallHint::LinuxManualPackage("tty7-27.1.0-linux-x86_64.AppImage".to_string())
@@ -3291,89 +2043,19 @@ mod tests {
         assert_eq!(selected.reason, None);
     }
 
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn portable_backup_scan_separates_interrupted_from_finished() {
-        let root = tempfile::tempdir().unwrap();
-        let interrupted = root.path().join(".tty7-update-backup-cut");
-        std::fs::create_dir(&interrupted).unwrap();
-        std::fs::write(interrupted.join(WINDOWS_PORTABLE_BACKUP_INCOMPLETE), b"").unwrap();
-        let finished = root.path().join(".tty7-update-backup-done");
-        std::fs::create_dir(&finished).unwrap();
-        // Neither a user's directory nor a stray file may be touched.
-        std::fs::create_dir(root.path().join("user-data")).unwrap();
-        std::fs::write(root.path().join(".tty7-update-backup-not-a-dir"), b"file").unwrap();
-
-        let (got_interrupted, got_finished) = scan_portable_backups(root.path());
-        assert_eq!(got_interrupted, vec![interrupted]);
-        assert_eq!(got_finished, vec![finished]);
-    }
-
     #[test]
     fn parses_versions_with_and_without_prefix() {
-        let release = |major, minor, patch| Some((major, minor, patch, true, vec![]));
+        let release = |major, minor, patch| Some((major, minor, patch));
         assert_eq!(parse_version("v0.3.1"), release(0, 3, 1));
         assert_eq!(parse_version("0.3.1"), release(0, 3, 1));
         assert_eq!(parse_version(" 1.2.0 "), release(1, 2, 0));
         assert_eq!(parse_version("v2"), release(2, 0, 0));
         assert_eq!(parse_version("v2.5"), release(2, 5, 0));
-        assert_eq!(
-            parse_version("v0.4.0-rc.1"),
-            Some((0, 4, 0, false, vec![1]))
-        );
-        assert_eq!(
-            parse_version("26.7.1-nightly.202607161800"),
-            Some((26, 7, 1, false, vec![202607161800]))
-        );
-        // A prerelease with nothing numeric to order by still parses; it just
-        // sorts below every stamped build of the same core version.
-        assert_eq!(parse_version("1.0.0-beta"), Some((1, 0, 0, false, vec![])));
         assert_eq!(parse_version("0.4.0+ci.7"), release(0, 4, 0));
-        assert_eq!(parse_version("nightly"), None);
         assert_eq!(parse_version(""), None);
         assert_eq!(parse_version("v0.3.1.1"), None);
         assert_eq!(parse_version("0.3.1.0"), None);
         assert_eq!(parse_version("vv0.3.1"), None);
-    }
-
-    /// Every numeric identifier is collected, so appending one to the nightly
-    /// stamp extends the ordering instead of replacing it. Reading only the
-    /// last segment made `…20260807.2` score 2 and lose to the build before it.
-    #[test]
-    fn prerelease_identifiers_order_left_to_right() {
-        assert_eq!(
-            parse_version("26.8.2-nightly.20260807.2"),
-            Some((26, 8, 2, false, vec![20260807, 2]))
-        );
-        assert!(is_update_available(
-            "26.8.2-nightly.20260807.2",
-            "26.8.2-nightly.20260807"
-        ));
-        assert!(!is_update_available(
-            "26.8.2-nightly.20260807",
-            "26.8.2-nightly.20260807.2"
-        ));
-        // The day still dominates whatever trails it.
-        assert!(is_update_available(
-            "26.8.2-nightly.20260808",
-            "26.8.2-nightly.20260807.9"
-        ));
-        // And the move from date to minute stamps carries the installs that
-        // are already out there: 202608071800 > 20260807.
-        assert!(is_update_available(
-            "26.8.2-nightly.202608071800",
-            "26.8.2-nightly.20260807"
-        ));
-    }
-
-    /// Two builds in one day used to collide on the date and read as "up to
-    /// date" — the reason the stamp goes to the minute.
-    #[test]
-    fn two_builds_on_one_day_are_distinguishable() {
-        assert!(is_update_available(
-            "26.8.2-nightly.202608071800",
-            "26.8.2-nightly.202608070200"
-        ));
     }
 
     #[test]
@@ -3389,153 +2071,6 @@ mod tests {
         assert!(!is_update_available("v0.3.0", "0.3.0"));
         assert!(!is_update_available("v0.2.9", "0.3.0"));
         assert!(!is_update_available("0.3.0", "0.3.1"));
-    }
-
-    #[test]
-    fn nightly_binaries_prompt_when_their_stable_ships() {
-        assert!(is_update_available("v26.7.1", "26.7.1-nightly.20260716"));
-        assert!(!is_update_available("v26.7.0", "26.7.1-nightly.20260716"));
-        assert!(!is_update_available("v26.7.1-rc.1", "26.7.1"));
-    }
-
-    /// The Nightly channel's whole reason to exist: last night's build has to
-    /// be able to supersede the one before it. This is what the old ordering
-    /// deliberately refused to do, back when the only feed was
-    /// `/releases/latest` and no nightly could ever be offered.
-    #[test]
-    fn a_newer_nightly_supersedes_an_older_one() {
-        assert!(is_update_available(
-            "26.7.1-nightly.20260717",
-            "26.7.1-nightly.20260716"
-        ));
-        assert!(!is_update_available(
-            "26.7.1-nightly.20260716",
-            "26.7.1-nightly.20260717"
-        ));
-        assert!(!is_update_available(
-            "26.7.1-nightly.20260716",
-            "26.7.1-nightly.20260716"
-        ));
-        // Across core versions the date is irrelevant — a nightly for the next
-        // patch wins however old its build is.
-        assert!(is_update_available(
-            "26.7.2-nightly.20260101",
-            "26.7.1-nightly.20260716"
-        ));
-    }
-
-    /// Ordering the release flag ahead of the build number is what keeps this
-    /// true: a stable release outranks every dated build sharing its core
-    /// version, so a user who switches back to Stable still graduates.
-    #[test]
-    fn a_stable_release_still_outranks_every_nightly_of_its_core_version() {
-        for date in ["20260101", "20991231"] {
-            assert!(is_update_available(
-                "v26.7.1",
-                &format!("26.7.1-nightly.{date}")
-            ));
-        }
-    }
-
-    /// Each channel reads its own release, which is the mechanism that keeps a
-    /// Nightly from being walked back onto Stable by an update it never asked
-    /// for. `/releases/latest` excludes prereleases by definition, so the two
-    /// feeds cannot see each other's builds.
-    #[test]
-    fn each_channel_reads_its_own_feed() {
-        assert!(release_endpoint(UpdateChannel::Stable).ends_with("/releases/latest"));
-        assert!(
-            release_endpoint(UpdateChannel::Nightly)
-                .ends_with(&format!("/releases/tags/{NIGHTLY_TAG}"))
-        );
-        // The page a Nightly user is sent to has to be the release that feed
-        // reads. `concat!` cannot build the URL from the constant, so this is
-        // where the two are held together.
-        assert!(NIGHTLY_RELEASE_URL.ends_with(&format!("/releases/tag/{NIGHTLY_TAG}")));
-    }
-
-    /// The fallback for a nightly published without `nightly.json`. The tag is
-    /// the literal "nightly", so the asset names are the only place left that
-    /// states which build this is.
-    #[test]
-    fn version_is_recovered_from_nightly_asset_names() {
-        let assets = [
-            github_asset("checksums.txt"),
-            github_asset("tty7-26.8.2-nightly.20260807-macos-arm64.zip"),
-            github_asset("tty7-26.8.2-nightly.20260807-windows-x86_64-setup.exe"),
-        ];
-        assert_eq!(
-            version_from_assets(&assets).as_deref(),
-            Some("26.8.2-nightly.20260807")
-        );
-    }
-
-    /// The remote-server binaries ride along in the same release and match the
-    /// `tty7-…-linux-…` shape, but have no version in front of the platform.
-    /// `parse_version` rejecting "server" is what skips them, so no name-based
-    /// special case is needed.
-    #[test]
-    fn remote_server_assets_are_not_mistaken_for_a_version() {
-        let assets = [
-            github_asset("checksums.txt"),
-            github_asset("tty7-server-linux-x86_64-musl"),
-            github_asset("tty7-server-linux-aarch64-musl"),
-        ];
-        assert_eq!(version_from_assets(&assets), None);
-
-        // And they must not win when a real package is also present, whatever
-        // order GitHub returns them in.
-        let mixed = [
-            github_asset("tty7-server-linux-x86_64-musl"),
-            github_asset("tty7-26.8.2-nightly.202608071800-linux-x86_64.tar.gz"),
-        ];
-        assert_eq!(
-            version_from_assets(&mixed).as_deref(),
-            Some("26.8.2-nightly.202608071800")
-        );
-    }
-
-    /// Tonight's packages are uploaded before last night's are pruned, so both
-    /// nights are briefly on the release at once — and stay that way for good
-    /// if the prune step ever fails. GitHub lists assets oldest first, so
-    /// taking the first match would take yesterday's build and read as "no
-    /// update", stalling the channel with no error anywhere.
-    #[test]
-    fn the_newest_asset_version_wins_when_two_nights_overlap() {
-        let assets = [
-            github_asset("tty7-26.8.2-nightly.202608062200-macos-arm64.zip"),
-            github_asset("tty7-26.8.2-nightly.202608062200-linux-x86_64.tar.gz"),
-            github_asset("checksums.txt"),
-            github_asset("tty7-26.8.2-nightly.202608071800-macos-arm64.zip"),
-            github_asset("tty7-26.8.2-nightly.202608071800-linux-x86_64.tar.gz"),
-        ];
-        assert_eq!(
-            version_from_assets(&assets).as_deref(),
-            Some("26.8.2-nightly.202608071800")
-        );
-    }
-
-    /// Reads the published version from the nightly manifest instead of
-    /// guessing it from package filenames.
-    #[test]
-    fn nightly_manifest_reads_the_published_version() {
-        let manifest: NightlyManifest = serde_json::from_str(
-            r#"{
-                "version": "26.8.2-nightly.20260807",
-                "commit": "0123456789abcdef0123456789abcdef01234567",
-                "published_at": "2026-08-07T02:11:00Z"
-            }"#,
-        )
-        .expect("the workflow's shape must deserialize");
-        assert_eq!(manifest.version, "26.8.2-nightly.20260807");
-        assert!(parse_version(&manifest.version).is_some());
-
-        // Older manifests, or a workflow that stops writing the extras, must
-        // still yield a usable version rather than failing the whole check.
-        let minimal: NightlyManifest =
-            serde_json::from_str(r#"{"version": "26.8.2-nightly.20260807"}"#)
-                .expect("version alone is enough");
-        assert_eq!(minimal.version, manifest.version);
     }
 
     #[test]
@@ -3569,14 +2104,12 @@ mod tests {
             pending: Some(PendingUpdate {
                 version: "27.0.0".into(),
                 apply_on_launch: true,
-                plan_version: PLAN_VERSION,
-                updater: PathBuf::from("/tmp/tty7-updater"),
-                command: "install".into(),
-                rest: vec![PathBuf::from("/tmp/stage/tty7.zip")],
-
-                stage: PathBuf::from("/tmp/stage"),
+                stage: "/tmp/stage".into(),
+                archive: "/tmp/stage/update.zip".into(),
+                target: "/tmp/tty7".into(),
+                kind: InstallKind::Portable,
+                digest: [0; 32],
                 needs_elevation: false,
-                expected_sha256: None,
             }),
             ..Default::default()
         }
@@ -3584,7 +2117,7 @@ mod tests {
         let pending = UpdateState::load().pending.expect("pending round-trips");
         assert_eq!(pending.version, "27.0.0");
         assert!(pending.apply_on_launch);
-        assert_eq!(pending.command, "install");
+        assert_eq!(pending.kind, InstallKind::Portable);
 
         let _ = std::fs::remove_file(&path);
     }
@@ -3639,155 +2172,8 @@ mod tests {
         assert!(should_prompt(&state, "27.0.0"));
     }
 
-    /// Serializes the tests that touch the real `update.json` under the
-    /// pinned per-process config dir (the pattern `update_guard`'s tests
-    /// document: one shared state file, parallel tests, one lock).
+    /// Serializes tests sharing `update.json` in the pinned configuration directory.
     static UPDATE_STATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    #[test]
-    fn updater_tail_args_carry_the_outcome_path() {
-        assert!(updater_tail_args(None).is_empty());
-        assert_eq!(
-            updater_tail_args(Some(Path::new("/tmp/outcome.json"))),
-            vec![
-                std::ffi::OsString::from("--result-file"),
-                std::ffi::OsString::from("/tmp/outcome.json")
-            ]
-        );
-    }
-
-    /// The whole outcome-file lifecycle in one test: the file and
-    /// `update.json` are per-process global state, and parallel tests
-    /// writing both would race each other.
-    #[test]
-    fn an_updater_outcome_is_absorbed_exactly_once() {
-        use crate::core::update_outcome::UpdateOutcome;
-
-        let _lock = UPDATE_STATE_LOCK.lock().unwrap();
-        crate::core::config::pin_test_config_dir();
-        let state_path = UpdateState::path().expect("config dir pinned");
-        let outcome_path = update_outcome_path().expect("config dir pinned");
-        let _ = std::fs::remove_file(&state_path);
-        let _ = std::fs::remove_file(&outcome_path);
-        *UpdateState::current() = UpdateState::default();
-
-        // No outcome: nothing changes, nothing is invented.
-        absorb_update_outcome_at_launch();
-        let state = UpdateState::load();
-        assert!(state.last_failure.is_none() && state.last_prompted.is_none());
-
-        // A failure lands in the state and — the #540 half — does not set the
-        // version up to prompt again on its own right away: the throttle is
-        // `remind_after`, never a retirement.
-        tty7_common::config::write_json(
-            &outcome_path,
-            &UpdateOutcome {
-                version: "27.0.0".into(),
-                ok: false,
-                detail: Some("the installer exited with code 5".into()),
-            },
-            false,
-        )
-        .unwrap();
-        absorb_update_outcome_at_launch();
-        let mut state = UpdateState::load();
-        assert_eq!(
-            state.last_failure,
-            Some(FailureRecord {
-                version: "27.0.0".into(),
-                detail: "the installer exited with code 5".into(),
-            })
-        );
-        assert!(!should_prompt(&state, "27.0.0"));
-        // The version is throttled, not retired: once the reminder expires the
-        // question comes back — the same invariant
-        // `a_failure_lets_the_version_prompt_again` pins for the in-process
-        // path.
-        let due = state
-            .remind_after
-            .expect("a failed install defers the next prompt rather than retiring it");
-        assert!(due > now_secs());
-        state.remind_after = Some(now_secs().saturating_sub(1));
-        assert!(should_prompt(&state, "27.0.0"));
-        assert!(!outcome_path.exists(), "the outcome is consumed once");
-
-        // A later launch finds no file and changes nothing.
-        absorb_update_outcome_at_launch();
-        assert_eq!(
-            UpdateState::load()
-                .last_failure
-                .as_ref()
-                .map(|f| &f.version),
-            Some(&"27.0.0".to_string())
-        );
-
-        // A success retires the failure recorded for that same version. The
-        // two name the running version here because the crate version is the
-        // only "current" a test can have.
-        tty7_common::config::write_json(
-            &outcome_path,
-            &UpdateOutcome {
-                version: current_version().to_string(),
-                ok: false,
-                detail: Some("first attempt failed".into()),
-            },
-            false,
-        )
-        .unwrap();
-        absorb_update_outcome_at_launch();
-        assert_eq!(
-            UpdateState::load()
-                .last_failure
-                .as_ref()
-                .map(|f| &f.version),
-            Some(&current_version().to_string())
-        );
-        tty7_common::config::write_json(
-            &outcome_path,
-            &UpdateOutcome {
-                version: current_version().to_string(),
-                ok: true,
-                detail: None,
-            },
-            false,
-        )
-        .unwrap();
-        absorb_update_outcome_at_launch();
-        assert_eq!(UpdateState::load().last_failure, None);
-        assert!(!outcome_path.exists());
-
-        // A success naming some other version is stale (a hand-installed
-        // rollback in between): dropped, never shown.
-        tty7_common::config::write_json(
-            &outcome_path,
-            &UpdateOutcome {
-                version: "99.0.0".into(),
-                ok: true,
-                detail: None,
-            },
-            false,
-        )
-        .unwrap();
-        absorb_update_outcome_at_launch();
-        assert_eq!(UpdateState::load().last_failure, None);
-
-        // Garbage is an outcome too: a failure with an odd detail beats
-        // silence about an attempt that definitely ran.
-        std::fs::write(&outcome_path, b"not json").unwrap();
-        absorb_update_outcome_at_launch();
-        let state = UpdateState::load();
-        assert!(
-            state
-                .last_failure
-                .as_ref()
-                .is_some_and(|failure| failure.detail.contains("could not be read")),
-            "{:?}",
-            state.last_failure
-        );
-        assert!(!outcome_path.exists());
-
-        let _ = std::fs::remove_file(&state_path);
-    }
 
     #[test]
     fn only_our_own_staging_directories_are_swept() {
@@ -3796,25 +2182,6 @@ mod tests {
         assert!(!is_stage_name("tty7.app"));
         assert!(!is_stage_name(".Trash"));
         assert!(!is_stage_name("tty7-update"));
-    }
-
-    #[test]
-    fn a_staged_plan_supplies_a_fresh_parent_pid() {
-        let prepared = PreparedUpdate {
-            updater: PathBuf::from("/tmp/tty7-updater"),
-            command: "install".into(),
-            rest: vec![PathBuf::from("/tmp/stage/tty7.zip")],
-
-            stage: PathBuf::from("/tmp/stage"),
-            needs_elevation: false,
-            expected_sha256: None,
-        };
-        let args = prepared.args();
-        assert_eq!(args[0], PathBuf::from("install"));
-        // The pid is the one argument that cannot be persisted: a plan written
-        // today names a process that is gone by the time it runs.
-        assert_eq!(args[1], PathBuf::from(std::process::id().to_string()));
-        assert_eq!(args[2], PathBuf::from("/tmp/stage/tty7.zip"));
     }
 
     #[cfg(target_os = "windows")]
@@ -3868,12 +2235,12 @@ mod tests {
 
     #[cfg(target_os = "windows")]
     #[test]
-    fn an_all_users_inno_install_is_never_updated_in_place() {
+    fn an_all_users_inno_install_requires_elevation() {
         let all_users = PathBuf::from(r"C:\Program Files\tty7");
         let per_user = PathBuf::from(r"C:\Users\someone\AppData\Local\Programs\tty7");
 
         // The machine-hive entry names this directory: elevation would be
-        // required, so tty7 declines however writable the directory looks.
+        // required even when the directory is writable.
         assert!(windows_inno_needs_elevation_for(
             Some(&all_users),
             &all_users,
@@ -3921,14 +2288,6 @@ mod tests {
             windows_layout_updatability(&layout),
             WindowsUpdatability::Updatable
         );
-
-        assert_eq!(
-            select_release_asset_for(Err(UpdateInstallHint::WindowsAllUsersInstall), &[]).reason,
-            Some(UpdateInstallHint::WindowsAllUsersInstall)
-        );
-        let hint = UpdateInstallHint::WindowsAllUsersInstall.english();
-        assert!(hint.contains("all users"), "{hint}");
-        assert!(hint.contains("release page"), "{hint}");
     }
 
     #[cfg(target_os = "windows")]
@@ -3966,194 +2325,5 @@ mod tests {
             "the installed all-users path {} was not recognised",
             path.display()
         );
-    }
-
-    /// A plan persisted by a build from before the tail-argument protocol
-    /// cannot be carried out by its own staged helper: it relied on the
-    /// environment, which an elevated child never inherits (#504). The plan
-    /// version is what quietly drops those plans at the next launch instead
-    /// of failing weirdly against a helper that does not understand its
-    /// arguments.
-    #[test]
-    fn a_plan_from_another_protocol_version_is_not_usable() {
-        let root = tempfile::tempdir().unwrap();
-        let updater = root.path().join("tty7-updater");
-        std::fs::write(&updater, b"test updater").unwrap();
-        let stage = root.path().join("stage");
-        std::fs::create_dir(&stage).unwrap();
-
-        let plan = |plan_version| PendingUpdate {
-            version: "27.0.0".into(),
-            apply_on_launch: true,
-            plan_version,
-            updater: updater.clone(),
-            command: "install".into(),
-            rest: vec![stage.join("tty7.zip")],
-
-            stage: stage.clone(),
-            needs_elevation: false,
-            expected_sha256: None,
-        };
-        assert!(plan(PLAN_VERSION).is_usable());
-        // Plans written before the field existed deserialize it as 0.
-        assert!(!plan(0).is_usable());
-        assert!(!plan(PLAN_VERSION + 1).is_usable());
-    }
-
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn an_elevation_capable_updater_is_recognised_by_its_own_answer() {
-        assert!(capabilities_cover_elevation(
-            b"elevated-stage\ninstall-elevated\nrelaunch-watcher\n"
-        ));
-        // Order and unrelated tokens are the updater's business.
-        assert!(capabilities_cover_elevation(
-            b"install\nrelaunch-watcher\nelevated-stage\ninstall-elevated\n"
-        ));
-        // An old updater exits with a usage error: no tokens, no chain, and
-        // the install falls back to pointing at the release page.
-        assert!(!capabilities_cover_elevation(
-            b"usage: tty7-updater <command> [args]"
-        ));
-        assert!(!capabilities_cover_elevation(b""));
-        // Two of the three verbs is not the chain.
-        assert!(!capabilities_cover_elevation(
-            b"elevated-stage\ninstall-elevated\n"
-        ));
-    }
-
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn an_elevated_plan_names_every_piece_the_chain_needs() {
-        let digest = "ab".repeat(32);
-        let stage = PathBuf::from(r"C:\Users\someone\AppData\Local\Temp\tty7-update-x");
-        let plan = |needs_elevation, expected_sha256: Option<&str>| PendingUpdate {
-            version: "27.0.0".into(),
-            apply_on_launch: false,
-            plan_version: PLAN_VERSION,
-            updater: stage.join("tty7-updater.exe"),
-            command: "install".into(),
-            // The order `prepare_windows_update` pushes: installer, checksums,
-            // asset name, install dir, version, log, stage.
-            rest: vec![
-                stage.join("tty7-27.0.0-windows-x86_64-setup.exe"),
-                stage.join("checksums.txt"),
-                PathBuf::from("tty7-27.0.0-windows-x86_64-setup.exe"),
-                PathBuf::from(r"C:\Program Files\tty7"),
-                PathBuf::from("27.0.0"),
-                stage.join("update.log"),
-                stage.clone(),
-            ],
-
-            stage: stage.clone(),
-            needs_elevation,
-            expected_sha256: expected_sha256.map(str::to_string),
-        };
-
-        let parts = plan(true, Some(&digest))
-            .elevated_parts()
-            .expect("a complete elevated plan yields its parts");
-        assert_eq!(
-            parts.installer,
-            stage.join("tty7-27.0.0-windows-x86_64-setup.exe")
-        );
-        assert_eq!(parts.asset_name, "tty7-27.0.0-windows-x86_64-setup.exe");
-        assert_eq!(parts.install_dir, PathBuf::from(r"C:\Program Files\tty7"));
-        assert_eq!(parts.version, "27.0.0");
-        assert_eq!(parts.expected_sha256, digest);
-
-        // Not flagged, or flagged but missing the digest that anchors the
-        // chain's trust, is not an elevated plan at all.
-        assert!(plan(false, Some(&digest)).elevated_parts().is_none());
-        assert!(plan(true, None).elevated_parts().is_none());
-        let mut short = plan(true, Some(&digest));
-        short.rest.truncate(6);
-        assert!(short.elevated_parts().is_none());
-    }
-
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn the_elevated_command_line_quotes_every_argument() {
-        let parts = ElevatedPlanParts {
-            installer: PathBuf::from(r"C:\Users\some one\stage\setup.exe"),
-            asset_name: "tty7-27.0.0-windows-x86_64-setup.exe".into(),
-            install_dir: PathBuf::from(r"C:\Program Files\tty7"),
-            version: "27.0.0".into(),
-            log: PathBuf::from(r"C:\Users\some one\stage\update.log"),
-            stage: PathBuf::from(r"C:\Users\some one\stage"),
-            expected_sha256: "ab".repeat(32),
-        };
-        let line = elevated_stage_arguments(
-            &parts,
-            Path::new(r"C:\Users\some one\.config\tty7\update-elevation.status"),
-            Path::new(r"C:\Users\some one\.config\tty7\update-outcome.json"),
-        )
-        .into_string()
-        .expect("the test paths are valid Unicode");
-
-        assert!(line.starts_with("\"elevated-stage\" "), "{line}");
-        assert!(
-            line.contains(&format!("\"{}\"", std::process::id())),
-            "{line}"
-        );
-        // A space in a path must never reach the CRT splitter unquoted.
-        assert!(line.contains(r#""C:\Program Files\tty7""#), "{line}");
-        assert!(
-            line.contains(r#""C:\Users\some one\stage\setup.exe""#),
-            "{line}"
-        );
-        assert!(
-            line.contains(&format!(
-                "\"--expected-sha256\" \"{}\"",
-                parts.expected_sha256
-            )),
-            "{line}"
-        );
-        assert!(
-            line.contains(
-                r#""--status-file" "C:\Users\some one\.config\tty7\update-elevation.status""#
-            ),
-            "{line}"
-        );
-
-        assert!(
-            line.contains(
-                r#""--result-file" "C:\Users\some one\.config\tty7\update-outcome.json""#
-            ),
-            "{line}"
-        );
-    }
-
-    /// The CRT splitter the elevated helper is parsed by treats a backslash
-    /// as an escape only in front of a quote — so a config directory ending
-    /// in one would otherwise escape its own closing quote and eat every
-    /// argument after it, including `--result-file`, which is the file the
-    /// watcher waits on.
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn a_trailing_backslash_does_not_escape_its_own_closing_quote() {
-        let quote = |value: &str| {
-            let mut line = std::ffi::OsString::new();
-            push_quoted(&mut line, std::ffi::OsStr::new(value));
-            line.into_string().expect("valid Unicode in, valid out")
-        };
-
-        assert_eq!(
-            quote(r"C:\Program Files\tty7"),
-            r#""C:\Program Files\tty7""#
-        );
-        // Doubled only in front of the closing quote.
-        assert_eq!(quote(r"D:\tty7\"), r#""D:\tty7\\""#);
-        assert_eq!(quote(r"D:\tty7\\"), r#""D:\tty7\\\\""#);
-        // An embedded quote is escaped, and the run in front of it doubled.
-        assert_eq!(quote(r#"a"b"#), r#""a\"b""#);
-        assert_eq!(quote(r#"a\"b"#), r#""a\\\"b""#);
-        // Interior backslashes are literal: doubling them would rename paths.
-        assert_eq!(quote(r"a\b"), r#""a\b""#);
-
-        let mut line = std::ffi::OsString::new();
-        push_quoted(&mut line, std::ffi::OsStr::new("one"));
-        push_quoted(&mut line, std::ffi::OsStr::new("two"));
-        assert_eq!(line.into_string().unwrap(), r#""one" "two""#);
     }
 }

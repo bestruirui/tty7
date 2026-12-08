@@ -308,19 +308,10 @@ Streams server events until interrupted, one per line — pane exits, agent
 status changes, workspace preemption, layout deltas. `--json` makes it NDJSON.
 Blocks forever; run it with a timeout or in the background.
 
-### `tty7 status`
-Same as `server status`: pid, uptime, pane count, dialect versions, build,
-socket path. JSON is the `ServerStatus` object itself (`pid`, `uptime_secs`,
-`panes`, `control_version`, `protocol_version`, `build`, `socket`).
-
 ### `tty7 doctor`
-The install check: the three env vars, whether the server answers, whether its
-control/protocol versions match this binary, pid/uptime/panes, how many machine
-links exist, and where each agent's status hooks stand. Adds a note when you are
-not inside a tty7 shell.
-JSON: `{"context":{"workspace","pane"},"server":{"reachable","dialect_ok","build","status","routes"},"hooks":{"installed","outdated","not_installed"}}`
-— the context fields are booleans, not values; each `hooks` field is a list of
-agent slugs.
+Shows the server version and API version, followed by the status and configuration
+path of each agent hook. With `--json`, the report also includes installed agents
+and the current pane and workspace IDs.
 
 The hooks row is what explains an agent that never moves: without hooks it
 reports no status, so `tty7 agents` shows it frozen and `tty7 wait` only ever
@@ -426,7 +417,6 @@ managed from the GUI's connection manager.
 
 | Command | Effect |
 |---|---|
-| `server status` | same as `tty7 status` |
 | `server logs` | tail the server log; prints the path, and says so when logging was never enabled (`TTY7_LOG=info` before the server starts) |
 
 Do not run `start`, `stop` or `restart` on your own initiative. They change or

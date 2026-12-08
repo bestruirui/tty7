@@ -31,16 +31,10 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsReplace => "替换",
         L10nKey::SettingsNoActionsMatch => "没有与“{query}”匹配的操作",
         L10nKey::SettingsSearchShortcuts => "搜索操作或按键",
-        L10nKey::SettingsHostsDesc => "最近使用的主机。搜索可找到任意已保存的主机。",
         L10nKey::SettingsAddHost => "添加主机",
         L10nKey::SettingsNoHostsMatch => "没有与“{query}”匹配的主机",
-        L10nKey::SettingsHostsFromFiles => "{count} 台主机，来自 {files} 个来源",
-        L10nKey::SettingsMoreHosts => "还有 {count} 台主机",
-        L10nKey::SettingsShowRecentOnly => "只显示最近",
         L10nKey::SettingsShowAll => "显示全部",
         L10nKey::SettingsUnsaved => "未保存",
-        L10nKey::SettingsNever => "从未",
-        L10nKey::SettingsConnectInNewTab => "在新标签页中连接",
         L10nKey::SettingsCopied => "已复制",
         L10nKey::SettingsNavMobile => "手机",
         L10nKey::SettingsMobileAccess => "允许手机访问",
@@ -79,6 +73,10 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsStoredInTty7 => "保存在 tty7 设置中",
         L10nKey::SettingsClickAgainToRemove => "再次点击以删除",
         L10nKey::SettingsRemoveHost => "删除主机",
+        L10nKey::SshTestConnection => "测试连接",
+        L10nKey::SshTestingConnection => "测试中…",
+        L10nKey::SshConnectionTestPassed => "连接成功",
+        L10nKey::SshConnectionTestFailed => "连接失败：{error}",
         L10nKey::SettingsEditHost => "编辑",
         L10nKey::SettingsLive => "已连接",
         L10nKey::SettingsPressKeysShort => "按下按键…",
@@ -118,8 +116,6 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SearchTheme => "搜索…",
         L10nKey::SearchWorkspacesAndMachines => "搜索工作区、标签页和机器…",
         L10nKey::SearchFind => "查找…",
-        L10nKey::SearchMatchCase => "区分大小写",
-        L10nKey::SearchUseRegex => "使用正则表达式",
         L10nKey::HomeNewTab => "新标签页",
         L10nKey::HomeReopenClosedTab => "重新打开已关闭的标签页",
         L10nKey::HomeSwitchWorkspace => "切换工作区…",
@@ -171,7 +167,9 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::Connect => "连接",
         L10nKey::Download => "下载",
         L10nKey::Link => "关联",
-        L10nKey::SettingsThemeIntroTitle => "主题",
+        L10nKey::SettingsThemeIntroTitle => "应用配色",
+        L10nKey::SettingsTerminalPalette => "终端配色",
+        L10nKey::SettingsTerminalPaletteDesc => "应用到当前主机的所有终端。",
         L10nKey::SettingsFontSize => "终端字号",
         L10nKey::SettingsFontSizeDesc => "终端文字大小（磅）。",
         L10nKey::SettingsUiFontSize => "界面字号",
@@ -193,8 +191,6 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsCursor => "光标",
         L10nKey::SettingsCursorShape => "光标形状",
         L10nKey::SettingsCursorShapeDesc => "终端光标的绘制方式。",
-        L10nKey::SettingsPromptCursorShape => "提示符光标形状",
-        L10nKey::SettingsPromptCursorShapeDesc => "shell 提示符处的光标。",
         L10nKey::SettingsCursorBlink => "光标闪烁",
         L10nKey::SettingsCursorBlinkDesc => "终端获得焦点时让光标闪烁。",
         L10nKey::SettingsLanguage => "语言",
@@ -259,14 +255,11 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsDuplicateToEdit => "复制以编辑",
         L10nKey::SettingsHosts => "主机",
         L10nKey::SettingsNothingMatches => "没有匹配 {query} 的内容。",
-        L10nKey::SettingsInTty7 => "tty7 设置",
-        L10nKey::SettingsImportFromSshConfig => "从 ~/.ssh/config 导入",
+        L10nKey::SettingsImportFromSshConfig => "导入 SSH 配置和主机密钥",
         L10nKey::SettingsNoHostsYet => "还没有主机",
         L10nKey::SettingsImportUnreadable => "无法读取 {path}——没有导入任何内容。",
         L10nKey::SettingsImportNoHosts => "{path} 中没有可导入的主机——只有通配符或 Match 规则。",
-        L10nKey::SettingsImportSummary => {
-            "新增 {count} 个主机——更新 {updated} 个，{unchanged} 个已是最新"
-        }
+        L10nKey::SettingsImportSummary => "新增 {count} 个主机——跳过 {skipped} 个已有主机",
         L10nKey::SettingsImportIgnored => {
             "有 {count} 个选项在 tty7 中没有对应设置，仍留在文件里：{options}"
         }
@@ -276,7 +269,7 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsSecurityIntro => "主机可以在自己的高级选项中覆盖这些设置。",
         L10nKey::SettingsVerifyHostKeys => "校验主机密钥",
         L10nKey::SettingsVerifyHostKeysDesc => {
-            "连接前对照 known_hosts 校验服务器密钥。关闭后无法察觉仿冒的服务器。"
+            "连接前对照 tty7 保存的主机密钥校验服务器身份。关闭后无法察觉仿冒的服务器。"
         }
         L10nKey::WarnBeforeClosing => "关闭前警告",
         L10nKey::SettingsWarnBeforeClosingDesc => "关闭有活动 SSH 会话的标签页前确认。",
@@ -300,7 +293,6 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsProxyPortInvalid => "端口必须在 1-65535 之间——只写主机则使用默认端口。",
         L10nKey::SettingsDefault => "默认",
         L10nKey::SettingsShell => "Shell",
-        L10nKey::SettingsShellIntro => "新终端启动的程序，留空则使用{default}。",
         L10nKey::SettingsProgram => "Shell 程序",
         L10nKey::SettingsProgramDesc => "PATH 中的命令名或绝对路径，如 zsh、fish。",
         L10nKey::SettingsArguments => "Shell 参数",
@@ -355,8 +347,6 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsBellModeAudible => "声音",
         L10nKey::SettingsBellModeBoth => "闪烁 + 声音",
         L10nKey::SettingsSelectionClipboard => "选择与剪贴板",
-        L10nKey::SettingsSmartSelection => "智能选择",
-        L10nKey::SettingsSmartSelectionDesc => "双击选中完整的 URL、路径、邮箱或括号对。",
         L10nKey::SettingsCopyOnSelect => "选中即复制",
         L10nKey::SettingsCopyOnSelectDesc => {
             if cfg!(target_os = "macos") {
@@ -410,9 +400,7 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::ConfirmCloseWhenBusy => "有程序在运行时",
         L10nKey::ConfirmCloseAlways => "总是",
         L10nKey::SettingsSidebarGrouping => "自动分组",
-        L10nKey::SettingsSidebarGroupingDesc => {
-            "未固定的标签页按 git 仓库分组，SSH 标签页按主机分组。"
-        }
+        L10nKey::SettingsSidebarGroupingDesc => "未固定的标签页按 git 仓库分组。",
         L10nKey::SettingsNotifications => "通知",
         L10nKey::SettingsNotifyOnCommandFinish => "命令完成时通知",
         L10nKey::SettingsNotifyOnCommandFinishDesc => "较长的前台命令完成后发出桌面提醒。",
@@ -438,9 +426,7 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
             "为长时间工作打造的终端工作台。会话不随窗口关闭而结束，远程主机用起来和本地一样，编程 agent 的状态直接显示在侧栏里。"
         }
         L10nKey::SettingsDefaultTerminal => "默认终端",
-        L10nKey::SettingsDefaultTerminalDesc => {
-            "用 tty7 打开 Unix 可执行文件、SSH 链接和 man 页面。"
-        }
+        L10nKey::SettingsDefaultTerminalDesc => "用 tty7 打开 Unix 可执行文件和 man 页面。",
         L10nKey::SettingsDefaultTerminalSet => "设为默认终端",
         L10nKey::SettingsDefaultTerminalSetSuccess => {
             "tty7 已成为受支持终端文件和链接的默认处理程序。"
@@ -468,11 +454,7 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsUpdateDiscard => "丢弃",
         L10nKey::SettingsAutoDownload => "后台下载更新",
         L10nKey::SettingsAutoDownloadDesc => "后台下载新版本，安装时只需重启；不会未经确认就安装。",
-        L10nKey::SettingsUpdateChannel => "更新通道",
-        L10nKey::SettingsUpdateChannelDesc => "Nightly 每晚从最新代码构建，未经发布测试。",
-        L10nKey::SettingsUpdateChannelStable => "稳定版",
-        L10nKey::SettingsUpdateChannelNightly => "每夜构建",
-        L10nKey::SettingsDaemonStale => "tty7 server 仍运行在 {build}。",
+        L10nKey::SettingsDaemonStale => "tty7 server 仍运行在 {version}。",
         L10nKey::SettingsDaemonStaleDesc => {
             "tty7 已更新，但窗格仍跑在旧版 server 上。重启后换用新版，窗格中运行的进程会全部结束。"
         }
@@ -505,9 +487,6 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsUpdateUnsupportedWindows => {
             "当前副本不是可识别的 Inno Setup 安装版或便携 ZIP 版，无法自我更新。请打开发布页面手动更新。"
         }
-        L10nKey::SettingsUpdateWindowsAllUsers => {
-            "tty7 是为所有用户安装的，替换需要管理员权限，而 tty7 不会自行提权。请打开发布页面，自行运行安装程序更新。"
-        }
         L10nKey::SettingsUpdateUnsupportedPlatform => "此平台不支持自动安装，请打开发布页面。",
         L10nKey::SettingsUpdateMissingPackage => {
             "该版本没有适用于当前安装的 {name} 包。请打开发布页面选择其他包。"
@@ -535,7 +514,6 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsAgentPi => "Pi",
         L10nKey::SettingsAgentGrokBuild => "Grok Build",
         L10nKey::SettingsAgentOhMyPi => "Oh My Pi",
-        L10nKey::SettingsAgentGemini => "Gemini",
         L10nKey::SettingsAgentDroid => "Droid",
         L10nKey::SettingsAgentQwenCode => "Qwen Code",
         L10nKey::SettingsAgentGoose => "Goose",
@@ -544,11 +522,7 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsAgentCrush => "Crush",
         L10nKey::SettingsAgentCodeBuddy => "CodeBuddy",
         L10nKey::SettingsAgentCursorCli => "Cursor CLI",
-        L10nKey::SettingsAgentPrimeAgent => "Prime Agent",
         L10nKey::SettingsAgentAntigravity => "Antigravity",
-        L10nKey::SettingsAgentEmpryo => "Empryo",
-        L10nKey::SettingsAgentJcode => "jcode",
-        L10nKey::SettingsAgentMuse => "Muse Code",
         L10nKey::SettingsAgentQoderCn => "Qoder CN CLI",
         L10nKey::SettingsSearchAboutKeywords => {
             "关于 版本 许可证 致谢 构建 更新 检查 github about version license credits update"
@@ -596,9 +570,6 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsSearchCursorShapeKeywords => {
             "光标形状 光标 块 竖线 下划线 cursor shape caret block bar underline beam"
         }
-        L10nKey::SettingsSearchPromptCursorShapeKeywords => {
-            "提示符 光标形状 光标 块 竖线 下划线 prompt cursor shape caret block bar underline beam"
-        }
         L10nKey::SettingsSearchCustomThemesKeywords => {
             "自定义主题 复制 编辑 颜色 文件夹 背景图片 壁纸 yaml 导入 theme custom edit duplicate colors import background image wallpaper"
         }
@@ -639,7 +610,7 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
             "输入时隐藏鼠标 隐藏鼠标 指针 自动隐藏 hide mouse typing cursor pointer autohide"
         }
         L10nKey::SettingsSearchHostsKeywords => {
-            "主机 SSH 连接 保存 主机配置 配置文件 导入 ssh_config 管理 添加 编辑 快速连接 hosts ssh profile import connect"
+            "主机 SSH 连接 保存 主机配置 配置文件 导入 ssh_config 管理 添加 编辑 hosts ssh profile import connect"
         }
         L10nKey::SettingsSearchItalicFontKeywords => "斜体 字体样式 italic oblique typeface",
         L10nKey::SettingsSearchKeybindingsKeywords => {
@@ -676,9 +647,6 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsSearchOhMyPiKeywords => {
             "Oh My Pi agent 集成 扩展 安装 omp oh my pi agent integration extension install"
         }
-        L10nKey::SettingsSearchGeminiKeywords => {
-            "Gemini agent 集成 钩子 安装 gemini google agent integration hooks install"
-        }
         L10nKey::SettingsSearchDroidKeywords => {
             "Droid agent 集成 钩子 安装 droid factory agent integration hooks install"
         }
@@ -699,12 +667,6 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsSearchCursorCliKeywords => {
             "Cursor CLI agent 集成 钩子 安装 cursor cursor-agent"
         }
-        L10nKey::SettingsSearchPrimeAgentKeywords => {
-            "Prime Agent agent 集成 扩展 安装 prime prime-agent primeintellect"
-        }
-        L10nKey::SettingsSearchEmpryoKeywords => "Empryo agent 集成 钩子 安装 empryo",
-        L10nKey::SettingsSearchJcodeKeywords => "jcode agent 集成 钩子 安装 jcode",
-        L10nKey::SettingsSearchMuseKeywords => "Muse Code agent 集成 钩子 插件 安装 muse meta",
         L10nKey::SettingsSearchAntigravityKeywords => {
             "Antigravity agent 集成 钩子 安装 antigravity agy google"
         }
@@ -732,9 +694,6 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsSearchSmoothScrollKeywords => {
             "平滑滚动 动画 缓动 滚轮 触控板 smooth animation ease wheel trackpad scrolling"
         }
-        L10nKey::SettingsSearchUpdateChannelKeywords => {
-            "更新通道 稳定版 每夜构建 预发布 版本 update channel stable nightly release"
-        }
         L10nKey::SettingsSearchCheckUpdatesOnLaunchKeywords => {
             "启动时检查更新 自动 检查 启动 update check launch startup automatic"
         }
@@ -749,9 +708,6 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         }
         L10nKey::SettingsSearchSidebarGroupingKeywords => {
             "自动分组 标签页 分组 仓库 git ssh 主机 固定 未分组 侧栏 sidebar auto grouping tabs repo repository pinned pin host ungrouped"
-        }
-        L10nKey::SettingsSearchSmartSelectionKeywords => {
-            "智能选择 双击 选择 单词 URL 路径 邮箱 括号 smart selection double click"
         }
         L10nKey::SettingsSearchStartInKeywords => {
             "起始目录 工作目录 启动目录 主目录 继承 自定义 cwd working directory start home inherit custom"
@@ -831,8 +787,6 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::PanelAgentWorking => "进行中",
         L10nKey::PanelAgentWaiting => "等待中",
         L10nKey::PanelAgentDone => "已完成",
-        L10nKey::PanelRevealInFinder => "在访达中显示",
-        L10nKey::PanelOpenFolder => "打开文件夹",
         L10nKey::PanelOpenInBrowser => "在浏览器中打开",
         L10nKey::WindowStop => "停止",
         L10nKey::WindowDelete => "删除",
@@ -906,11 +860,11 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::RemoteMismatchReplaceServer => "更新 server",
         L10nKey::RemoteMismatchDowngradeServer => "替换 server",
         L10nKey::RemoteServerOutdated => {
-            "{machine} 上的 tty7 server 太旧（{build}），当前这份 tty7 连不上它。\
+            "{machine} 上的 tty7 server 太旧（{version}），当前这份 tty7 连不上它。\
              更新它才能连接。"
         }
         L10nKey::RemoteServerTooNew => {
-            "{machine} 上的 tty7 server（{build}）比当前这份 tty7 还新。\
+            "{machine} 上的 tty7 server（{version}）比当前这份 tty7 还新。\
              请更新本机的 tty7，或把那边的 server 替换成匹配的版本。"
         }
         L10nKey::RemoteDaemonStartFailed => "无法启动 tty7 本地 server：{error}",
@@ -932,7 +886,6 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SwitcherOffline => "离线",
         L10nKey::SwitcherDisconnect => "断开连接",
         L10nKey::SwitcherEditHost => "编辑主机…",
-        L10nKey::SwitcherSaveAsHost => "保存为 SSH 主机…",
         L10nKey::SwitcherOpenInNewWindow => "在新窗口中打开",
         L10nKey::SwitcherRename => "重命名…",
         L10nKey::SwitcherPickAWorkspace => "选一个工作区查看它的标签页。",
@@ -1031,24 +984,6 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::CmdEnterFullScreen => "进入全屏",
         L10nKey::CmdClearScrollback => "清除回滚内容",
         L10nKey::CmdFindInTerminal => "在终端中查找…",
-        L10nKey::CmdToggleComposer => "切换消息输入框",
-        L10nKey::ComposerModeDefault => "编辑前询问",
-        L10nKey::ComposerModeAcceptEdits => "自动接受编辑",
-        L10nKey::ComposerModePlan => "计划模式",
-        L10nKey::ComposerModeBypass => "跳过权限确认",
-        L10nKey::ComposerModeAuto => "自动模式",
-        L10nKey::ComposerModeTip => "权限模式  ·  Shift+Tab 切换",
-        L10nKey::ComposerModel => "模型",
-        L10nKey::ComposerModelTip => "切换模型",
-        L10nKey::ComposerModelDefault => "默认（推荐）",
-        L10nKey::ComposerEffort => "推理强度",
-        L10nKey::ComposerEffortTip => "推理强度  ·  点击切换",
-        L10nKey::ComposerPlaceholder => "给 {agent} 发消息   ·   @ 文件   / 命令",
-        L10nKey::ComposerPlaceholderFiles => "给 {agent} 发消息   ·   @ 文件",
-        L10nKey::ComposerSendTip => "发送（Enter）  ·  Shift+Enter 换行",
-        L10nKey::ComposerAttach => "附加文件或图片",
-        L10nKey::ComposerMenuCommands => "命令",
-        L10nKey::ComposerAgentAsking => "{agent} 正在等你回答，请先在终端里回答再发送。",
         L10nKey::CmdFindNext => "查找下一个",
         L10nKey::CmdFindPrevious => "查找上一个",
         L10nKey::CmdCopy => "复制",
@@ -1067,7 +1002,7 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::AppRestartServerTitle => "重启 tty7 server？",
         L10nKey::AppRestartServerFailed => "无法重启 tty7 server：{error}",
         L10nKey::AppRestartServerMismatchDetail => {
-            "tty7 server 的协议为 {protocol}（构建 v{build}），此应用为 {ours}，无法获取标签页。\n\n退出：什么都不变，tty7 server 和 shell 继续运行。\n重启：标签页会以全新的 shell 恢复，当前运行的程序会被终止。"
+            "tty7 server 的协议为 {protocol}（版本 {version}），此应用为 {ours}，无法获取标签页。\n\n退出：什么都不变，tty7 server 和 shell 继续运行。\n重启：标签页会以全新的 shell 恢复，当前运行的程序会被终止。"
         }
         L10nKey::AppRestartServerDialectDetail => {
             "tty7 server 的控制协议版本为 v{dialect}（构建 v{build}），此应用为 v{ours}，版本不匹配，每个窗口都会打开为空。\n\n退出：什么都不变，tty7 server 和 shell 继续运行。\n重启：标签页会以全新的 shell 恢复，当前运行的程序会被终止。"
@@ -1102,7 +1037,6 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::AppNoAgentOnPath => "在当前机器的 PATH 中未找到编码 agent",
 
         L10nKey::AppPlaceholderDescription => "描述",
-        L10nKey::AppPlaceholderLoginShell => "登录 shell",
         L10nKey::AppPlaceholderNone => "无",
         L10nKey::AppThemeColorBackground => "背景",
         L10nKey::AppThemeColorForeground => "前景",
@@ -1151,14 +1085,7 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsFontDefault => "默认（匹配主字体）",
         L10nKey::SettingsUiFontDefault => "默认（系统界面字体）",
         L10nKey::ForwardDescriptionPlaceholder => "用途说明",
-        L10nKey::SettingsShellDefaultLoginShell => "你的登录 shell",
         L10nKey::Replace => "覆盖",
-        L10nKey::SettingsDaemonStaleDescInPlace => {
-            "tty7 已更新。server 可原地替换，shell 不受影响。"
-        }
-        L10nKey::AppRestartServerBodyInPlace => {
-            "tty7 server 会原地更新到当前版本：shell 继续运行，窗口稍后自动重连。"
-        }
         L10nKey::PaneRestoredScreenBanner => {
             "已恢复的画面：下面是新的 shell，上面的内容都已不在运行"
         }
@@ -1170,7 +1097,6 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::CursorShapeBlock => "块状",
         L10nKey::CursorShapeBar => "竖线",
         L10nKey::CursorShapeUnderline => "下划线",
-        L10nKey::PromptCursorShapeFollow => "跟随",
         L10nKey::CmdUpdateRemoteServer => "更新“{machine}”上的 tty7 server…",
         L10nKey::CmdUpdateRemoteServerSubtitle => {
             "在那台机器上重新安装当前版本的 server；结束其上所有会话"
@@ -1249,8 +1175,6 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::TabTooltipShowDetailPanel => "显示详情面板",
         L10nKey::TabTooltipZoomed => "窗格已缩放，其他窗格已隐藏",
         L10nKey::TabMenuLocalShells => "本地",
-        L10nKey::TabMenuAddHost => "添加 SSH 主机…",
-        L10nKey::TabMenuAllHosts => "所有 SSH 主机…",
         L10nKey::TabMenuSplitHint => "按住 {key} 可分屏打开",
         L10nKey::TabUnnamedShell => "终端 {n}",
         L10nKey::ShellDefault => "默认",
@@ -1274,13 +1198,6 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::TabContextMarkUnread => "标记为未读",
         // ---- The right panel's GitHub tab ----
         L10nKey::CmdCopyRaw => "原样复制",
-        L10nKey::SettingsSearchCopyJoinWrappedKeywords => {
-            "剪贴板 复制 折行 合并 clipboard copy wrap unwrap join lines claude raw"
-        }
-        L10nKey::SettingsCopyJoinWrapped => "复制时合并折行",
-        L10nKey::SettingsCopyJoinWrappedDesc => {
-            "在 Claude Code 窗格中，将 Claude 在窗格边缘折行的内容重新合并，段落粘贴为一行。⌘⌥C 或“原样复制”按显示内容复制"
-        }
     })
 }
 
@@ -1292,20 +1209,13 @@ pub fn translate_variant_zh(key: L10nKey, branch: &'static str) -> Option<&'stat
         (L10nKey::SettingsRestoreChanged, "zero") => "恢复修改",
         (L10nKey::SettingsRestoreChanged, "one") => "恢复 1 项修改",
         (L10nKey::SettingsRestoreChanged, "other") => "恢复 {count} 项修改",
-        (L10nKey::SettingsMoreHosts, "zero") => "没有更多主机",
-        (L10nKey::SettingsMoreHosts, "one") => "还有 1 台主机",
-        (L10nKey::SettingsMoreHosts, "other") => "还有 {count} 台主机",
         (L10nKey::SettingsMoreAgents, "zero") => "没有更多 Agent",
         (L10nKey::SettingsMoreAgents, "one") => "还有 1 个可用 Agent",
         (L10nKey::SettingsMoreAgents, "other") => "还有 {count} 个可用 Agent",
-        (L10nKey::SettingsImportSummary, "zero") => {
-            "没有新主机——更新 {updated} 个，{unchanged} 个已是最新"
-        }
-        (L10nKey::SettingsImportSummary, "one") => {
-            "新增 1 个主机——更新 {updated} 个，{unchanged} 个已是最新"
-        }
+        (L10nKey::SettingsImportSummary, "zero") => "没有新主机——跳过 {skipped} 个已有主机",
+        (L10nKey::SettingsImportSummary, "one") => "新增 1 个主机——跳过 {skipped} 个已有主机",
         (L10nKey::SettingsImportSummary, "other") => {
-            "新增 {count} 个主机——更新 {updated} 个，{unchanged} 个已是最新"
+            "新增 {count} 个主机——跳过 {skipped} 个已有主机"
         }
         (L10nKey::SettingsImportIgnored, "zero") => "文件里的每个选项在 tty7 中都有对应设置。",
         (L10nKey::SettingsImportIgnored, "one") => {

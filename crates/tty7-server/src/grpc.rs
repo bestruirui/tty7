@@ -1,17 +1,17 @@
 use crate::agent::{AgentExt, AgentStateExt};
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
+use tonic::codegen::http;
+use tonic::service::{InterceptorLayer, LayerExt};
 use tonic::{Request, Response, Status};
 use tty7_proto::v1::tty7_service_server::Tty7Service;
 use tty7_proto::v1::*;
 
-use crate::state::{Store, pane_ids, required_id, validate_groups};
-use crate::terminal::pane::{Terminal, validate_size};
+use crate::state::{Store, required_id, validate_groups};
+use crate::terminal::pane::{Terminal, set_cwd, validate_size};
 
 #[derive(Clone)]
 pub struct Service {
@@ -20,12 +20,8 @@ pub struct Service {
     pub auth: Arc<crate::auth::Auth>,
     pub terminals: Arc<Mutex<HashMap<String, Arc<Terminal>>>>,
     pub shutdown: watch::Sender<bool>,
-    pub info: ServerInfo,
-    pub socket: String,
-    pub started: Instant,
-    pub windows: Arc<Mutex<Vec<mpsc::Sender<Result<WindowRequest, Status>>>>>,
+    pub windows: Arc<Mutex<Vec<mpsc::Sender<Result<OpenWindowRequest, Status>>>>>,
     mobile_access: Arc<crate::mobile_access::MobileAccess>,
-    pub handoff: Arc<Mutex<Option<PathBuf>>>,
 }
 
 impl Service {
@@ -33,6 +29,26 @@ impl Service {
         let rpc = tty7_service_server::Tty7ServiceServer::new(self.clone())
             .max_decoding_message_size(64 * 1024 * 1024)
             .max_encoding_message_size(64 * 1024 * 1024);
+        let auth = self.auth.clone();
+        let rpc = tower::ServiceBuilder::new()
+            .map_request(|mut request: http::Request<tonic::body::Body>| {
+                let uri = request.uri().clone();
+                request.extensions_mut().insert(uri);
+                request
+            })
+            .layer(InterceptorLayer::new(move |mut request: Request<()>| {
+                if request
+                    .extensions_mut()
+                    .remove::<http::Uri>()
+                    .unwrap()
+                    .path()
+                    != "/tty7.v1.Tty7Service/Pair"
+                {
+                    auth.authorize(&request)?;
+                }
+                Ok(request)
+            }))
+            .named_layer(rpc);
         tonic::transport::Server::builder().add_service(rpc)
     }
 
@@ -40,19 +56,22 @@ impl Service {
         &self,
         saved: crate::saved::SavedPane,
         size: TerminalSize,
-        snapshot: TerminalSnapshot,
+        snapshot: Vec<u8>,
     ) -> Result<(Arc<Terminal>, mpsc::Receiver<TerminalEvent>, Option<String>), Status> {
         let state = self.store.snapshot().await;
         let restore_agent = state
-            .config
+            .settings
             .as_ref()
             .unwrap()
             .restore_agent_sessions
             .unwrap();
-        let tab = state
-            .tabs
-            .iter()
-            .find(|tab| pane_ids(tab.layout.as_ref().unwrap()).contains(&saved.id.as_str()));
+        let tab = state.tabs.iter().find(|tab| {
+            tab.layout
+                .as_ref()
+                .unwrap()
+                .pane_ids()
+                .contains(&saved.id.as_str())
+        });
         let workspace = tab
             .and_then(|tab| {
                 state
@@ -72,10 +91,10 @@ impl Service {
                 saved.id,
             )
             .await?;
-        terminal.live.lock().unwrap().restore(snapshot);
+        terminal.live.lock().unwrap().restore(snapshot)?;
         let resume = if restore_agent {
             saved.agent.and_then(|agent| {
-                let kind = agent.kind;
+                let kind = AgentKind::from_str_name(&agent.kind)?;
                 let shell = terminal.live.lock().unwrap().pane.shell.clone().unwrap();
                 kind.restore_command(
                     agent.session_id.as_deref()?,
@@ -99,36 +118,30 @@ impl Service {
         let mut started = Vec::new();
         let mut failed = Vec::new();
         let mut failure = None;
-        for pane_id in pane_ids(tab.layout.as_ref().unwrap()) {
-            if self.terminals.lock().unwrap().contains_key(pane_id) {
-                continue;
-            }
+        for pane_id in tab.layout.as_ref().unwrap().pane_ids() {
             let saved = self.store.saved_pane(pane_id).await.unwrap();
             let result = async {
                 let path =
-                    tty7_common::paths::config_path(&format!("scrollback/{pane_id}.json")).unwrap();
+                    tty7_common::paths::config_path(&format!("scrollback/{pane_id}.snap")).unwrap();
                 let snapshot = match tokio::fs::read(path).await {
-                    Ok(bytes) => serde_json::from_slice::<TerminalSnapshot>(&bytes)
-                        .map_err(|error| Status::internal(error.to_string()))?,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                        TerminalSnapshot::default()
-                    }
+                    Ok(bytes) => bytes,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
                     Err(error) => return Err(io_status(error)),
                 };
-                let size = snapshot
-                    .events
-                    .iter()
-                    .rev()
-                    .find_map(|event| match event.event.as_ref() {
-                        Some(terminal_replay_event::Event::Size(size)) => Some(size.clone()),
-                        _ => None,
-                    })
-                    .unwrap_or(TerminalSize {
-                        cols: Some(120),
-                        rows: Some(30),
-                        cell_w: 8,
-                        cell_h: 16,
-                    });
+                let (cols, rows) = if snapshot.is_empty() {
+                    (120, 30)
+                } else {
+                    tty7_ghostty::SnapshotDecoder::new(std::io::Cursor::new(snapshot.clone()))
+                        .and_then(|decoder| decoder.ready())
+                        .and_then(|terminal| terminal.size())
+                        .map_err(|error| Status::internal(error.to_string()))?
+                };
+                let size = validate_size(Some(TerminalSize {
+                    cols: Some(cols as u32),
+                    rows: Some(rows as u32),
+                    cell_w: 8,
+                    cell_h: 16,
+                }))?;
                 self.prepare_restore(saved, size, snapshot).await
             }
             .await;
@@ -191,37 +204,12 @@ impl Service {
 
     async fn start(
         &self,
-        mut start: PaneStart,
+        start: PaneStart,
         workspace: Option<String>,
         id: String,
     ) -> Result<(Arc<Terminal>, mpsc::Receiver<TerminalEvent>), Status> {
-        start.size = Some(validate_size(start.size)?);
-        if let Some(shell) = &start.shell {
-            if shell.program.as_deref().is_none_or(str::is_empty) {
-                return Err(Status::invalid_argument("shell program is required"));
-            }
-        }
-        let state = self.store.snapshot().await;
-        if let Some(workspace) = &workspace {
-            if !state
-                .workspaces
-                .iter()
-                .any(|value| value.id.as_ref() == Some(workspace))
-            {
-                return Err(Status::not_found("workspace not found"));
-            }
-        }
-        let config = state.config.unwrap();
-        let directory = working_directory(start.cwd.as_deref(), &config)?;
-        Terminal::spawn(
-            id,
-            start,
-            workspace,
-            config,
-            directory,
-            self.store.dark().await,
-        )
-        .await
+        let settings = self.store.snapshot().await.settings.unwrap();
+        Terminal::spawn(id, start, workspace, settings).await
     }
 
     async fn create_tab(
@@ -273,7 +261,7 @@ impl Service {
             tab_source::Source::Start(start) => {
                 let (terminal, output) = self
                     .start(
-                        start,
+                        validate_start(start)?,
                         Some(workspace.clone()),
                         uuid::Uuid::new_v4().to_string(),
                     )
@@ -295,10 +283,10 @@ impl Service {
                 if let Some(source) = data.tab_of(&pane_id) {
                     let source_id = source.id.clone().unwrap();
                     let layout = data.tab_mut(&source_id)?.layout.take().unwrap();
-                    let moving_first = pane_ids(&layout)[0] == pane_id;
+                    let moving_first = layout.pane_ids()[0] == pane_id;
                     if let Some(layout) = crate::state::remove_pane(layout, &pane_id) {
                         if moving_first {
-                            let group = crate::state::auto_group(data.pane(pane_ids(&layout)[0])?);
+                            let group = crate::state::auto_group(data.pane(layout.pane_ids()[0])?);
                             data.tab_mut(&source_id)?.auto_group = group;
                         }
                         data.tab_mut(&source_id)?.layout = Some(layout);
@@ -321,9 +309,8 @@ impl Service {
                     .iter_mut()
                     .find(|pane| pane.id.as_ref() == Some(&pane_id))
                     .ok_or_else(|| Status::not_found("terminal exited"))?;
-                if cwd.is_some() && cwd != pane.cwd {
-                    pane.cwd = cwd;
-                    pane.git = None;
+                if let Some(cwd) = cwd {
+                    set_cwd(pane, &cwd);
                 }
                 let pane = pane.clone();
                 let tab = Tab {
@@ -395,7 +382,13 @@ impl Service {
         let tab = state
             .tabs
             .iter()
-            .find(|tab| pane_ids(tab.layout.as_ref().unwrap()).contains(&id.as_str()))
+            .find(|tab| {
+                tab.layout
+                    .as_ref()
+                    .unwrap()
+                    .pane_ids()
+                    .contains(&id.as_str())
+            })
             .ok_or_else(|| Status::failed_precondition("pane does not belong to a tab"))?;
         let tab_id = tab.id.clone().unwrap();
         let workspace = state
@@ -405,9 +398,11 @@ impl Service {
             .unwrap()
             .id
             .clone();
-        let mut start = request
-            .start
-            .ok_or_else(|| Status::invalid_argument("start is required"))?;
+        let mut start = request.start.unwrap_or_default();
+        if start.size.is_none() {
+            start.size = Some(self.terminal(&id)?.live.lock().unwrap().size.clone());
+        }
+        let mut start = validate_start(start)?;
         if start.cwd.is_none() {
             start.cwd = source.cwd.clone();
         }
@@ -461,37 +456,29 @@ impl Service {
     fn refresh_git(&self, terminal: Arc<Terminal>) {
         let service = self.clone();
         tokio::spawn(async move {
-            let (cwd, remote) = {
-                let live = terminal.live.lock().unwrap();
-                (live.pane.cwd.clone(), live.pane.remote.clone())
-            };
+            let cwd = terminal.live.lock().unwrap().pane.cwd.clone();
             let Some(cwd) = cwd else {
                 return;
             };
             let query = cwd.clone();
-            let git = if remote.is_none() {
-                match tokio::task::spawn_blocking(move || {
-                    crate::git::query(std::path::Path::new(&query))
-                })
-                .await
-                {
-                    Ok(Ok(git)) => git,
-                    Ok(Err(error)) => {
-                        log::debug!("Git query failed: {error}");
-                        return;
-                    }
-                    Err(error) => {
-                        log::error!("Git query task failed: {error}");
-                        return;
-                    }
+            let git = match tokio::task::spawn_blocking(move || {
+                crate::git::query(std::path::Path::new(&query))
+            })
+            .await
+            {
+                Ok(Ok(git)) => git,
+                Ok(Err(error)) => {
+                    log::debug!("Git query failed: {error}");
+                    return;
                 }
-            } else {
-                None
+                Err(error) => {
+                    log::error!("Git query task failed: {error}");
+                    return;
+                }
             };
             let pane = {
                 let mut live = terminal.live.lock().unwrap();
-                if live.closed || live.pane.cwd.as_ref() != Some(&cwd) || live.pane.remote != remote
-                {
+                if live.closed || live.pane.cwd.as_ref() != Some(&cwd) {
                     return;
                 }
                 live.pane.git = git;
@@ -543,169 +530,130 @@ impl Service {
             .unwrap()
             .insert(terminal.id.clone(), terminal.clone());
         self.refresh_git(terminal.clone());
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        {
-            let service = self.clone();
-            let terminal = terminal.clone();
-            tokio::spawn(async move {
-                let mut ended = terminal.ended.subscribe();
-                loop {
-                    tokio::select! {
-                        _ = ended.wait_for(|ended| *ended) => return,
-                        _ = tokio::time::sleep(std::time::Duration::from_millis(500)) => {}
-                    }
-                    let query = terminal.clone();
-                    let Ok(Some(argv)) =
-                        tokio::task::spawn_blocking(move || query.foreground_argv()).await
-                    else {
-                        continue;
-                    };
-                    let config = service.store.snapshot().await.config.unwrap();
-                    let mut aliases = crate::agent::launch_aliases(&config.agent_launch);
-                    aliases.extend(config.agent_commands);
-                    let agent = AgentKind::detect_from_argv_with(&argv, &aliases);
-                    let remote = crate::terminal::process::parse_ssh_invocation(&argv);
-                    let update = {
-                        let mut live = terminal.live.lock().unwrap();
-                        if live.closed {
-                            return;
-                        }
-                        let before = live.pane.clone();
-                        if live.pane.remote != remote {
-                            live.pane.remote = remote.clone();
-                            live.pane.cwd = None;
-                            live.pane.git = None;
-                        }
-                        if remote.is_none() {
-                            crate::agent::set_detected(&mut live.pane, agent, argv);
-                        }
-                        (live.pane != before).then(|| live.pane.clone())
-                    };
-                    if let Some(pane) = update {
-                        if let Err(error) = service
-                            .store
-                            .edit(true, move |data| {
-                                data.update_pane(pane, false);
-                                Ok(())
-                            })
-                            .await
-                        {
-                            log::error!("process state update failed: {error}");
-                        }
-                        service.refresh_git(terminal.clone());
-                    }
-                }
-            });
-        }
         let service = self.clone();
         tokio::spawn(async move {
             while let Some(event) = output.recv().await {
-                let mut pending = std::collections::VecDeque::from([event]);
-                if let Some(terminal_event::Event::Output(bytes)) =
-                    pending.front().and_then(|event| event.event.as_ref())
                 {
-                    use crate::terminal::kitty_graphics::{Segment, Sniffed};
-                    let (segments, replies) = {
-                        let mut live = terminal.live.lock().unwrap();
-                        let local = live.pane.remote.is_none();
-                        live.graphics.set_local(local);
-                        let epoch = live.controller.map(|id| id.as_u64_pair().0);
-                        let allowed = live.allow_clipboard;
-                        live.clipboard.set_controller(epoch, allowed);
-                        let clipboard = match live.clipboard.sniff(bytes) {
-                            crate::terminal::clipboard::Sniffed::Plain(bytes) => {
-                                vec![crate::terminal::clipboard::Segment::Output(bytes.to_vec())]
-                            }
-                            crate::terminal::clipboard::Sniffed::Segments(segments) => segments,
-                        };
-                        let mut segments = Vec::new();
-                        let mut replies = Vec::new();
-                        for segment in clipboard {
-                            match segment {
-                                crate::terminal::clipboard::Segment::Output(bytes) => {
-                                    let graphics = match live.graphics.sniff(&bytes) {
-                                        Sniffed::Plain(bytes) => {
-                                            vec![Segment::Output(bytes.to_vec())]
-                                        }
-                                        Sniffed::Segments(segments) => segments,
-                                    };
-                                    for graphic in graphics {
-                                        match graphic {
-                                            Segment::Output(bytes) => {
-                                                segments.push(TerminalEvent {
-                                                    event: Some(terminal_event::Event::Output(
-                                                        bytes,
-                                                    )),
-                                                })
-                                            }
-                                            Segment::Image(image) => segments.push(TerminalEvent {
-                                                event: Some(terminal_event::Event::Image(image)),
-                                            }),
-                                            Segment::Delete(image) => {
-                                                segments.push(TerminalEvent {
-                                                    event: Some(
-                                                        terminal_event::Event::DeleteImage(image),
-                                                    ),
-                                                })
-                                            }
-                                            Segment::Query(reply) => replies.push(reply),
-                                            Segment::ImageFromMedium(medium) => {
-                                                if let Some(image) = medium.resolve() {
-                                                    segments.push(TerminalEvent {
-                                                        event: Some(terminal_event::Event::Image(
-                                                            image,
-                                                        )),
-                                                    });
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                crate::terminal::clipboard::Segment::Event(
-                                    crate::terminal::clipboard::Event::Reply(reply),
-                                ) => replies.push(reply),
-                                crate::terminal::clipboard::Segment::Event(
-                                    crate::terminal::clipboard::Event::Write(write),
-                                ) => segments.push(TerminalEvent {
-                                    event: Some(terminal_event::Event::ClipboardWrite(write)),
-                                }),
-                            }
-                        }
-                        (segments, replies)
-                    };
-                    pending = segments.into();
-                    for reply in replies {
-                        if let Err(error) = terminal.write(reply).await {
-                            log::debug!("terminal protocol reply failed: {error}");
-                        }
-                    }
-                }
-                while let Some(event) = pending.pop_front() {
                     match event.event.unwrap() {
                         terminal_event::Event::Output(bytes) => {
-                            let config = service.store.snapshot().await.config.unwrap();
+                            let config = service.store.snapshot().await.settings.unwrap();
                             let mut aliases = crate::agent::launch_aliases(&config.agent_launch);
                             aliases.extend(config.agent_commands);
-                            let (pane, changed, refresh_git) = {
+                            let parsed = (|| -> Result<_, Status> {
+                                use tty7_ghostty::*;
                                 let mut live = terminal.live.lock().unwrap();
-                                live.modes.feed(&bytes);
-                                live.modes.take_queries();
                                 let before = live.pane.clone();
-                                let crate::terminal::pane::Live { pane, osc, .. } = &mut *live;
-                                let events = osc.feed(pane, &bytes, &aliases);
-                                let refresh_git = before.cwd != live.pane.cwd || events.iter().any(|event| {
-                                matches!(event.event, Some(terminal_event::Event::ShellMark(mark)) if mark == ShellMark::CommandEnd as i32)
-                            });
-                                let changed = before != live.pane;
-                                if before.cwd != live.pane.cwd {
-                                    live.pane.git = None;
+                                for option in [
+                                    GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_FILE,
+                                    GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_SHARED_MEM,
+                                ] {
+                                    unsafe {
+                                        live.screen
+                                            .terminal
+                                            .set_option(option, (&true as *const bool).cast())
+                                    }
+                                    .map_err(|error| Status::internal(error.to_string()))?;
                                 }
-                                for event in events {
-                                    live.record(&event);
-                                    let _ = terminal.events.send(event);
+                                let directory = std::env::temp_dir().to_string_lossy().into_owned();
+                                let directory = GhosttyString {
+                                    ptr: directory.as_ptr(),
+                                    len: directory.len(),
+                                };
+                                unsafe {
+                                    live.screen.terminal.set_option(
+                                        GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_TEMP_FILE,
+                                        (&directory as *const GhosttyString).cast(),
+                                    )
                                 }
-                                (live.pane.clone(), changed, refresh_git)
+                                .map_err(|error| Status::internal(error.to_string()))?;
+                                let images = live
+                                    .screen
+                                    .image_generation()
+                                    .map_err(|error| Status::internal(error.to_string()))?;
+                                let mut at = 0;
+                                let mut refresh_git = false;
+                                while at < bytes.len() {
+                                    let stop = live
+                                        .screen
+                                        .terminal
+                                        .write_until(
+                                            &bytes[at..],
+                                            GHOSTTY_TERMINAL_BOUNDARY_OSC_END as u32,
+                                        )
+                                        .map_err(|error| Status::internal(error.to_string()))?;
+                                    let next = at + stop.consumed;
+                                    let _ = terminal.events.send(TerminalEvent {
+                                        event: Some(terminal_event::Event::Output(
+                                            bytes[at..next].to_vec(),
+                                        )),
+                                    });
+                                    at = next;
+                                    let prompts = std::mem::take(
+                                        &mut live.screen.effects.lock().unwrap().prompts,
+                                    );
+                                    for (kind, command, exit) in prompts {
+                                        let crate::terminal::pane::Live { pane, osc, .. } =
+                                            &mut *live;
+                                        refresh_git |= kind == GHOSTTY_SEMANTIC_PROMPT_COMMAND_END;
+                                        for event in
+                                            osc.semantic(pane, kind, command, exit, &aliases)
+                                        {
+                                            let _ = terminal.events.send(event);
+                                        }
+                                    }
+                                    let unknown = std::mem::take(
+                                        &mut live.screen.effects.lock().unwrap().unknown,
+                                    );
+                                    for unknown in unknown {
+                                        for event in live.osc.unknown(&unknown) {
+                                            let _ = terminal.events.send(event);
+                                        }
+                                    }
+                                    for event in std::mem::take(
+                                        &mut live.screen.effects.lock().unwrap().events,
+                                    ) {
+                                        let _ = terminal.events.send(event);
+                                    }
+                                }
+                                let title = live
+                                    .screen
+                                    .string(GHOSTTY_TERMINAL_DATA_TITLE)
+                                    .map_err(|error| Status::internal(error.to_string()))?;
+                                live.pane.terminal_title = (!title.is_empty()).then_some(title);
+                                if let Some(cwd) = live
+                                    .screen
+                                    .cwd(cfg!(windows))
+                                    .map_err(|error| Status::internal(error.to_string()))?
+                                {
+                                    set_cwd(&mut live.pane, &cwd);
+                                }
+                                refresh_git |= before.cwd != live.pane.cwd;
+                                if images
+                                    != live
+                                        .screen
+                                        .image_generation()
+                                        .map_err(|error| Status::internal(error.to_string()))?
+                                {
+                                    let snapshot = live.snapshot()?;
+                                    let _ = terminal.events.send(TerminalEvent {
+                                        event: Some(terminal_event::Event::Snapshot(snapshot)),
+                                    });
+                                }
+                                let replies = std::mem::take(
+                                    &mut live.screen.effects.lock().unwrap().replies,
+                                );
+                                Ok((live.pane.clone(), before != live.pane, refresh_git, replies))
+                            })();
+                            let (pane, changed, refresh_git, replies) = match parsed {
+                                Ok(result) => result,
+                                Err(error) => {
+                                    log::error!("terminal parsing failed: {error}");
+                                    continue;
+                                }
                             };
+                            if !replies.is_empty() {
+                                let _ = terminal.write(replies).await;
+                            }
                             let cwd = pane.cwd.clone();
                             if changed {
                                 if let Err(error) = service
@@ -752,14 +700,6 @@ impl Service {
                             terminal.ended.send_replace(true);
                             return;
                         }
-                        event @ (terminal_event::Event::Image(_)
-                        | terminal_event::Event::DeleteImage(_)
-                        | terminal_event::Event::ClipboardWrite(_)) => {
-                            let event = TerminalEvent { event: Some(event) };
-                            let mut live = terminal.live.lock().unwrap();
-                            live.record(&event);
-                            let _ = terminal.events.send(event);
-                        }
                         _ => unreachable!(),
                     }
                 }
@@ -771,50 +711,29 @@ impl Service {
 #[tonic::async_trait]
 impl Tty7Service for Service {
     type WatchStateStream = ReceiverStream<Result<StateEvent, Status>>;
-    type WatchWindowRequestsStream = ReceiverStream<Result<WindowRequest, Status>>;
+    type ListShellsStream =
+        std::pin::Pin<Box<dyn tokio_stream::Stream<Item = Result<ShellInfo, Status>> + Send>>;
+    type WatchWindowRequestsStream = ReceiverStream<Result<OpenWindowRequest, Status>>;
     type TerminalStream = ReceiverStream<Result<TerminalEvent, Status>>;
     type ExecuteCommandStream = ReceiverStream<Result<ExecuteCommandResponse, Status>>;
     type RunCommandStream = ReceiverStream<Result<RunCommandResponse, Status>>;
     type UploadStream = ReceiverStream<Result<UploadStarted, Status>>;
 
-    async fn get_state(
-        &self,
-        request: Request<GetStateRequest>,
-    ) -> Result<Response<State>, Status> {
-        self.auth.authorize(&request)?;
+    async fn get_state(&self, _: Request<GetStateRequest>) -> Result<Response<State>, Status> {
         Ok(Response::new(self.store.snapshot().await))
     }
 
     async fn get_server_info(
         &self,
-        request: Request<GetServerInfoRequest>,
+        _: Request<GetServerInfoRequest>,
     ) -> Result<Response<ServerInfo>, Status> {
-        self.auth.authorize(&request)?;
-        Ok(Response::new(self.info.clone()))
-    }
-
-    async fn get_server_stats(
-        &self,
-        request: Request<GetServerStatsRequest>,
-    ) -> Result<Response<ServerStats>, Status> {
-        self.auth.authorize(&request)?;
-        let uptime = self.started.elapsed();
-        Ok(Response::new(ServerStats {
-            pid: Some(std::process::id()),
-            uptime: Some(pbjson_types::Duration {
-                seconds: uptime.as_secs() as i64,
-                nanos: uptime.subsec_nanos() as i32,
-            }),
-            pane_count: self.terminals.lock().unwrap().len() as u64,
-            socket: Some(self.socket.clone()),
+        Ok(Response::new(ServerInfo {
+            api_version: Some(tty7_proto::API_VERSION),
+            version: Some(env!("CARGO_PKG_VERSION").to_owned()),
         }))
     }
 
-    async fn ping(
-        &self,
-        request: Request<PingRequest>,
-    ) -> Result<Response<pbjson_types::Empty>, Status> {
-        self.auth.authorize(&request)?;
+    async fn ping(&self, _: Request<PingRequest>) -> Result<Response<pbjson_types::Empty>, Status> {
         Ok(Response::new(pbjson_types::Empty {}))
     }
 
@@ -822,7 +741,6 @@ impl Tty7Service for Service {
         &self,
         request: Request<CreateWorkspaceRequest>,
     ) -> Result<Response<Workspace>, Status> {
-        self.auth.authorize(&request)?;
         let workspace = Workspace {
             id: Some(uuid::Uuid::new_v4().to_string()),
             name: request
@@ -850,7 +768,6 @@ impl Tty7Service for Service {
         &self,
         request: Request<RenameWorkspaceRequest>,
     ) -> Result<Response<Workspace>, Status> {
-        self.auth.authorize(&request)?;
         let request = request.into_inner();
         let id = required_id(request.workspace_id)?;
         Ok(Response::new(
@@ -871,7 +788,6 @@ impl Tty7Service for Service {
         &self,
         request: Request<RemoveWorkspaceRequest>,
     ) -> Result<Response<pbjson_types::Empty>, Status> {
-        self.auth.authorize(&request)?;
         let operation = self.operations.clone().lock_owned().await;
         let id = required_id(request.into_inner().workspace_id)?;
         let state = self.store.snapshot().await;
@@ -885,7 +801,10 @@ impl Tty7Service for Service {
             .iter()
             .filter(|tab| workspace.tab_ids.contains(tab.id.as_ref().unwrap()))
             .flat_map(|tab| {
-                pane_ids(tab.layout.as_ref().unwrap())
+                tab.layout
+                    .as_ref()
+                    .unwrap()
+                    .pane_ids()
                     .into_iter()
                     .map(str::to_owned)
             })
@@ -940,7 +859,6 @@ impl Tty7Service for Service {
         &self,
         request: Request<SetWorkspaceGroupsRequest>,
     ) -> Result<Response<Workspace>, Status> {
-        self.auth.authorize(&request)?;
         let request = request.into_inner();
         let id = required_id(request.workspace_id)?;
         let mut groups = request
@@ -1007,7 +925,6 @@ impl Tty7Service for Service {
         &self,
         request: Request<CreateTabRequest>,
     ) -> Result<Response<Tab>, Status> {
-        self.auth.authorize(&request)?;
         let (created, running) = self.create_tab(request.into_inner()).await?;
         if let Some((terminal, output)) = running {
             self.follow(terminal, output, None);
@@ -1019,7 +936,6 @@ impl Tty7Service for Service {
         &self,
         request: Request<RenameTabRequest>,
     ) -> Result<Response<Tab>, Status> {
-        self.auth.authorize(&request)?;
         let request = request.into_inner();
         let id = required_id(request.tab_id)?;
         Ok(Response::new(
@@ -1040,7 +956,6 @@ impl Tty7Service for Service {
         &self,
         request: Request<MoveTabRequest>,
     ) -> Result<Response<pbjson_types::Empty>, Status> {
-        self.auth.authorize(&request)?;
         let request = request.into_inner();
         let id = required_id(request.tab_id)?;
         let to = request
@@ -1068,7 +983,6 @@ impl Tty7Service for Service {
         &self,
         request: Request<SetTabOrderRequest>,
     ) -> Result<Response<pbjson_types::Empty>, Status> {
-        self.auth.authorize(&request)?;
         let request = request.into_inner();
         let workspace = required_id(request.workspace_id)?;
         let ids = request
@@ -1099,7 +1013,6 @@ impl Tty7Service for Service {
         &self,
         request: Request<SetTabGroupRequest>,
     ) -> Result<Response<Tab>, Status> {
-        self.auth.authorize(&request)?;
         let request = request.into_inner();
         let id = required_id(request.tab_id)?;
         let group = request
@@ -1135,7 +1048,6 @@ impl Tty7Service for Service {
         &self,
         request: Request<CloseTabRequest>,
     ) -> Result<Response<pbjson_types::Empty>, Status> {
-        self.auth.authorize(&request)?;
         let operation = self.operations.clone().lock_owned().await;
         let id = required_id(request.into_inner().tab_id)?;
         let state = self.store.snapshot().await;
@@ -1144,7 +1056,11 @@ impl Tty7Service for Service {
             .iter()
             .find(|tab| tab.id.as_ref() == Some(&id))
             .ok_or_else(|| Status::not_found("tab not found"))?;
-        let panes: Vec<String> = pane_ids(tab.layout.as_ref().unwrap())
+        let panes: Vec<String> = tab
+            .layout
+            .as_ref()
+            .unwrap()
+            .pane_ids()
             .into_iter()
             .map(str::to_owned)
             .collect();
@@ -1192,16 +1108,29 @@ impl Tty7Service for Service {
         &self,
         request: Request<SpawnPaneRequest>,
     ) -> Result<Response<Pane>, Status> {
-        self.auth.authorize(&request)?;
         let _operation = self.operations.clone().lock_owned().await;
         let request = request.into_inner();
         let workspace = request
             .workspace_id
             .map(|id| required_id(Some(id)))
             .transpose()?;
-        let start = request
-            .start
-            .ok_or_else(|| Status::invalid_argument("start is required"))?;
+        let start = validate_start(
+            request
+                .start
+                .ok_or_else(|| Status::invalid_argument("start is required"))?,
+        )?;
+        if let Some(workspace) = &workspace {
+            if !self
+                .store
+                .snapshot()
+                .await
+                .workspaces
+                .iter()
+                .any(|value| value.id.as_ref() == Some(workspace))
+            {
+                return Err(Status::not_found("workspace not found"));
+            }
+        }
         let (terminal, output) = self
             .start(start, workspace, uuid::Uuid::new_v4().to_string())
             .await?;
@@ -1229,7 +1158,6 @@ impl Tty7Service for Service {
         &self,
         request: Request<ClosePaneRequest>,
     ) -> Result<Response<pbjson_types::Empty>, Status> {
-        self.auth.authorize(&request)?;
         let operation = self.operations.clone().lock_owned().await;
         let id = required_id(request.into_inner().pane_id)?;
         let terminal = self.terminal(&id)?;
@@ -1248,7 +1176,6 @@ impl Tty7Service for Service {
         &self,
         request: Request<SendInputRequest>,
     ) -> Result<Response<pbjson_types::Empty>, Status> {
-        self.auth.authorize(&request)?;
         let request = request.into_inner();
         self.terminal(&required_id(request.pane_id)?)?
             .write(request.data)
@@ -1256,11 +1183,54 @@ impl Tty7Service for Service {
         Ok(Response::new(pbjson_types::Empty {}))
     }
 
+    async fn send_key(
+        &self,
+        request: Request<SendKeyRequest>,
+    ) -> Result<Response<pbjson_types::Empty>, Status> {
+        let request = request.into_inner();
+        let terminal = self.terminal(&required_id(request.pane_id)?)?;
+        let bytes = {
+            use tty7_ghostty::*;
+            let key = GhosttyKey::try_from(request.key)
+                .map_err(|_| Status::invalid_argument("invalid key"))?;
+            let mods = GhosttyMods::try_from(request.mods)
+                .map_err(|_| Status::invalid_argument("invalid key modifiers"))?;
+            let mut event = KeyEvent::new(GHOSTTY_KEY_ACTION_PRESS, key, mods, &request.text)
+                .map_err(|error| Status::invalid_argument(error.to_string()))?;
+            let mut chars = request.text.chars();
+            if let (Some(ch), None) = (chars.next(), chars.next()) {
+                event
+                    .set_unshifted_codepoint(ch)
+                    .map_err(|error| Status::invalid_argument(error.to_string()))?;
+            }
+            let mut encoder =
+                KeyEncoder::new().map_err(|error| Status::internal(error.to_string()))?;
+            encoder
+                .set_from_terminal(&terminal.live.lock().unwrap().screen.terminal)
+                .map_err(|error| Status::internal(error.to_string()))?;
+            unsafe {
+                encoder.set_option(
+                    GHOSTTY_KEY_ENCODER_OPT_MACOS_OPTION_AS_ALT,
+                    (&GHOSTTY_OPTION_AS_ALT_TRUE as *const GhosttyOptionAsAlt).cast(),
+                )
+            }
+            .map_err(|error| Status::internal(error.to_string()))?;
+            let mut bytes = Vec::new();
+            encoder
+                .encode(&event, &mut bytes)
+                .map_err(|error| Status::internal(error.to_string()))?;
+            bytes
+        };
+        if !bytes.is_empty() {
+            terminal.write(bytes).await?;
+        }
+        Ok(Response::new(pbjson_types::Empty {}))
+    }
+
     async fn terminal(
         &self,
         request: Request<tonic::Streaming<TerminalInput>>,
     ) -> Result<Response<Self::TerminalStream>, Status> {
-        self.auth.authorize(&request)?;
         let mut input = request.into_inner();
         let first = input
             .message()
@@ -1305,15 +1275,31 @@ impl Tty7Service for Service {
             None => return Err(Status::invalid_argument("terminal target is required")),
         };
         let session = uuid::Uuid::new_v4();
-        if mode == TerminalMode::Control {
-            let mut live = terminal.live.lock().unwrap();
-            live.controller = Some(session);
-            live.allow_clipboard = open.allow_remote_clipboard_write;
-        }
-        let (snapshot, mut events, size, prompt) = terminal.snapshot();
-        if terminal.live.lock().unwrap().closed {
-            return Err(Status::failed_precondition("terminal exited"));
-        }
+        let size = match open.size {
+            Some(size) => validate_size(Some(size))?,
+            None => terminal.live.lock().unwrap().size.clone(),
+        };
+        terminal
+            .live
+            .lock()
+            .unwrap()
+            .viewers
+            .push(crate::terminal::pane::Viewer {
+                id: session,
+                writable: mode == TerminalMode::Control,
+                size,
+                active: None,
+                clipboard: open.allow_remote_clipboard_write,
+            });
+        terminal
+            .activate(
+                session,
+                None,
+                !open.resumed && mode == TerminalMode::Control,
+            )
+            .await?;
+        let (snapshot, mut events, size, prompt) = terminal.snapshot()?;
+        let (mut transfer, initial) = crate::terminal::screen::SnapshotTransfer::new(snapshot);
         let (sender, receiver) = mpsc::channel(32);
         if let Some(created) = created {
             sender
@@ -1322,14 +1308,13 @@ impl Tty7Service for Service {
                 }))
                 .await
                 .unwrap();
-        } else {
-            sender
-                .send(Ok(TerminalEvent {
-                    event: Some(terminal_event::Event::Snapshot(snapshot)),
-                }))
-                .await
-                .unwrap();
         }
+        sender
+            .send(Ok(TerminalEvent {
+                event: Some(terminal_event::Event::Snapshot(initial)),
+            }))
+            .await
+            .unwrap();
         sender
             .send(Ok(TerminalEvent {
                 event: Some(terminal_event::Event::Size(size)),
@@ -1342,7 +1327,22 @@ impl Tty7Service for Service {
             }))
             .await
             .unwrap();
-        let _ = terminal.events.send(terminal.lease_state());
+        let leader = terminal
+            .live
+            .lock()
+            .unwrap()
+            .leader
+            .map(|id| id.to_string())
+            .unwrap_or_default();
+        sender
+            .send(Ok(TerminalEvent {
+                event: Some(terminal_event::Event::Control(TerminalControl {
+                    session: session.to_string(),
+                    leader,
+                })),
+            }))
+            .await
+            .unwrap();
         if let Some(output) = output {
             self.follow(terminal.clone(), output, None);
         }
@@ -1355,76 +1355,87 @@ impl Tty7Service for Service {
                     received = input.message() => {
                         match received {
                             Ok(Some(message)) => match message.payload {
-                                Some(terminal_input::Payload::Input(bytes)) => {
-                                    if mode == TerminalMode::Control && terminal.live.lock().unwrap().controller != Some(session) {
-                                        Err(Status::failed_precondition("terminal control changed"))
-                                    } else { terminal.write(bytes).await }
+                                Some(terminal_input::Payload::History(generation)) => {
+                                    if let Some(part) = transfer.next(generation) {
+                                        if sender.send(Ok(TerminalEvent { event: Some(terminal_event::Event::History(part)) })).await.is_err() { break; }
+                                    }
+                                    Ok(())
+                                }
+                                Some(terminal_input::Payload::Input(bytes)) if mode == TerminalMode::Control => {
+                                    terminal.write(bytes).await
+                                }
+                                Some(terminal_input::Payload::Paste(bytes)) if mode == TerminalMode::Control => {
+                                    terminal.paste(&bytes).await
                                 }
                                 Some(terminal_input::Payload::Resize(size)) if mode == TerminalMode::Control => {
-                                    if terminal.live.lock().unwrap().controller != Some(session) {
-                                        Err(Status::permission_denied("terminal control changed"))
-                                    } else { match validate_size(Some(size)) {
-                                        Ok(size) => {
-                                            let leased = {
-                                                let mut live = terminal.live.lock().unwrap();
-                                                if let Some((_, _, desk)) = &mut live.lease { *desk = size.clone(); true } else { false }
-                                            };
-                                            if leased { Ok(()) } else { terminal.resize(size).await }
-                                        }
+                                    match validate_size(Some(size)) {
+                                        Ok(size) => terminal.activate(session, Some(size), true).await,
                                         Err(error) => Err(error),
-                                    } }
-                                }
-                                Some(terminal_input::Payload::Lease(lease)) => {
-                                    match lease.request {
-                                        Some(terminal_lease_request::Request::Take(take)) if mode == TerminalMode::Observe => {
-                                            match validate_size(take.size) {
-                                                Ok(size) => {
-                                                    {
-                                                        let mut live = terminal.live.lock().unwrap();
-                                                        let desk = live.lease.as_ref().map_or_else(|| live.size.clone(), |(_, _, desk)| desk.clone());
-                                                        live.lease = Some((session, take.by.unwrap_or_default(), desk));
-                                                    }
-                                                    let result = terminal.resize(size).await;
-                                                    let _ = terminal.events.send(terminal.lease_state());
-                                                    result
-                                                }
-                                                Err(error) => Err(error),
-                                            }
-                                        }
-                                        Some(terminal_lease_request::Request::Release(_)) | Some(terminal_lease_request::Request::TakeBack(_)) => {
-                                            let size = {
-                                                let mut live = terminal.live.lock().unwrap();
-                                                if live.controller == Some(session) || live.lease.as_ref().is_some_and(|(owner, _, _)| *owner == session) {
-                                                    live.lease.take().map(|(_, _, desk)| desk)
-                                                } else { None }
-                                            };
-                                            if let Some(size) = size {
-                                                let result = terminal.resize(size).await;
-                                                let _ = terminal.events.send(terminal.lease_state());
-                                                result
-                                            } else { Ok(()) }
-                                        }
-                                        Some(terminal_lease_request::Request::Watch(_)) => sender.send(Ok(terminal.lease_state())).await.map_err(|_| Status::cancelled("terminal closed")),
-                                        _ => Err(Status::invalid_argument("invalid terminal lease request")),
                                     }
                                 }
-                                _ => Err(Status::invalid_argument("invalid terminal input")),
+                                Some(terminal_input::Payload::ReleaseSize(_)) if mode == TerminalMode::Control => {
+                                    let next = {
+                                        let live = terminal.live.lock().unwrap();
+                                        if live.leader != Some(session) { continue; }
+                                        live.viewers.iter()
+                                            .filter(|viewer| viewer.writable && viewer.id != session)
+                                            .max_by_key(|viewer| viewer.active)
+                                            .map(|viewer| viewer.id)
+                                    };
+                                    if let Some(next) = next {
+                                        terminal.activate(next, None, true).await
+                                    } else {
+                                        Ok(())
+                                    }
+                                }
+                                Some(terminal_input::Payload::PreferredSize(size)) if mode == TerminalMode::Control => {
+                                    match validate_size(Some(size)) {
+                                        Ok(size) => terminal.activate(session, Some(size), false).await,
+                                        Err(error) => Err(error),
+                                    }
+                                }
+                                Some(terminal_input::Payload::Focus(focused)) if mode == TerminalMode::Control => {
+                                    async {
+                                        use tty7_ghostty::*;
+                                        let report = {
+                                            let live = terminal.live.lock().unwrap();
+                                            live.leader == Some(session) && live.screen.terminal.mode(GHOSTTY_MODE_FOCUS_EVENT)
+                                                .map_err(|error| Status::internal(error.to_string()))?
+                                        };
+                                        if report {
+                                            let bytes = focus_encode(if focused { GHOSTTY_FOCUS_GAINED } else { GHOSTTY_FOCUS_LOST })
+                                                .map_err(|error| Status::internal(error.to_string()))?;
+                                            terminal.write(bytes).await?;
+                                        }
+                                        Ok(())
+                                    }.await
+                                }
+                                Some(terminal_input::Payload::AutomaticInput(bytes)) if mode == TerminalMode::Control => {
+                                    let leads = terminal.live.lock().unwrap().leader == Some(session);
+                                    if leads { terminal.write(bytes).await } else { Ok(()) }
+                                }
+                                _ => Err(Status::permission_denied("terminal operation is not available to this viewer")),
                             },
                             Ok(None) => break,
                             Err(error) => Err(error),
                         }
                     }
                     received = events.recv() => {
-                        if mode == TerminalMode::Control && terminal.live.lock().unwrap().controller != Some(session) {
-                            let _ = sender.send(Err(Status::failed_precondition("terminal control changed"))).await;
-                            break;
-                        }
                         match received {
-                            Ok(event) => {
-                                if matches!(&event.event, Some(terminal_event::Event::ClipboardWrite(_)))
-                                    && (mode != TerminalMode::Control || !open.allow_remote_clipboard_write)
-                                { continue; }
-                                let finished = matches!(&event.event, Some(terminal_event::Event::Exited(_)));
+                            Ok(mut event) => {
+                                if matches!(event.event, Some(terminal_event::Event::ClipboardWrite(_))) {
+                                    let live = terminal.live.lock().unwrap();
+                                    if live.leader != Some(session) || !open.allow_remote_clipboard_write { continue; }
+                                }
+                                event.event = match event.event {
+                                    Some(terminal_event::Event::Snapshot(snapshot)) => {
+                                        let (replacement, initial) = crate::terminal::screen::SnapshotTransfer::new(snapshot);
+                                        transfer = replacement;
+                                        Some(terminal_event::Event::Snapshot(initial))
+                                    }
+                                    event => event,
+                                };
+                                let finished = matches!(event.event, Some(terminal_event::Event::Exited(_)));
                                 if sender.send(Ok(event)).await.is_err() || finished { break; }
                                 Ok(())
                             }
@@ -1450,24 +1461,22 @@ impl Tty7Service for Service {
                     }
                 }
             }
-            let size = {
+            let next = {
                 let mut live = terminal.live.lock().unwrap();
-                if live.controller == Some(session) {
-                    live.controller = None;
+                live.viewers.retain(|viewer| viewer.id != session);
+                let next = live
+                    .viewers
+                    .iter()
+                    .find(|viewer| viewer.writable)
+                    .map(|viewer| viewer.id);
+                if next.is_none() {
+                    live.leader = None;
+                    live.screen.effects.lock().unwrap().clipboard = false;
                 }
-                if live
-                    .lease
-                    .as_ref()
-                    .is_some_and(|(owner, _, _)| *owner == session)
-                {
-                    live.lease.take().map(|(_, _, desk)| desk)
-                } else {
-                    None
-                }
+                next
             };
-            if let Some(size) = size {
-                let _ = terminal.resize(size).await;
-                let _ = terminal.events.send(terminal.lease_state());
+            if let Some(next) = next {
+                let _ = terminal.activate(next, None, false).await;
             }
         });
         Ok(Response::new(ReceiverStream::new(receiver)))
@@ -1477,7 +1486,6 @@ impl Tty7Service for Service {
         &self,
         request: Request<ExecuteCommandRequest>,
     ) -> Result<Response<Self::ExecuteCommandStream>, Status> {
-        self.auth.authorize(&request)?;
         let request = request.into_inner();
         let terminal = self.terminal(&required_id(request.pane_id)?)?;
         let command = request
@@ -1579,7 +1587,6 @@ impl Tty7Service for Service {
         &self,
         request: Request<RunCommandRequest>,
     ) -> Result<Response<Self::RunCommandStream>, Status> {
-        self.auth.authorize(&request)?;
         let mut request = request.into_inner();
         if request.program.as_deref().is_none_or(str::is_empty) {
             return Err(Status::invalid_argument("program is required"));
@@ -1598,8 +1605,8 @@ impl Tty7Service for Service {
                 return Err(Status::not_found("workspace not found"));
             }
         }
-        let config = state.config.unwrap();
-        let directory = working_directory(request.cwd.as_deref(), &config)?;
+        let config = state.settings.unwrap();
+        let directory = crate::config::working_directory(request.cwd.as_deref(), &config)?;
         Ok(Response::new(crate::terminal::command::run(
             request,
             &directory,
@@ -1613,7 +1620,6 @@ impl Tty7Service for Service {
         request: Request<tonic::Streaming<UploadRequest>>,
     ) -> Result<Response<Self::UploadStream>, Status> {
         use tokio::io::AsyncWriteExt;
-        self.auth.authorize(&request)?;
         let mut requests = request.into_inner();
         let first = requests
             .message()
@@ -1627,9 +1633,7 @@ impl Tty7Service for Service {
         let name = start
             .name
             .ok_or_else(|| Status::invalid_argument("upload name is required"))?;
-        if !tty7_common::path_spelling::safe_local_name(&name)
-            || cfg!(windows) && name.contains(':')
-        {
+        if !tty7_common::path::safe_local_name(&name) || cfg!(windows) && name.contains(':') {
             return Err(Status::invalid_argument("invalid upload name"));
         }
         let size = start
@@ -1679,7 +1683,7 @@ impl Tty7Service for Service {
                         Some(upload_request::Request::Entry(entry)) if start.directory => {
                             if remaining != 0 { return Err(Status::failed_precondition("previous file is incomplete")); }
                             if let Some(mut previous) = file.take() { previous.flush().await.map_err(io_status)?; previous.sync_all().await.map_err(io_status)?; }
-                            if entry.path.is_empty() || entry.path.iter().any(|part| !tty7_common::path_spelling::safe_local_name(part) || cfg!(windows) && part.contains(':')) {
+                            if entry.path.is_empty() || entry.path.iter().any(|part| !tty7_common::path::safe_local_name(part) || cfg!(windows) && part.contains(':')) {
                                 return Err(Status::invalid_argument("invalid upload entry path"));
                             }
                             let mut path = staging.clone();
@@ -1719,7 +1723,6 @@ impl Tty7Service for Service {
         &self,
         request: Request<SplitPaneRequest>,
     ) -> Result<Response<Tab>, Status> {
-        self.auth.authorize(&request)?;
         let (created, running) = self.split_pane(request.into_inner()).await?;
         if let Some((terminal, output)) = running {
             self.follow(terminal, output, None);
@@ -1731,7 +1734,6 @@ impl Tty7Service for Service {
         &self,
         request: Request<SetSplitRatiosRequest>,
     ) -> Result<Response<pbjson_types::Empty>, Status> {
-        self.auth.authorize(&request)?;
         let _operation = self.operations.clone().lock_owned().await;
         let changes = request
             .into_inner()
@@ -1787,7 +1789,6 @@ impl Tty7Service for Service {
         &self,
         request: Request<MovePaneRequest>,
     ) -> Result<Response<pbjson_types::Empty>, Status> {
-        self.auth.authorize(&request)?;
         let _operation = self.operations.clone().lock_owned().await;
         let request = request.into_inner();
         let id = required_id(request.pane_id)?;
@@ -1882,7 +1883,6 @@ impl Tty7Service for Service {
         &self,
         request: Request<MergeTabsRequest>,
     ) -> Result<Response<Tab>, Status> {
-        self.auth.authorize(&request)?;
         let _operation = self.operations.clone().lock_owned().await;
         let request = request.into_inner();
         let source = required_id(request.tab_id)?;
@@ -1960,7 +1960,6 @@ impl Tty7Service for Service {
         &self,
         request: Request<SwapPanesRequest>,
     ) -> Result<Response<pbjson_types::Empty>, Status> {
-        self.auth.authorize(&request)?;
         let _operation = self.operations.clone().lock_owned().await;
         let request = request.into_inner();
         let id = required_id(request.pane_id)?;
@@ -2015,7 +2014,6 @@ impl Tty7Service for Service {
         &self,
         request: Request<RestorePaneRequest>,
     ) -> Result<Response<Pane>, Status> {
-        self.auth.authorize(&request)?;
         let _operation = self.operations.clone().lock_owned().await;
         let request = request.into_inner();
         let id = required_id(request.pane_id)?;
@@ -2028,13 +2026,10 @@ impl Tty7Service for Service {
             .saved_pane(&id)
             .await
             .ok_or_else(|| Status::not_found("saved pane not found"))?;
-        let path = tty7_common::paths::config_path(&format!("scrollback/{id}.json")).unwrap();
+        let path = tty7_common::paths::config_path(&format!("scrollback/{id}.snap")).unwrap();
         let snapshot = match tokio::fs::read(path).await {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|error| Status::internal(error.to_string()))?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                TerminalSnapshot::default()
-            }
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(error) => return Err(Status::internal(error.to_string())),
         };
         let (terminal, output, resume) = self.prepare_restore(saved, size, snapshot).await?;
@@ -2054,37 +2049,16 @@ impl Tty7Service for Service {
         &self,
         request: Request<PasteInputRequest>,
     ) -> Result<Response<pbjson_types::Empty>, Status> {
-        self.auth.authorize(&request)?;
         let request = request.into_inner();
         let terminal = self.terminal(&required_id(request.pane_id)?)?;
-        let bracketed = terminal
-            .live
-            .lock()
-            .unwrap()
-            .modes
-            .is_on(tty7_common::term_modes::BRACKETED_PASTE);
-        let bytes = if bracketed {
-            let mut bytes = b"\x1b[200~".to_vec();
-            bytes.extend(request.data.into_iter().filter(|byte| *byte != 0x1b));
-            bytes.extend_from_slice(b"\x1b[201~");
-            bytes
-        } else {
-            request
-                .data
-                .into_iter()
-                .filter(|byte| *byte != b'\r')
-                .map(|byte| if byte == b'\n' { b'\r' } else { byte })
-                .collect()
-        };
-        terminal.write(bytes).await?;
+        terminal.paste(&request.data).await?;
         Ok(Response::new(pbjson_types::Empty {}))
     }
 
     async fn watch_state(
         &self,
-        request: Request<WatchStateRequest>,
+        _: Request<WatchStateRequest>,
     ) -> Result<Response<Self::WatchStateStream>, Status> {
-        self.auth.authorize(&request)?;
         let (snapshot, mut changes) = self.store.subscribe().await;
         let (sender, receiver) = mpsc::channel(32);
         sender
@@ -2128,19 +2102,17 @@ impl Tty7Service for Service {
         Ok(Response::new(ReceiverStream::new(receiver)))
     }
 
-    async fn get_config(
+    async fn get_server_settings(
         &self,
-        request: Request<GetConfigRequest>,
-    ) -> Result<Response<ServerConfig>, Status> {
-        self.auth.authorize(&request)?;
-        Ok(Response::new(self.store.snapshot().await.config.unwrap()))
+        _: Request<GetServerSettingsRequest>,
+    ) -> Result<Response<ServerSettings>, Status> {
+        Ok(Response::new(self.store.snapshot().await.settings.unwrap()))
     }
 
     async fn set_remote_access_enabled(
         &self,
         request: Request<SetRemoteAccessEnabledRequest>,
     ) -> Result<Response<RemoteAccessState>, Status> {
-        self.auth.authorize(&request)?;
         let enabled = request
             .into_inner()
             .enabled
@@ -2152,9 +2124,8 @@ impl Tty7Service for Service {
 
     async fn create_pairing(
         &self,
-        request: Request<CreatePairingRequest>,
+        _: Request<CreatePairingRequest>,
     ) -> Result<Response<PairingInfo>, Status> {
-        self.auth.authorize(&request)?;
         Ok(Response::new(
             self.mobile_access.create_pairing(self).await?,
         ))
@@ -2164,7 +2135,6 @@ impl Tty7Service for Service {
         &self,
         request: Request<CancelPairingRequest>,
     ) -> Result<Response<pbjson_types::Empty>, Status> {
-        self.auth.authorize(&request)?;
         let secret = request
             .into_inner()
             .secret
@@ -2205,7 +2175,6 @@ impl Tty7Service for Service {
         &self,
         request: Request<RevokeDeviceRequest>,
     ) -> Result<Response<RemoteAccessState>, Status> {
-        self.auth.authorize(&request)?;
         let id = request
             .into_inner()
             .device_id
@@ -2223,62 +2192,67 @@ impl Tty7Service for Service {
         Ok(Response::new(access))
     }
 
-    async fn set_config(
+    async fn set_server_settings(
         &self,
-        request: Request<SetConfigRequest>,
-    ) -> Result<Response<ServerConfig>, Status> {
-        self.auth.authorize(&request)?;
-        let mut config = request
+        request: Request<SetServerSettingsRequest>,
+    ) -> Result<Response<ServerSettings>, Status> {
+        let mut settings = request
             .into_inner()
-            .config
-            .ok_or_else(|| Status::invalid_argument("config is required"))?;
-        crate::config::validate(&mut config).await?;
-        Ok(Response::new(
-            self.store
+            .settings
+            .ok_or_else(|| Status::invalid_argument("settings are required"))?;
+        crate::config::validate(&mut settings).await?;
+        let service = self.clone();
+        tokio::spawn(async move {
+            let _operation = service.operations.lock().await;
+            let settings = service
+                .store
                 .edit(false, move |data| {
-                    data.state.config = Some(config.clone());
-                    Ok(config)
+                    data.state.settings = Some(settings.clone());
+                    Ok(settings)
                 })
-                .await?,
-        ))
-    }
-
-    async fn set_appearance(
-        &self,
-        request: Request<SetAppearanceRequest>,
-    ) -> Result<Response<pbjson_types::Empty>, Status> {
-        self.auth.authorize(&request)?;
-        let dark = request
-            .into_inner()
-            .dark
-            .ok_or_else(|| Status::invalid_argument("dark is required"))?;
-        self.store
-            .edit(false, move |data| {
-                data.dark = dark;
-                Ok(())
-            })
-            .await?;
-        Ok(Response::new(pbjson_types::Empty {}))
+                .await?;
+            let defaults = settings.terminal.as_ref().unwrap();
+            let appearance = crate::terminal::screen::Appearance::from(defaults);
+            for terminal in service.terminals.lock().unwrap().values() {
+                let mut live = terminal.live.lock().unwrap();
+                live.screen
+                    .terminal
+                    .set_scrollback_limit(defaults.max_scrollback_lines as usize)
+                    .map_err(|error| Status::internal(error.to_string()))?;
+                if live.screen.appearance != appearance {
+                    live.screen
+                        .set_appearance(appearance)
+                        .map_err(|error| Status::internal(error.to_string()))?;
+                    let snapshot = live.snapshot()?;
+                    let _ = terminal.events.send(TerminalEvent {
+                        event: Some(terminal_event::Event::Snapshot(snapshot)),
+                    });
+                }
+            }
+            Ok(Response::new(settings))
+        })
+        .await
+        .map_err(|error| Status::internal(error.to_string()))?
     }
 
     async fn list_shells(
         &self,
-        request: Request<ListShellsRequest>,
-    ) -> Result<Response<ListShellsResponse>, Status> {
-        self.auth.authorize(&request)?;
-        let config = self.store.snapshot().await.config.unwrap();
+        _: Request<ListShellsRequest>,
+    ) -> Result<Response<Self::ListShellsStream>, Status> {
+        let config = self.store.snapshot().await.settings.unwrap();
         let inventory = tokio::task::spawn_blocking(move || crate::shells::inventory(&config))
             .await
             .map_err(|error| Status::internal(error.to_string()))?;
-        Ok(Response::new(inventory))
+        Ok(Response::new(Box::pin(tokio_stream::iter(
+            inventory.into_iter().map(Ok),
+        ))))
     }
 
     async fn list_installed_agents(
         &self,
-        request: Request<ListInstalledAgentsRequest>,
+        _: Request<ListInstalledAgentsRequest>,
     ) -> Result<Response<ListInstalledAgentsResponse>, Status> {
-        self.auth.authorize(&request)?;
-        let overrides = self.store.snapshot().await.config.unwrap().agent_launch;
+        let overrides = self.store.snapshot().await.settings.unwrap().agent_launch;
         let agents = tokio::task::spawn_blocking(move || {
             crate::agent::installed_on(&std::env::var_os("PATH").unwrap_or_default(), &overrides)
         })
@@ -2291,9 +2265,8 @@ impl Tty7Service for Service {
 
     async fn list_hooks(
         &self,
-        request: Request<ListHooksRequest>,
+        _: Request<ListHooksRequest>,
     ) -> Result<Response<ListHooksResponse>, Status> {
-        self.auth.authorize(&request)?;
         let hooks = tokio::task::spawn_blocking(|| {
             use crate::agent_hooks::{HOOK_AGENTS, HookTarget};
             let target = HookTarget::local()
@@ -2317,7 +2290,6 @@ impl Tty7Service for Service {
         &self,
         request: Request<SetHookRequest>,
     ) -> Result<Response<SetHookResponse>, Status> {
-        self.auth.authorize(&request)?;
         let request = request.into_inner();
         let agent = request
             .agent
@@ -2359,9 +2331,8 @@ impl Tty7Service for Service {
 
     async fn refresh_hooks(
         &self,
-        request: Request<RefreshHooksRequest>,
+        _: Request<RefreshHooksRequest>,
     ) -> Result<Response<pbjson_types::Empty>, Status> {
-        self.auth.authorize(&request)?;
         tokio::task::spawn_blocking(|| {
             let target = crate::agent_hooks::HookTarget::local()
                 .ok_or_else(|| Status::failed_precondition("hook directory is unavailable"))?;
@@ -2377,7 +2348,6 @@ impl Tty7Service for Service {
         &self,
         request: Request<ReportAgentEventRequest>,
     ) -> Result<Response<pbjson_types::Empty>, Status> {
-        self.auth.authorize(&request)?;
         let request = request.into_inner();
         let id = required_id(request.pane_id.clone())?;
         request
@@ -2386,75 +2356,12 @@ impl Tty7Service for Service {
             .filter(|event| *event != AgentEventKind::Unspecified)
             .ok_or_else(|| Status::invalid_argument("agent event is required"))?;
         if let Some(agent) = request.agent {
-            if AgentKind::try_from(agent)
+            AgentKind::try_from(agent)
                 .ok()
-                .is_none_or(|agent| agent == AgentKind::Unspecified)
-            {
-                return Err(Status::invalid_argument("invalid agent kind"));
-            }
+                .filter(|agent| *agent != AgentKind::Unspecified)
+                .ok_or_else(|| Status::invalid_argument("invalid agent kind"))?;
         }
-        let reported = request
-            .agent
-            .and_then(|value| AgentKind::try_from(value).ok());
-        let terminal = if matches!(reported, Some(AgentKind::Codex | AgentKind::PrimeAgent)) {
-            let state = self.store.snapshot().await;
-            let candidates: Vec<_> = state
-                .panes
-                .iter()
-                .filter(|pane| pane.agent.as_ref().and_then(|agent| agent.kind) == request.agent)
-                .collect();
-            let owner = request.session_id.as_deref().and_then(|session| {
-                candidates
-                    .iter()
-                    .find(|pane| {
-                        pane.agent
-                            .as_ref()
-                            .and_then(|agent| agent.session_id.as_deref())
-                            == Some(session)
-                    })
-                    .copied()
-            });
-            let owner = match owner {
-                Some(owner) => owner,
-                None => {
-                    let cwd = request.cwd.as_deref().ok_or_else(|| {
-                        Status::failed_precondition(
-                            "first background hook needs a working directory",
-                        )
-                    })?;
-                    let matches: Vec<_> = candidates
-                        .into_iter()
-                        .filter(|pane| pane.cwd.as_deref() == Some(cwd))
-                        .collect();
-                    match matches.as_slice() {
-                        [owner] => *owner,
-                        _ => {
-                            return Err(Status::failed_precondition(
-                                "background hook does not identify a unique pane",
-                            ));
-                        }
-                    }
-                }
-            };
-            self.terminal(owner.id.as_ref().unwrap())?
-        } else {
-            let terminal = self.terminal(&id)?;
-            let pid = request
-                .pid
-                .ok_or_else(|| Status::invalid_argument("hook process ID is required"))?;
-            let shell = terminal.pid;
-            if !tokio::task::spawn_blocking(move || {
-                crate::terminal::process::descends_from(pid, shell)
-            })
-            .await
-            .map_err(|error| Status::internal(error.to_string()))?
-            {
-                return Err(Status::permission_denied(
-                    "hook process does not belong to the pane",
-                ));
-            }
-            terminal
-        };
+        let terminal = self.terminal(&id)?;
         let pane = {
             let mut live = terminal.live.lock().unwrap();
             if live.closed {
@@ -2473,8 +2380,7 @@ impl Tty7Service for Service {
             let agent = live.pane.agent.get_or_insert_with(AgentState::default);
             agent.apply_event(&request);
             if let Some(cwd) = request.cwd {
-                live.pane.cwd = Some(cwd);
-                live.pane.git = None;
+                set_cwd(&mut live.pane, &cwd);
             }
             live.pane.clone()
         };
@@ -2492,7 +2398,6 @@ impl Tty7Service for Service {
         &self,
         request: Request<GetPaneProcessesRequest>,
     ) -> Result<Response<PaneProcesses>, Status> {
-        self.auth.authorize(&request)?;
         let terminal = self.terminal(&required_id(request.into_inner().pane_id)?)?;
         let result = tokio::task::spawn_blocking(move || terminal.processes())
             .await
@@ -2502,9 +2407,8 @@ impl Tty7Service for Service {
 
     async fn watch_window_requests(
         &self,
-        request: Request<WatchWindowRequestsRequest>,
+        _: Request<WatchWindowRequestsRequest>,
     ) -> Result<Response<Self::WatchWindowRequestsStream>, Status> {
-        self.auth.authorize(&request)?;
         let (sender, receiver) = mpsc::channel(32);
         let mut windows = self.windows.lock().unwrap();
         windows.retain(|sender| !sender.is_closed());
@@ -2516,10 +2420,10 @@ impl Tty7Service for Service {
         &self,
         request: Request<OpenWindowRequest>,
     ) -> Result<Response<OpenWindowResponse>, Status> {
-        self.auth.authorize(&request)?;
-        let request = request.into_inner();
-        let workspace_id = request
+        let mut request = request.into_inner();
+        request.workspace_id = request
             .workspace_id
+            .take()
             .map(|id| required_id(Some(id)))
             .transpose()?;
         let target = {
@@ -2528,47 +2432,10 @@ impl Tty7Service for Service {
             windows.last().cloned()
         };
         let delivered = match target {
-            Some(target) => target
-                .send(Ok(WindowRequest {
-                    path: request.path,
-                    workspace_id,
-                }))
-                .await
-                .is_ok(),
+            Some(target) => target.send(Ok(request)).await.is_ok(),
             None => false,
         };
         Ok(Response::new(OpenWindowResponse { delivered }))
-    }
-
-    async fn handoff(
-        &self,
-        request: Request<HandoffRequest>,
-    ) -> Result<Response<pbjson_types::Empty>, Status> {
-        self.auth.authorize(&request)?;
-        #[cfg(not(unix))]
-        {
-            let _ = request;
-            Err(Status::unimplemented(
-                "process handoff is only supported on Unix",
-            ))
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let exe = request
-                .into_inner()
-                .exe
-                .ok_or_else(|| Status::invalid_argument("executable is required"))?;
-            let metadata = tokio::fs::metadata(&exe).await.map_err(io_status)?;
-            if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
-                return Err(Status::invalid_argument(
-                    "handoff target must be executable",
-                ));
-            }
-            *self.handoff.lock().unwrap() = Some(PathBuf::from(exe));
-            let _ = self.shutdown.send(true);
-            Ok(Response::new(pbjson_types::Empty {}))
-        }
     }
 }
 
@@ -2583,20 +2450,16 @@ fn layout_leaf<'a>(layout: &'a mut PaneLayout, id: &str) -> Option<&'a mut PaneL
     }
 }
 
-fn working_directory(cwd: Option<&str>, config: &ServerConfig) -> Result<PathBuf, Status> {
-    if let Some(cwd) = cwd {
-        return Ok(PathBuf::from(cwd));
+fn validate_start(mut start: PaneStart) -> Result<PaneStart, Status> {
+    start.size = Some(validate_size(start.size)?);
+    if start
+        .shell
+        .as_ref()
+        .is_some_and(|shell| shell.program.as_deref().is_none_or(str::is_empty))
+    {
+        return Err(Status::invalid_argument("shell program is required"));
     }
-    let configured = config.working_directory.as_ref().unwrap();
-    match WorkingDirectoryStrategy::try_from(configured.strategy.unwrap()).unwrap() {
-        WorkingDirectoryStrategy::Inherit => {
-            std::env::current_dir().map_err(|error| Status::internal(error.to_string()))
-        }
-        WorkingDirectoryStrategy::Home => std::env::home_dir()
-            .ok_or_else(|| Status::failed_precondition("home directory is unavailable")),
-        WorkingDirectoryStrategy::Custom => Ok(PathBuf::from(&configured.path)),
-        WorkingDirectoryStrategy::Unspecified => unreachable!(),
-    }
+    Ok(start)
 }
 
 fn io_status(error: std::io::Error) -> Status {
@@ -2614,25 +2477,9 @@ fn io_status(error: std::io::Error) -> Status {
     }
 }
 
-pub async fn serve(
-    #[cfg(unix)] inheritance: Option<(std::os::fd::RawFd, std::os::fd::RawFd)>,
-) -> anyhow::Result<()> {
+pub async fn serve() -> anyhow::Result<()> {
     #[cfg(unix)]
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    #[cfg(unix)]
-    let _seat = if let Some((_, seat)) = inheritance {
-        // 交接继承同一进程已持有的服务锁。
-        unsafe { tty7_common::singleton::adopt(seat) }
-    } else {
-        match tty7_common::singleton::claim() {
-            tty7_common::singleton::Claim::Held(seat) => seat,
-            tty7_common::singleton::Claim::Taken => return Ok(()),
-            tty7_common::singleton::Claim::Unavailable(reason) => {
-                anyhow::bail!("could not acquire server lock: {reason}")
-            }
-        }
-    };
-    #[cfg(not(unix))]
     let _seat = match tty7_common::singleton::claim() {
         tty7_common::singleton::Claim::Held(seat) => seat,
         tty7_common::singleton::Claim::Taken => return Ok(()),
@@ -2642,12 +2489,11 @@ pub async fn serve(
     };
     let directory = tty7_common::paths::prepare_config_dir()?;
     let config_path = directory.join("server.json");
-    let mut settings = tty7_common::config::read_json::<crate::config::Settings>(&config_path)?
-        .unwrap_or_else(|| crate::config::Settings {
+    let mut settings =
+        crate::config::Settings::load(&config_path)?.unwrap_or_else(|| crate::config::Settings {
             id: uuid::Uuid::nil(),
-            dark: false,
             mobile: Default::default(),
-            config: ServerConfig {
+            config: ServerSettings {
                 working_directory: Some(WorkingDirectory {
                     strategy: Some(WorkingDirectoryStrategy::Inherit as i32),
                     path: String::new(),
@@ -2664,8 +2510,6 @@ pub async fn serve(
     }
     let saved_path = directory.join("workspaces.json");
     let restore = settings.config.restore_session.unwrap();
-    #[cfg(unix)]
-    let restore = restore || inheritance.is_some();
     let saved = if restore {
         crate::saved::SavedState::load(&saved_path)?
     } else {
@@ -2673,31 +2517,18 @@ pub async fn serve(
     };
     let devices = &settings.mobile.devices;
     let enabled = settings.mobile.enabled;
+    let tabs_to_restore: Vec<_> = saved
+        .tabs
+        .iter()
+        .map(|tab| tab.id.clone().unwrap())
+        .collect();
     let state = State {
+        server_instance_id: uuid::Uuid::new_v4().to_string(),
         revision: 0,
-        workspaces: saved
-            .workspaces
-            .iter()
-            .map(|workspace| Workspace {
-                id: Some(workspace.id.clone()),
-                name: workspace.name.clone(),
-                tab_ids: workspace.tab_ids.clone(),
-                groups: Some(workspace.groups.clone()),
-            })
-            .collect(),
-        tabs: saved
-            .tabs
-            .iter()
-            .map(|tab| Tab {
-                id: Some(tab.id.clone()),
-                name: tab.name.clone(),
-                group_id: tab.group_id.clone(),
-                auto_group: tab.auto_group.clone(),
-                layout: Some(tab.layout.clone()),
-            })
-            .collect(),
+        workspaces: saved.workspaces,
+        tabs: saved.tabs,
         panes: Vec::new(),
-        config: Some(settings.config.clone()),
+        settings: Some(settings.config.clone()),
         access: Some(RemoteAccessState {
             enabled,
             devices: devices.clone(),
@@ -2710,10 +2541,7 @@ pub async fn serve(
         }),
     };
     let token = uuid::Uuid::new_v4();
-    let (socket, listener) = tty7_transport::tcp::listen(0).await?;
-    #[cfg(unix)]
-    let mut listener = listener;
-    let (shutdown, _) = watch::channel(false);
+    let (socket, listener) = tty7_transport::tcp::listen().await?;
     let service = Service {
         operations: Default::default(),
         auth: Arc::new(crate::auth::Auth::new(
@@ -2732,61 +2560,18 @@ pub async fn serve(
         )),
         store: Store::new(
             state,
-            saved.clone(),
+            saved.panes,
             settings,
             directory.clone(),
             !restore && saved_path.exists(),
         ),
         terminals: Default::default(),
         windows: Default::default(),
-        handoff: Default::default(),
-        shutdown,
-        socket: socket.to_string(),
-        started: Instant::now(),
-        info: ServerInfo {
-            instance: Some(uuid::Uuid::new_v4().to_string()),
-            build: Some(env!("CARGO_PKG_VERSION").to_owned()),
-            api_version: Some(1),
-            features: if cfg!(unix) {
-                vec!["handoff".into()]
-            } else {
-                Vec::new()
-            },
-            home: std::env::home_dir().map(|path| path.to_string_lossy().into_owned()),
-            separator: Some(std::path::MAIN_SEPARATOR.to_string()),
-        },
+        shutdown: watch::channel(false).0,
         mobile_access: crate::mobile_access::MobileAccess::new(),
     };
-    #[cfg(unix)]
-    if let Some((fd, _)) = inheritance {
-        let carried = crate::handoff::read(fd)?;
-        for record in carried {
-            let master = crate::terminal::inherited::AdoptedMaster::from_fd(record.master_fd)?;
-            let child = crate::terminal::inherited::AdoptedChild::new(record.pid);
-            let (terminal, output) = Terminal::over_pty(
-                Box::new(master),
-                Box::new(child),
-                record.pane.clone(),
-                record.size,
-                record.integration_dir,
-            )?;
-            {
-                let mut live = terminal.live.lock().unwrap();
-                live.restore(record.snapshot);
-                live.osc.prompt = record.prompt;
-            }
-            service
-                .store
-                .edit(false, move |data| {
-                    data.state.panes.push(record.pane);
-                    Ok(())
-                })
-                .await?;
-            service.follow(terminal, output, None);
-        }
-    }
-    for tab in &saved.tabs {
-        if let Err(error) = service.restore_tab(&tab.id).await {
+    for id in tabs_to_restore {
+        if let Err(error) = service.restore_tab(&id).await {
             log::error!("tab restoration failed: {error}");
         }
     }
@@ -2811,71 +2596,72 @@ pub async fn serve(
                 }
             })?;
     }
-    crate::config::publish_endpoint(std::num::NonZeroU16::new(socket.port()).unwrap(), token)?;
-    loop {
-        let mut stopping = service.shutdown.subscribe();
+    let runtime_path = directory.join("runtime.json");
+    tty7_common::config::write_json(
+        &runtime_path,
+        &tty7_common::config::ServerRuntime {
+            pid: Some(std::process::id()),
+            port: std::num::NonZeroU16::new(socket.port()),
+            token: Some(token),
+        },
+        true,
+    )?;
+    let result: anyhow::Result<()> = async {
         if enabled {
             service.mobile_access.set_enabled(&service, true).await?;
         }
-        let windows = service.windows.clone();
         service
             .router()
             .serve_with_incoming_shutdown(listener, async {
                 #[cfg(unix)]
-                tokio::select! {
-                    _ = terminate.recv() => { service.shutdown.send_replace(true); }
-                    _ = stopping.wait_for(|stopping| *stopping) => {}
+                {
+                    let _ = terminate.recv().await;
+                    service.shutdown.send_replace(true);
                 }
                 #[cfg(windows)]
-                let _ = stopping.wait_for(|stopping| *stopping).await;
-                windows.lock().unwrap().clear();
+                let _ = service
+                    .shutdown
+                    .subscribe()
+                    .wait_for(|stopping| *stopping)
+                    .await;
+                service.windows.lock().unwrap().clear();
             })
             .await?;
         service.mobile_access.stop().await;
-        #[cfg(unix)]
-        if let Some(exe) = service.handoff.lock().unwrap().take() {
-            service.store.flush().await?;
-            let terminals: Vec<_> = service
-                .terminals
-                .lock()
-                .unwrap()
-                .values()
-                .cloned()
-                .collect();
-            if let Err(error) = crate::handoff::replace(&exe, &terminals) {
-                log::error!("process handoff failed: {error}");
+        let terminals: Vec<_> = service
+            .terminals
+            .lock()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect();
+        for terminal in terminals {
+            let snapshot = terminal.snapshot()?.0.data;
+            let path = directory.join(format!("scrollback/{}.snap", terminal.id));
+            if let Some(parent) = path.parent() {
+                tokio::fs::create_dir_all(parent).await?;
             }
-            service.shutdown.send_replace(false);
-            (_, listener) = tty7_transport::tcp::listen(socket.port()).await?;
-            continue;
+            tokio::fs::write(path, snapshot).await?;
+            terminal.live.lock().unwrap().managed_exit = true;
+            terminal.kill().await?;
+            terminal.wait_exit().await;
         }
-        break;
+        service.store.flush().await?;
+        Ok(())
     }
-    let terminals: Vec<_> = service
-        .terminals
-        .lock()
-        .unwrap()
-        .values()
-        .cloned()
-        .collect();
-    for terminal in terminals {
-        let snapshot = terminal.snapshot().0;
-        let path = directory.join(format!("scrollback/{}.json", terminal.id));
-        if let Some(parent) = path.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-        tokio::fs::write(path, serde_json::to_vec(&snapshot)?).await?;
-        terminal.live.lock().unwrap().managed_exit = true;
-        terminal.kill().await?;
-        terminal.wait_exit().await;
+    .await;
+    let removed = std::fs::remove_file(runtime_path);
+    result?;
+    if let Err(error) = removed
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(error.into());
     }
-    service.store.flush().await?;
-    crate::config::clear_endpoint()?;
     Ok(())
 }
 
 async fn remove_scrollback(id: &str) -> Result<(), Status> {
-    let path = tty7_common::paths::config_path(&format!("scrollback/{id}.json")).unwrap();
+    let path = tty7_common::paths::config_path(&format!("scrollback/{id}.snap")).unwrap();
     match tokio::fs::remove_file(path).await {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),

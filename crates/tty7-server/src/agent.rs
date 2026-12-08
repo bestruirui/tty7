@@ -1,16 +1,11 @@
 use serde::Deserialize;
 use std::collections::HashMap;
 pub use tty7_proto::v1::{
-    AgentEventKind, AgentKind, AgentSettings, AgentState as AgentSessionState, AgentStatus,
+    AgentEventKind, AgentKind, AgentState as AgentSessionState, AgentStatus,
     ReportAgentEventRequest,
 };
 
 pub trait AgentExt: Sized + Copy + PartialEq {
-    const ALL: [AgentKind; 28];
-    fn aliases(self) -> &'static [&'static str];
-    fn slug(self) -> &'static str;
-    fn from_slug(name: &str) -> Option<AgentKind>;
-    fn display_name(self) -> &'static str;
     fn resume_command(self, session_id: &str, launch_argv: Option<&[String]>) -> Option<String>;
     fn opts_out_of_sessions(self, argv: &[String]) -> bool;
     fn start_command(self, session_id: &str, launch_argv: Option<&[String]>) -> Option<String>;
@@ -28,8 +23,6 @@ pub trait AgentExt: Sized + Copy + PartialEq {
     fn replay_flags(self, argv: &[String]) -> Option<Vec<String>>;
     fn session_free_tail(self, argv: &[String]) -> Option<Vec<&str>>;
     fn match_token(token: &str) -> Option<AgentKind>;
-    fn binary(self) -> &'static str;
-    fn launch_command(self, overrides: &HashMap<String, String>) -> String;
     fn detect_from_argv(argv: &[String]) -> Option<AgentKind>;
     fn detect_from_argv_with(
         argv: &[String],
@@ -42,172 +35,6 @@ pub trait AgentExt: Sized + Copy + PartialEq {
 }
 
 impl AgentExt for AgentKind {
-    const ALL: [AgentKind; 28] = [
-        AgentKind::Claude,
-        AgentKind::Codex,
-        AgentKind::TraeCode,
-        AgentKind::Gemini,
-        AgentKind::Aider,
-        AgentKind::Amp,
-        AgentKind::OpenCode,
-        AgentKind::Copilot,
-        AgentKind::Cursor,
-        AgentKind::Goose,
-        AgentKind::Droid,
-        AgentKind::Pi,
-        AgentKind::Auggie,
-        AgentKind::Hermes,
-        AgentKind::Vibe,
-        AgentKind::Antigravity,
-        AgentKind::Grok,
-        AgentKind::Qwen,
-        AgentKind::OhMyPi,
-        AgentKind::Kimi,
-        AgentKind::QoderCli,
-        AgentKind::QoderCliCn,
-        AgentKind::Crush,
-        AgentKind::CodeBuddy,
-        AgentKind::Empryo,
-        AgentKind::PrimeAgent,
-        AgentKind::Muse,
-        AgentKind::Jcode,
-    ];
-
-    fn aliases(self) -> &'static [&'static str] {
-        match self {
-            AgentKind::Claude => &["claude", "claude-code"],
-            AgentKind::Codex => &["codex", "codex-cli"],
-            AgentKind::TraeCode => &["traecli", "traex"],
-            AgentKind::Gemini => &["gemini", "gemini-cli"],
-            AgentKind::Aider => &["aider", "aider-chat"],
-            AgentKind::Amp => &["amp"],
-            AgentKind::OpenCode => &["opencode"],
-            AgentKind::Copilot => &["copilot"],
-            AgentKind::Cursor => &["cursor-agent"],
-            AgentKind::Goose => &["goose"],
-            AgentKind::Droid => &["droid"],
-            AgentKind::Pi => &["pi"],
-            AgentKind::Auggie => &["auggie"],
-            AgentKind::Hermes => &["hermes"],
-            AgentKind::Vibe => &["vibe", "vibe-acp"],
-            // `agy` only. The `antigravity` binary the IDE installs is a
-            // launcher shim in the shape of VS Code's `code`, not the terminal
-            // agent — and the name also collides with `python3 -m antigravity`,
-            // the standard way to trigger Python's own easter egg.
-            AgentKind::Antigravity => &["agy"],
-            AgentKind::Grok => &["grok"],
-            AgentKind::Qwen => &["qwen", "qwen-code"],
-            // Oh My Pi is a fork of Pi, but it ships one binary of its own and
-            // never installs a `pi`, so the two names stay disjoint.
-            AgentKind::OhMyPi => &["omp"],
-            // Both the standalone Kimi Code CLI and the legacy open-source
-            // kimi-cli install a `kimi` — same vendor, same brand, so one
-            // detection covers them. Only the standalone one has hooks.
-            AgentKind::Kimi => &["kimi", "kimi-code"],
-            // The npm package installs two binaries and `qoder` is the one the
-            // documentation tells people to run: it dispatches to the CLI for a
-            // bare invocation, a flag, or a prompt, and only hands off to the
-            // IDE for `ide`/`chat`/`serve-web`/`tunnel` or a path that exists.
-            // Detecting only `qodercli` would miss every session started the
-            // documented way, since the dispatcher is what the pty sees. An IDE
-            // launch is the cost: it wears the CLI's avatar for as long as the
-            // launcher takes to exit.
-            AgentKind::QoderCli => &["qoder", "qodercli"],
-            // The mainland-China build of Qoder: the same vendor as the global
-            // one, a separate install that keeps its state in `~/.qoder-cn`.
-            // It ships the same dispatcher-plus-CLI pair under `-cn` names, so
-            // `qoder-cn` is detected too. A bare `qoder` still belongs to the
-            // global build.
-            AgentKind::QoderCliCn => &["qodercn", "qoderclicn", "qoder-cn"],
-            // Charm's terminal agent. One binary, and the name on `PATH` is
-            // the one it starts as.
-            AgentKind::Crush => &["crush"],
-            // Tencent's terminal agent. The npm package installs `codebuddy`,
-            // `codebuddy-code` and the short `cbc`, all pointing at one script.
-            // `cbc` also names the COIN-OR solver; a solver run wearing the
-            // avatar until it exits is the cost of catching the short name.
-            AgentKind::CodeBuddy => &["codebuddy", "codebuddy-code", "cbc"],
-            AgentKind::Empryo => &["empryo"],
-            AgentKind::Muse => &["muse"],
-            AgentKind::Jcode => &["jcode"],
-            AgentKind::PrimeAgent => &["prime-agent"],
-            AgentKind::Unspecified => unreachable!("agent kind is required"),
-        }
-    }
-
-    fn slug(self) -> &'static str {
-        match self {
-            AgentKind::Claude => "claude",
-            AgentKind::Codex => "codex",
-            AgentKind::TraeCode => "traecli",
-            AgentKind::Gemini => "gemini",
-            AgentKind::Aider => "aider",
-            AgentKind::Amp => "amp",
-            AgentKind::OpenCode => "opencode",
-            AgentKind::Copilot => "copilot",
-            AgentKind::Cursor => "cursor",
-            AgentKind::Goose => "goose",
-            AgentKind::Droid => "droid",
-            AgentKind::Pi => "pi",
-            AgentKind::Auggie => "auggie",
-            AgentKind::Hermes => "hermes",
-            AgentKind::Vibe => "vibe",
-            AgentKind::Antigravity => "antigravity",
-            AgentKind::Grok => "grok",
-            AgentKind::Qwen => "qwen",
-            AgentKind::OhMyPi => "omp",
-            AgentKind::Kimi => "kimi",
-            AgentKind::QoderCli => "qodercli",
-            AgentKind::Crush => "crush",
-            AgentKind::CodeBuddy => "codebuddy",
-            AgentKind::Empryo => "empryo",
-            AgentKind::Muse => "muse",
-            AgentKind::Jcode => "jcode",
-            AgentKind::PrimeAgent => "prime-agent",
-            AgentKind::QoderCliCn => "qoderclicn",
-            AgentKind::Unspecified => unreachable!("agent kind is required"),
-        }
-    }
-
-    fn from_slug(name: &str) -> Option<AgentKind> {
-        let name = name.trim().to_ascii_lowercase();
-        AgentKind::ALL.into_iter().find(|a| a.slug() == name)
-    }
-
-    fn display_name(self) -> &'static str {
-        match self {
-            AgentKind::Claude => "Claude Code",
-            AgentKind::Codex => "Codex",
-            AgentKind::TraeCode => "TraeCode",
-            AgentKind::Gemini => "Gemini",
-            AgentKind::Aider => "Aider",
-            AgentKind::Amp => "Amp",
-            AgentKind::OpenCode => "OpenCode",
-            AgentKind::Copilot => "Copilot",
-            AgentKind::Cursor => "Cursor",
-            AgentKind::Goose => "Goose",
-            AgentKind::Droid => "Droid",
-            AgentKind::Pi => "Pi",
-            AgentKind::Auggie => "Auggie",
-            AgentKind::Hermes => "Hermes",
-            AgentKind::Vibe => "Vibe",
-            AgentKind::Antigravity => "Antigravity",
-            AgentKind::Grok => "Grok",
-            AgentKind::Qwen => "Qwen Code",
-            AgentKind::OhMyPi => "Oh My Pi",
-            AgentKind::Kimi => "Kimi Code",
-            AgentKind::QoderCli => "Qoder CLI",
-            AgentKind::Crush => "Crush",
-            AgentKind::CodeBuddy => "CodeBuddy",
-            AgentKind::Empryo => "Empryo",
-            AgentKind::Muse => "Muse Code",
-            AgentKind::Jcode => "jcode",
-            AgentKind::PrimeAgent => "Prime Agent",
-            AgentKind::QoderCliCn => "Qoder CN CLI",
-            AgentKind::Unspecified => unreachable!("agent kind is required"),
-        }
-    }
-
     fn resume_command(self, session_id: &str, launch_argv: Option<&[String]>) -> Option<String> {
         if launch_argv.is_some_and(|argv| self.opts_out_of_sessions(argv)) {
             return None;
@@ -217,7 +44,6 @@ impl AgentExt for AgentKind {
             AgentKind::Claude => Some(format!("claude{flags} --resume {session_id}")),
             AgentKind::Codex => Some(format!("codex resume {session_id}{flags}")),
             AgentKind::TraeCode => Some(format!("traecli resume {session_id}{flags}")),
-            AgentKind::Gemini => Some(format!("gemini{flags} --resume {session_id}")),
             AgentKind::OpenCode => Some(format!("opencode{flags} --session {session_id}")),
             AgentKind::Amp => Some(format!("amp threads continue {session_id}{flags}")),
             AgentKind::Auggie => Some(format!("auggie{flags} --resume {session_id}")),
@@ -239,18 +65,13 @@ impl AgentExt for AgentKind {
             AgentKind::Kimi => Some(format!("kimi{flags} --session {session_id}")),
             AgentKind::Crush => Some(format!("crush{flags} --session {session_id}")),
             AgentKind::CodeBuddy => Some(format!("codebuddy{flags} --resume {session_id}")),
-            AgentKind::Empryo => Some(format!("empryo{flags} --session {session_id}")),
-            // Root options may sit on either side of `resume`.
-            AgentKind::Muse => Some(format!("muse{flags} resume {session_id}")),
-            AgentKind::Jcode => Some(format!("jcode{flags} --resume {session_id}")),
-            AgentKind::PrimeAgent => Some(format!("prime-agent{flags} --resume {session_id}")),
             _ => None,
         }
     }
 
     fn opts_out_of_sessions(self, argv: &[String]) -> bool {
         let ephemeral: &[&str] = match self {
-            AgentKind::Pi | AgentKind::OhMyPi | AgentKind::PrimeAgent => &["--no-session"],
+            AgentKind::Pi | AgentKind::OhMyPi => &["--no-session"],
             // "Do not save conversation history" — nothing is persisted, so
             // there is no session left to resume from.
             AgentKind::Auggie => &["--dont-save-session"],
@@ -352,10 +173,8 @@ impl AgentExt for AgentKind {
         let named = argv.iter().position(|t| names_self(t))?;
         let mut tail: Vec<&str> = argv[named + 1..].iter().map(String::as_str).collect();
 
-        if matches!(
-            self,
-            AgentKind::Codex | AgentKind::TraeCode | AgentKind::Muse
-        ) && matches!(tail.first(), Some(&"resume") | Some(&"fork"))
+        if matches!(self, AgentKind::Codex | AgentKind::TraeCode)
+            && matches!(tail.first(), Some(&"resume") | Some(&"fork"))
         {
             tail.remove(0);
             if tail.first().is_some_and(|t| !t.starts_with('-')) {
@@ -400,9 +219,6 @@ impl AgentExt for AgentKind {
                 "--from-pr",
                 "--fork-session",
             ],
-            // `--session-id` and `--session-file` name a session too, and Gemini
-            // rejects them outright alongside `--resume`.
-            AgentKind::Gemini => &["--resume", "-r", "--session-id", "--session-file"],
             AgentKind::Cursor => &["--resume", "-r", "--continue"],
             AgentKind::Copilot | AgentKind::Auggie | AgentKind::Hermes => {
                 &["--resume", "-r", "--continue", "-c"]
@@ -448,15 +264,6 @@ impl AgentExt for AgentKind {
             // `--resume`, `-r` and `--session` are three spellings of one flag
             // in Oh My Pi; `--session-dir` is a different one and survives.
             AgentKind::OhMyPi => &["--resume", "-r", "--session", "--fork", "--continue", "-c"],
-            // Prime Agent is a Pi fork with the same session switches;
-            // `--session-dir` is a different option and survives.
-            AgentKind::PrimeAgent => &["--resume", "-r", "--fork", "--continue", "-c"],
-            // empryo resumes with `--session <id>`; `--save-session` only
-            // applies to headless runs and is not a session selector.
-            AgentKind::Empryo => &["--session"],
-            // `muse resume --last` picks the newest session instead of the id.
-            AgentKind::Muse => &["--last"],
-            AgentKind::Jcode => &["--resume"],
             // `--resume`/`-r` is Kimi's hidden alias for `--session`/`-S`.
             // `--agent`/`--agent-file` bind the main agent at session creation
             // and Kimi rejects either next to `--session` outright; resuming
@@ -544,29 +351,9 @@ impl AgentExt for AgentKind {
     }
 
     fn match_token(token: &str) -> Option<AgentKind> {
-        // Muse Code's `muse` launcher execs a versioned binary,
-        // `muse-bin-<version>`, so that is the name the process runs under.
-        let token = if token.starts_with("muse-bin-") {
-            "muse"
-        } else {
-            token
-        };
         AgentKind::ALL
             .into_iter()
             .find(|a| a.aliases().contains(&token))
-    }
-
-    fn binary(self) -> &'static str {
-        self.aliases()[0]
-    }
-
-    fn launch_command(self, overrides: &HashMap<String, String>) -> String {
-        overrides
-            .iter()
-            .find(|(slug, _)| AgentKind::from_slug(slug) == Some(self))
-            .map(|(_, line)| line.trim())
-            .filter(|line| !line.is_empty())
-            .map_or_else(|| self.binary().to_string(), str::to_string)
     }
 
     fn detect_from_argv(argv: &[String]) -> Option<AgentKind> {
@@ -754,9 +541,6 @@ pub fn parse_agent_event_body(json: &[u8]) -> Option<ReportAgentEventRequest> {
         message: Option<String>,
         cwd: Option<String>,
         source: Option<String>,
-        permission_mode: Option<String>,
-        model: Option<String>,
-        effort: Option<String>,
     }
     let wire: Wire = serde_json::from_slice(json).ok()?;
     let event = match wire.event.as_str() {
@@ -771,21 +555,15 @@ pub fn parse_agent_event_body(json: &[u8]) -> Option<ReportAgentEventRequest> {
         _ => return None,
     };
     Some(ReportAgentEventRequest {
-        agent: wire
-            .agent
-            .as_deref()
-            .and_then(AgentKind::from_slug)
-            .map(|agent| agent as i32),
+        agent: match wire.agent {
+            Some(slug) => Some(AgentKind::from_slug(&slug)? as i32),
+            None => None,
+        },
         event: Some(event as i32),
         session_id: wire.session_id.filter(|value| !value.trim().is_empty()),
         message: wire.message.filter(|value| !value.trim().is_empty()),
         cwd: wire.cwd.filter(|value| !value.trim().is_empty()),
         source: wire.source.filter(|value| !value.trim().is_empty()),
-        settings: Some(AgentSettings {
-            permission_mode: wire.permission_mode,
-            model: wire.model,
-            effort: wire.effort,
-        }),
         ..Default::default()
     })
 }
@@ -799,7 +577,7 @@ fn program_on_path(program: &str, path: &std::ffi::OsStr) -> bool {
         // The launch is typed into a shell, which expands a leading `~/`.
         let home = program
             .strip_prefix("~/")
-            .and_then(|rest| Some(std::path::PathBuf::from(std::env::var_os("HOME")?).join(rest)));
+            .and_then(|rest| Some(std::env::home_dir()?.join(rest)));
         return is_executable(home.as_deref().unwrap_or(std::path::Path::new(program)));
     }
     let exts: &[&str] = if cfg!(windows) {
@@ -846,12 +624,12 @@ mod executable_tests {
             std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
             assert!(!program_on_path("codex", dir.path().as_os_str()));
         }
-        std::fs::create_dir(dir.path().join("gemini")).unwrap();
+        std::fs::create_dir(dir.path().join("qwen")).unwrap();
         let path =
             std::env::join_paths([std::path::Path::new("/nonexistent"), dir.path()]).unwrap();
         assert!(program_on_path("claude", &path));
         assert!(
-            !program_on_path("gemini", &path),
+            !program_on_path("qwen", &path),
             "a directory is not a program"
         );
         assert!(!program_on_path("aider", &path));
@@ -996,10 +774,6 @@ mod behavior_tests {
             Some(AgentKind::TraeCode)
         );
         assert_eq!(
-            AgentKind::detect_from_argv(&argv(&["/usr/local/bin/gemini"])),
-            Some(AgentKind::Gemini)
-        );
-        assert_eq!(
             AgentKind::detect_from_argv(&argv(&["cursor-agent"])),
             Some(AgentKind::Cursor)
         );
@@ -1109,10 +883,6 @@ mod behavior_tests {
             AgentKind::detect_from_argv(&argv(&["npx", "@anthropic-ai/claude-code"])),
             Some(AgentKind::Claude)
         );
-        assert_eq!(
-            AgentKind::detect_from_argv(&argv(&["npx", "@google/gemini-cli"])),
-            Some(AgentKind::Gemini)
-        );
     }
 
     #[test]
@@ -1150,100 +920,11 @@ mod behavior_tests {
     }
 
     #[test]
-    fn muse_and_jcode_are_detected_and_resume() {
-        assert_eq!(
-            AgentKind::detect_from_argv(&argv(&["muse", "--yolo"])),
-            Some(AgentKind::Muse)
-        );
-        // The `muse` launcher execs a versioned binary.
-        assert_eq!(
-            AgentKind::detect_from_argv(&argv(&[
-                "/home/me/.local/share/muse/muse-bin-1.4.2",
-                "--yolo"
-            ])),
-            Some(AgentKind::Muse)
-        );
-        assert_eq!(
-            AgentKind::detect_from_argv(&argv(&["/home/me/.jcode/builds/stable/jcode"])),
-            Some(AgentKind::Jcode)
-        );
-        assert_eq!(AgentKind::from_slug("muse"), Some(AgentKind::Muse));
-        assert_eq!(AgentKind::from_slug("jcode"), Some(AgentKind::Jcode));
-        assert_eq!(
-            AgentKind::Muse
-                .resume_command("s-1", Some(&argv(&["muse", "--yolo"])))
-                .as_deref(),
-            Some("muse --yolo resume s-1")
-        );
-        assert_eq!(
-            AgentKind::Muse
-                .resume_command("s-1", Some(&argv(&["muse", "resume", "old", "--yolo"])))
-                .as_deref(),
-            Some("muse --yolo resume s-1")
-        );
-        assert_eq!(
-            AgentKind::Muse
-                .resume_command("s-1", Some(&argv(&["muse", "resume", "--last", "--yolo"])))
-                .as_deref(),
-            Some("muse --yolo resume s-1")
-        );
-        assert_eq!(
-            AgentKind::Jcode
-                .resume_command("s-1", Some(&argv(&["jcode", "--resume", "old"])))
-                .as_deref(),
-            Some("jcode --resume s-1")
-        );
-    }
-
-    #[test]
-    fn empryo_and_prime_agent_are_detected_and_resume() {
-        assert_eq!(
-            AgentKind::detect_from_argv(&argv(&[
-                "/home/me/.empryo/bin/empryo",
-                "--session",
-                "750adff9"
-            ])),
-            Some(AgentKind::Empryo)
-        );
-        assert_eq!(
-            AgentKind::detect_from_argv(&argv(&["prime-agent", "--model", "x"])),
-            Some(AgentKind::PrimeAgent)
-        );
-        assert_eq!(AgentKind::from_slug("empryo"), Some(AgentKind::Empryo));
-        assert_eq!(
-            AgentKind::from_slug("prime-agent"),
-            Some(AgentKind::PrimeAgent)
-        );
-        assert_eq!(
-            AgentKind::Empryo
-                .resume_command(
-                    "750adff9-f366",
-                    Some(&argv(&["empryo", "--session", "old"]))
-                )
-                .as_deref(),
-            Some("empryo --session 750adff9-f366")
-        );
-        assert_eq!(
-            AgentKind::PrimeAgent
-                .resume_command(
-                    "s-1",
-                    Some(&argv(&["prime-agent", "-r", "old", "--model", "m"]))
-                )
-                .as_deref(),
-            Some("prime-agent --model m --resume s-1")
-        );
-        assert_eq!(
-            AgentKind::PrimeAgent
-                .resume_command("s-1", Some(&argv(&["prime-agent", "--no-session"]))),
-            None
-        );
-    }
-
-    #[test]
     fn detects_newer_agents_by_command() {
         for (cmd, agent) in [
             ("auggie", AgentKind::Auggie),
             ("agy", AgentKind::Antigravity),
+            ("antigravity-cli", AgentKind::Antigravity),
             ("vibe-acp", AgentKind::Vibe),
             ("grok", AgentKind::Grok),
             ("/usr/local/bin/qwen", AgentKind::Qwen),
@@ -1317,8 +998,8 @@ mod behavior_tests {
             Some(AgentKind::Claude)
         );
         assert_eq!(
-            AgentKind::detect_from_command_with("npx.cmd @google/gemini-cli", &none),
-            Some(AgentKind::Gemini)
+            AgentKind::detect_from_command_with("npx.cmd @openai/codex", &none),
+            Some(AgentKind::Codex)
         );
         assert_eq!(
             AgentKind::detect_from_command_with("notepad claude.txt", &none),
@@ -1996,14 +1677,14 @@ mod behavior_tests {
             // Keys are read the way `from_slug` reads them.
             ("Codex", "codex --model o3"),
             // A blank entry is no override at all.
-            ("gemini", "   "),
+            ("qwen", "   "),
         ]);
         assert_eq!(
             AgentKind::Claude.launch_command(&set),
             "claude --dangerously-skip-permissions"
         );
         assert_eq!(AgentKind::Codex.launch_command(&set), "codex --model o3");
-        assert_eq!(AgentKind::Gemini.launch_command(&set), "gemini");
+        assert_eq!(AgentKind::Qwen.launch_command(&set), "qwen");
         assert_eq!(AgentKind::Aider.launch_command(&set), "aider");
     }
 
@@ -2049,7 +1730,7 @@ mod behavior_tests {
             ("claude", "npx @anthropic-ai/claude-code"),
             ("codex", "bash -lc codex"),
             // Already detected as itself; mapping it would add nothing.
-            ("gemini", "gemini --yolo"),
+            ("qwen", "qwen --yolo"),
             ("not-an-agent", "cc"),
         ]));
         assert!(aliases.is_empty(), "{aliases:?}");
@@ -2081,18 +1762,6 @@ impl AgentStateExt for AgentSessionState {
         }
         if let Some(session) = request.session_id.as_ref() {
             agent.session_id = Some(session.clone());
-        }
-        if let Some(settings) = &request.settings {
-            let current = agent.settings.get_or_insert_with(AgentSettings::default);
-            if settings.model.is_some() {
-                current.model = settings.model.clone();
-            }
-            if settings.permission_mode.is_some() {
-                current.permission_mode = settings.permission_mode.clone();
-            }
-            if settings.effort.is_some() {
-                current.effort = settings.effort.clone();
-            }
         }
         match kind {
             AgentEventKind::SessionStart | AgentEventKind::SessionEnd => {

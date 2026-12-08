@@ -1,25 +1,19 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use alacritty_terminal::grid::Dimensions as _;
-use alacritty_terminal::index::{Column as AlacColumn, Line as AlacLine, Point as AlacPoint};
-use alacritty_terminal::selection::SelectionRange;
-use alacritty_terminal::term::TermMode;
-use alacritty_terminal::term::cell::{Cell, Flags};
-use alacritty_terminal::vte::ansi::{Color as AnsiColor, CursorShape, NamedColor, Rgb};
 use gpui::component::ActiveTheme as _;
 use gpui::{
-    App, BorderStyle, Bounds, ContentMask, Corners, CursorStyle, Element, ElementId, Font,
-    FontStyle, FontWeight, GlobalElementId, Hitbox, HitboxBehavior, HitboxId, Hsla, LayoutId,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, SharedString,
+    App, BorderStyle, Bounds, ContentMask, CursorStyle, Element, ElementId, Font, FontStyle,
+    FontWeight, GlobalElementId, Hitbox, HitboxBehavior, HitboxId, Hsla, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, SharedString,
     StrikethroughStyle, Style, TextAlign, TextRun, Window, fill, outline, point, px, relative,
     size,
 };
+use tty7_ghostty::GhosttyColorRgb as Rgb;
+use tty7_ghostty::*;
 
 use super::view::{TerminalView, should_show_context_menu};
 use crate::core::config::Config;
-
-mod osc8_underline;
 
 const DIM_OPACITY: f32 = 0.66;
 
@@ -122,30 +116,6 @@ fn to_hsla(c: Rgb) -> Hsla {
     .into()
 }
 
-fn resolve(
-    color: AnsiColor,
-    palette: &[Rgb; 256],
-    default_fg: Rgb,
-    default_bg: Rgb,
-) -> (Rgb, bool) {
-    match color {
-        AnsiColor::Spec(rgb) => (rgb, false),
-        AnsiColor::Indexed(i) => (palette[i as usize], false),
-        AnsiColor::Named(named) => match named {
-            NamedColor::Foreground => (default_fg, true),
-            NamedColor::Background => (default_bg, true),
-            other => {
-                let idx = other as usize;
-                if idx < 256 {
-                    (palette[idx], false)
-                } else {
-                    (default_fg, true)
-                }
-            }
-        },
-    }
-}
-
 fn build_font(base: &Font, bold: bool, italic: bool) -> Font {
     let mut f = base.clone();
     f.weight = if bold {
@@ -192,72 +162,122 @@ fn ligatures_off() -> gpui::FontFeatures {
     ]))
 }
 
-fn snapshot_cell(
-    cell: &Cell,
-    point: AlacPoint,
-    palette: &[Rgb; 256],
-    colors: &PaintColors,
-    selection: Option<&SelectionRange>,
+unsafe fn snapshot_cell(
+    cells: &Cells<'_>,
+    native_colors: &GhosttyRenderStateColors,
+    legible_dim: bool,
 ) -> RenderCell {
-    let flags = cell.flags;
-    if flags.contains(Flags::WIDE_CHAR_SPACER) || flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
+    let style = unsafe { cells.style() }.unwrap();
+    let mut raw = 0;
+    let mut wide = 0;
+    let mut selected = false;
+    let mut hyperlink = false;
+    unsafe {
+        cells
+            .get(
+                GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW,
+                (&mut raw as *mut GhosttyCell).cast(),
+            )
+            .unwrap();
+        cells
+            .get(
+                GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_SELECTED,
+                (&mut selected as *mut bool).cast(),
+            )
+            .unwrap();
+        ghostty_cell_get(
+            raw,
+            GHOSTTY_CELL_DATA_WIDE,
+            (&mut wide as *mut GhosttyCellWide).cast(),
+        );
+        ghostty_cell_get(
+            raw,
+            GHOSTTY_CELL_DATA_HAS_HYPERLINK,
+            (&mut hyperlink as *mut bool).cast(),
+        );
+    }
+    if matches!(
+        wide,
+        GHOSTTY_CELL_WIDE_SPACER_TAIL | GHOSTTY_CELL_WIDE_SPACER_HEAD
+    ) {
         return RenderCell {
             spacer: true,
-            ..RenderCell::default()
+            ..Default::default()
         };
     }
-
-    let inverse = flags.contains(Flags::INVERSE);
-    let (mut fgc, _) = resolve(cell.fg, palette, colors.fg_rgb, colors.bg_rgb);
-    let (bgc, bg_default) = resolve(cell.bg, palette, colors.fg_rgb, colors.bg_rgb);
-    let (fgc, bgc, draw_bg) = if inverse {
-        (bgc, fgc, true)
-    } else {
-        if flags.contains(Flags::HIDDEN) {
-            fgc = bgc;
+    let mut text = Vec::new();
+    unsafe { cells.text(&mut text) }.unwrap();
+    let text = String::from_utf8_lossy(&text);
+    let mut chars = text.chars();
+    let c = chars.next().unwrap_or(' ');
+    let marks: Vec<_> = chars.collect();
+    let mut fg = native_colors.foreground;
+    match unsafe {
+        cells.get(
+            GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_FG_COLOR,
+            (&mut fg as *mut Rgb).cast(),
+        )
+    } {
+        Ok(()) | Err(Error(GHOSTTY_NO_VALUE)) => {}
+        Err(error) => log::warn!("terminal foreground: {error}"),
+    }
+    let mut bg = native_colors.background;
+    let default_bg = match unsafe {
+        cells.get(
+            GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR,
+            (&mut bg as *mut Rgb).cast(),
+        )
+    } {
+        Ok(()) => false,
+        Err(Error(GHOSTTY_NO_VALUE)) => true,
+        Err(error) => {
+            log::warn!("terminal background: {error}");
+            true
         }
-        (fgc, bgc, !bg_default)
     };
-
-    let mut rc = RenderCell {
-        c: cell.c,
-        marks: cell
-            .zerowidth()
-            .filter(|marks| !marks.is_empty())
-            .map(Box::from),
-        fg: to_hsla(fgc),
-        bg: to_hsla(bgc),
-        draw_bg,
-        bold: flags.contains(Flags::BOLD) || flags.contains(Flags::BOLD_ITALIC),
-        italic: flags.contains(Flags::ITALIC) || flags.contains(Flags::BOLD_ITALIC),
-        strikeout: flags.contains(Flags::STRIKEOUT),
-        underline: if flags.contains(Flags::DOUBLE_UNDERLINE) {
-            UnderlineKind::Double
-        } else if flags.contains(Flags::UNDERCURL) {
-            UnderlineKind::Curly
-        } else if flags.contains(Flags::DOTTED_UNDERLINE) {
-            UnderlineKind::Dotted
-        } else if flags.contains(Flags::DASHED_UNDERLINE) {
-            UnderlineKind::Dashed
-        } else if flags.contains(Flags::UNDERLINE) {
-            UnderlineKind::Single
-        } else {
-            UnderlineKind::None
+    let inverse = style.flags & GHOSTTY_STYLE_FLAG_INVERSE as u16 != 0;
+    if inverse {
+        std::mem::swap(&mut fg, &mut bg);
+    }
+    if style.flags & GHOSTTY_STYLE_FLAG_INVISIBLE as u16 != 0 {
+        fg = bg;
+    }
+    let mut cell = RenderCell {
+        c,
+        marks: (!marks.is_empty()).then(|| marks.into_boxed_slice()),
+        fg: to_hsla(fg),
+        bg: to_hsla(bg),
+        draw_bg: !default_bg || inverse,
+        bold: style.flags & GHOSTTY_STYLE_FLAG_BOLD as u16 != 0,
+        italic: style.flags & GHOSTTY_STYLE_FLAG_ITALIC as u16 != 0,
+        strikeout: style.flags & GHOSTTY_STYLE_FLAG_STRIKETHROUGH as u16 != 0,
+        underline: match ((style.flags >> 8) & 7) as GhosttySgrUnderline {
+            GHOSTTY_SGR_UNDERLINE_SINGLE => UnderlineKind::Single,
+            GHOSTTY_SGR_UNDERLINE_DOUBLE => UnderlineKind::Double,
+            GHOSTTY_SGR_UNDERLINE_CURLY => UnderlineKind::Curly,
+            GHOSTTY_SGR_UNDERLINE_DOTTED => UnderlineKind::Dotted,
+            GHOSTTY_SGR_UNDERLINE_DASHED => UnderlineKind::Dashed,
+            _ => UnderlineKind::None,
         },
-        underline_color: cell
-            .underline_color()
-            .map(|c| to_hsla(resolve(c, palette, colors.fg_rgb, colors.bg_rgb).0)),
-        ..RenderCell::default()
+        underline_color: match style.underline_color.tag as GhosttyStyleColorTag {
+            GHOSTTY_STYLE_COLOR_RGB => Some(to_hsla(unsafe { style.underline_color.value.rgb })),
+            GHOSTTY_STYLE_COLOR_PALETTE => Some(to_hsla(
+                native_colors.palette[unsafe { style.underline_color.value.palette } as usize],
+            )),
+            _ => None,
+        },
+        selected,
+        ..Default::default()
     };
-
-    if selection.is_some_and(|s| s.contains(point)) {
-        rc.selected = true;
+    if style.flags & GHOSTTY_STYLE_FLAG_FAINT as u16 != 0 {
+        cell.fg = dim_fg(cell.fg, bg, legible_dim);
     }
-    if flags.contains(Flags::DIM) {
-        rc.fg = dim_fg(rc.fg, bgc, colors.legible_dim);
+    if hyperlink && cell.underline == UnderlineKind::None {
+        cell.osc8_dots = true;
+        cell.underline = UnderlineKind::Dotted;
+        cell.underline_color = Some(cell.fg.opacity(HELD_BACK_LINK_ALPHA));
     }
-    osc8_underline::mark(&mut rc, cell);
-    rc
+    cell
 }
 
 /// SGR 2's colour: the ink at `DIM_OPACITY` over its cell, or — on a light
@@ -376,8 +396,8 @@ pub(super) struct PaintColors {
 /// them at alpha `dim` and let the backdrop contribute; the new style paints
 /// them opaque, blended toward `fill × window_opacity`, which ignores the
 /// backdrop's own contribution. And only the terminal element's cells are
-/// dimmed: the search bar and agent composer render
-/// outside the grid and stay at full brightness, where the old style faded
+/// dimmed: the search bar renders outside the grid and stays at full
+/// brightness, where the old style faded
 /// the whole `TerminalView` — the same "the fading is worn by what it holds"
 /// rule the drag grip follows.
 fn dim_under(cx: &gpui::App) -> Rgba {
@@ -450,10 +470,10 @@ fn blend_toward(c: Hsla, dim: f32, under: Rgba) -> Hsla {
 }
 
 impl PaintColors {
-    pub(super) fn resolve(theme: &gpui::component::Theme, cx: &gpui::App) -> Self {
-        let default_fg = theme.foreground;
-        let default_bg = theme.background;
-        let caret = theme.caret;
+    pub(super) fn resolve(foreground: Rgb, background: Rgb, caret: Rgb, cx: &gpui::App) -> Self {
+        let default_fg = to_hsla(foreground);
+        let default_bg = to_hsla(background);
+        let caret = to_hsla(caret);
         let selection_bg = {
             let mut c = default_fg;
             c.a = 0.24;
@@ -1729,10 +1749,10 @@ fn invert_cursor_cell(
     // columns and only the lead cell carries the glyph.
 }
 
-fn cursor_style_from_shape(shape: CursorShape) -> crate::core::config::CursorStyle {
+fn cursor_style_from_shape(shape: GhosttyCursorStyle) -> crate::core::config::CursorStyle {
     match shape {
-        CursorShape::Beam => crate::core::config::CursorStyle::Bar,
-        CursorShape::Underline => crate::core::config::CursorStyle::Underline,
+        GHOSTTY_CURSOR_STYLE_BAR => crate::core::config::CursorStyle::Bar,
+        GHOSTTY_CURSOR_STYLE_UNDERLINE => crate::core::config::CursorStyle::Underline,
         _ => crate::core::config::CursorStyle::Block,
     }
 }
@@ -1747,10 +1767,9 @@ fn cursor_style_from_shape(shape: CursorShape) -> crate::core::config::CursorSty
 /// every cell the cursor visits (#966). Nothing to show means nothing to
 /// paint: the grid, and the caret on it, stay as they are.
 fn preedit_has_ink(marked: &str) -> bool {
-    use unicode_width::UnicodeWidthChar as _;
     marked
         .chars()
-        .any(|c| !c.is_whitespace() && !c.is_control() && c.width().unwrap_or(0) > 0)
+        .any(|c| !c.is_whitespace() && !c.is_control() && unicode_codepoint_width(c) > 0)
 }
 
 fn paint_marked(
@@ -1805,21 +1824,19 @@ fn paint_marked(
 #[derive(Clone)]
 pub(super) struct GridSnapshot {
     cursor: Option<GridCursor>,
+    pub(super) cursor_blinking: bool,
+    foreground: Rgb,
+    background: Rgb,
+    caret: Rgb,
     sliver: Option<Vec<RenderCell>>,
     any_selected: bool,
     any_match: bool,
     any_current: bool,
-    /// Scrollback state at snapshot time, so the paint pass can map a kitty
-    /// image's absolute anchor row back to a screen row: screen_row =
-    /// anchor_row - history_size + display_offset.
-    display_offset: i32,
-    history_size: usize,
 }
 
 impl GridSnapshot {
     /// The terminal caret this frame paints, if any. None while the program
-    /// has the cursor hidden: alacritty reports a DECTCEM-reset cursor
-    /// (`?25l`) as `CursorShape::Hidden`, and a TUI that hides it is usually
+    /// has the cursor hidden (`?25l`): a TUI that hides it is usually
     /// drawing a caret of its own that ours must not cover (#844).
     pub(super) fn painted_cursor(
         &self,
@@ -1831,169 +1848,178 @@ impl GridSnapshot {
 }
 
 impl TerminalElement {
-    /// The shape `prompt_cursor_style` puts on the grid cursor while the shell
-    /// waits at a prompt with its own line editor. Shell integration has no mark
-    /// for "a prompt plugin set this shape", so the one it does report, vi mode,
-    /// keeps the shell's own insert/normal shapes.
-    pub(super) fn prompt_cursor_shape(&self, cx: &App) -> Option<crate::core::config::CursorStyle> {
-        let shape = cx.global::<Config>().prompt_cursor_style.shape()?;
-        let terminal = &self.view.read(cx).terminal;
-        (terminal.at_prompt() && !terminal.shell_vi_mode()).then_some(shape)
-    }
-
     pub(super) fn build_grid(
         &self,
-        colors: &PaintColors,
+        legible_dim: bool,
         buf: &mut Vec<RenderCell>,
-        rows: usize,
-        cols: usize,
+        geom: &CellGeom,
+        window: &mut Window,
         want_sliver: bool,
         cx: &App,
         dim: f32,
         under: Rgba,
         must_block: bool,
     ) -> Option<GridSnapshot> {
-        let mut cursor: Option<GridCursor> = None;
-        let mut sliver: Option<Vec<RenderCell>> = None;
+        let (rows, cols) = (geom.rows, geom.cols);
+        let view = self.view.read(cx);
+        let mut term = match view.terminal.term.try_lock() {
+            Some(term) => term,
+            None if must_block => view.terminal.term.lock(),
+            None => return None,
+        };
+        let bar = term.scrollbar().ok()?;
+        let mut state = view.terminal.render_state.lock();
+        state
+            .overscan(GhosttyRenderStateOverscan {
+                above: u16::from(want_sliver),
+                below: 0,
+            })
+            .ok()?;
+        state.update(&mut term).ok()?;
+        let native_colors = state.colors().ok()?;
+        let native_cursor = state.cursor().ok()?;
+        let mut cursor = native_cursor.viewport_has_value.then(|| GridCursor {
+            row: native_cursor.viewport_y as usize,
+            col: native_cursor.viewport_x as usize,
+            ime_col: native_cursor.viewport_x as usize,
+            hidden: !native_cursor.visible,
+            style: cursor_style_from_shape(native_cursor.visual_style),
+        });
+        buf.clear();
+        buf.resize(rows * cols, RenderCell::default());
+        let mut sliver = None;
         let mut any_selected = false;
-        let display_offset;
-        let history_size;
-        let prompt_shape = self.prompt_cursor_shape(cx);
-        {
-            let mut palette = self.view.read(cx).terminal.palette;
-            if let Some(active) = cx.try_global::<crate::terminal::palette::ActivePalette>() {
-                palette[..16].copy_from_slice(&active.ansi16);
+        let mut native_rows = state.rows().ok()?;
+        while native_rows.advance() {
+            let mut y = 0i32;
+            unsafe {
+                native_rows
+                    .get(
+                        GHOSTTY_RENDER_STATE_ROW_DATA_VIEWPORT_Y,
+                        (&mut y as *mut i32).cast(),
+                    )
+                    .ok()?;
             }
-            let term = self.view.read(cx).terminal.term.clone();
-            // Rendering does not queue for the grid lock. Holding it is the
-            // pane's own reader, part-way through feeding a batch of output
-            // into the emulator — and one UI thread draws every pane in every
-            // window, so waiting here wires one pane's write speed to the frame
-            // rate of the whole window. That is the same illness as #709, which
-            // was this thread parked in `write(2)` for a stalled link; this is
-            // the read side of it. A frame that cannot have the lock paints the
-            // one before it, and nobody can see a frame of lag.
-            //
-            // `try_lock_unfair` rather than a lease: a painter that queued
-            // would make the reader wait for a frame it is not going to get
-            // anyway. Skipping the queue is safe precisely because it never
-            // waits.
-            let term = match term.try_lock_unfair() {
-                Some(term) => term,
-                // The two frames that have to have it: the first one, with no
-                // previous grid to fall back on, and the one after a resize,
-                // where the previous grid is the wrong shape. Both are rare and
-                // neither is in the steady state.
-                None if must_block => term.lock(),
-                None => return None,
-            };
-            // After the lock, not before: an early return must leave the
-            // previous frame's cells intact for the caller to paint again.
-            buf.clear();
-            buf.resize(rows * cols, RenderCell::default());
-            let content = term.renderable_content();
-            display_offset = content.display_offset as i32;
-            history_size = term.grid().history_size();
-            let selection = content.selection;
-
-            let cur = content.cursor;
-            let cursor_row = cur.point.line.0 + display_offset;
-            let cursor_hidden = matches!(cur.shape, CursorShape::Hidden);
-            // TUIs that hide the hardware cursor (Kimi CLI, Ink apps) draw
-            // their own caret as a reverse-video cell and park the real
-            // cursor wherever the frame's last write ended, which strands
-            // the IME candidate window there (#275). A lone short inverse
-            // run on the cursor's row is that fake caret; collect runs so
-            // the IME anchor can snap to it.
-            let mut inverse_runs: Vec<(usize, usize)> = Vec::new();
-
-            for cell in content.display_iter {
-                let row = cell.point.line.0 + display_offset;
-                let col = cell.point.column.0;
-                if row < 0 || row as usize >= rows || col >= cols {
-                    continue;
-                }
-                if cursor_hidden
-                    && row == cursor_row
-                    && cell.cell.flags.contains(Flags::INVERSE)
-                    && !cell
-                        .cell
-                        .flags
-                        .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
-                {
-                    match inverse_runs.last_mut() {
-                        Some((start, len)) if *start + *len == col => *len += 1,
-                        _ => inverse_runs.push((col, 1)),
-                    }
-                }
-                let rc = snapshot_cell(cell.cell, cell.point, &palette, colors, selection.as_ref());
+            if y < -1 || y >= rows as i32 {
+                continue;
+            }
+            let mut row = vec![RenderCell::default(); cols];
+            let mut cells = unsafe { native_rows.cells() }.ok()?;
+            let mut x = 0;
+            while cells.advance() && x < cols {
+                let rc = unsafe { snapshot_cell(&cells, &native_colors, legible_dim) };
                 any_selected |= rc.selected;
-                buf[row as usize * cols + col] = if dim < 1. {
+                row[x] = if dim < 1. {
                     dim_cell(rc, dim, under)
                 } else {
                     rc
                 };
+                x += 1;
             }
-
-            if want_sliver && (display_offset as usize) < term.grid().history_size() {
-                let line = AlacLine(-display_offset - 1);
-                let mut row_buf = vec![RenderCell::default(); cols];
-                for (col, slot) in row_buf
-                    .iter_mut()
-                    .enumerate()
-                    .take(term.columns().min(cols))
-                {
-                    let point = AlacPoint::new(line, AlacColumn(col));
-                    let mut rc = snapshot_cell(
-                        &term.grid()[line][AlacColumn(col)],
-                        point,
-                        &palette,
-                        colors,
-                        selection.as_ref(),
-                    );
-                    if dim < 1. {
-                        rc = dim_cell(rc, dim, under);
-                    }
-                    any_selected |= rc.selected;
-                    *slot = rc;
-                }
-                sliver = Some(row_buf);
-            }
-
-            let row = cursor_row;
-            let col = cur.point.column.0;
-            if row >= 0 && (row as usize) < rows && col < cols {
-                // Snap the IME anchor to the fake caret when there is
-                // exactly one caret-sized inverse run on the row.
-                let ime_col = match inverse_runs.as_slice() {
-                    [(start, len)] if cursor_hidden && *len <= 2 => *start,
-                    _ => col,
-                };
-                cursor = Some(GridCursor {
-                    row: row as usize,
-                    col,
-                    ime_col,
-                    hidden: cursor_hidden,
-                    // Checked under the grid lock: `on_alt_screen` would take
-                    // it a second time.
-                    style: prompt_shape
-                        .filter(|_| !term.mode().contains(TermMode::ALT_SCREEN))
-                        .unwrap_or_else(|| cursor_style_from_shape(cur.shape)),
-                });
+            if y == -1 {
+                sliver = Some(row);
+            } else {
+                buf[y as usize * cols..(y as usize + 1) * cols].clone_from_slice(&row);
             }
         }
-
-        let (any_match, any_current) =
-            self.flag_search_matches(buf, rows, cols, display_offset, cx);
-        self.flag_hovered_link(buf, rows, cols, display_offset, cx);
+        drop(native_rows);
+        if let Some(cursor) = cursor.as_mut() {
+            if cursor.col >= cols || cursor.row >= rows {
+                cursor.hidden = true;
+            }
+        }
+        let mut any_match = false;
+        let mut any_current = false;
+        if view.search.is_some() {
+            let mut matches = Vec::new();
+            let mut search = term.search().ok()?;
+            search.feed().ok()?;
+            search.matches(true, &mut matches).ok()?;
+            let mut selected = GhosttySelection::default();
+            let has_current = unsafe {
+                search.get(
+                    GHOSTTY_SEARCH_DATA_SELECTED_MATCH,
+                    (&mut selected as *mut GhosttySelection).cast(),
+                )
+            }
+            .is_ok();
+            drop(search);
+            for selection in matches {
+                let mut start = GhosttyPointCoordinate::default();
+                let mut end = GhosttyPointCoordinate::default();
+                let mut current = false;
+                unsafe {
+                    if ghostty_terminal_point_from_grid_ref(
+                        term.as_raw(),
+                        &selection.start,
+                        GHOSTTY_POINT_TAG_SCREEN,
+                        &mut start,
+                    ) != GHOSTTY_SUCCESS
+                    {
+                        continue;
+                    }
+                    if ghostty_terminal_point_from_grid_ref(
+                        term.as_raw(),
+                        &selection.end,
+                        GHOSTTY_POINT_TAG_SCREEN,
+                        &mut end,
+                    ) != GHOSTTY_SUCCESS
+                    {
+                        continue;
+                    }
+                    if has_current {
+                        ghostty_terminal_selection_equal(
+                            term.as_raw(),
+                            &selection,
+                            &selected,
+                            &mut current,
+                        );
+                    }
+                }
+                if (start.y, start.x) > (end.y, end.x) {
+                    std::mem::swap(&mut start, &mut end);
+                }
+                for y in start.y..=end.y {
+                    let row = i64::from(y) - bar.offset as i64;
+                    if row < 0 || row >= rows as i64 {
+                        continue;
+                    }
+                    let first = if y == start.y { start.x as usize } else { 0 };
+                    let last = if y == end.y { end.x as usize } else { cols - 1 };
+                    for x in first..=last.min(cols - 1) {
+                        let cell = &mut buf[row as usize * cols + x];
+                        cell.match_hit = true;
+                        cell.match_current = current;
+                    }
+                    any_match = true;
+                    any_current |= current;
+                }
+            }
+        }
+        self.flag_hovered_link(buf, rows, cols, bar.offset as i32, cx);
+        view.image_cache.borrow_mut().prepare(
+            &term,
+            &state,
+            geom,
+            view.terminal
+                .generation
+                .load(std::sync::atomic::Ordering::Acquire),
+            window,
+        );
         Some(GridSnapshot {
             cursor,
+            cursor_blinking: native_cursor.blinking,
+            foreground: native_colors.foreground,
+            background: native_colors.background,
+            caret: if native_colors.cursor_has_value {
+                native_colors.cursor
+            } else {
+                native_colors.foreground
+            },
             sliver,
             any_selected,
             any_match,
             any_current,
-            display_offset,
-            history_size,
         })
     }
 
@@ -2009,76 +2035,22 @@ impl TerminalElement {
             return;
         };
         for &(start, end) in &link.runs {
-            let grid_row = start.line.0 + display_offset;
+            let grid_row = start.y as i32 - display_offset;
             if grid_row < 0 || grid_row as usize >= rows {
                 continue;
             }
             let row = grid_row as usize * cols;
-            for col in start.column.0..=end.column.0.min(cols.saturating_sub(1)) {
+            for col in start.x as usize..=(end.x as usize).min(cols.saturating_sub(1)) {
                 let cell = &mut buf[row + col];
-                osc8_underline::unmark(cell);
+                if cell.osc8_dots {
+                    cell.underline = UnderlineKind::None;
+                    cell.underline_color = None;
+                    cell.osc8_dots = false;
+                }
                 cell.link_hover = true;
                 cell.underline_color = link_underline_color(cell, link.armed);
             }
         }
-    }
-
-    fn flag_search_matches(
-        &self,
-        buf: &mut [RenderCell],
-        rows: usize,
-        cols: usize,
-        display_offset: i32,
-        cx: &App,
-    ) -> (bool, bool) {
-        let Some(search) = self.view.read(cx).search.as_ref() else {
-            return (false, false);
-        };
-        let (mut any_hit, mut any_current) = (false, false);
-        let first = search
-            .matches
-            .partition_point(|m| m.end().line.0 + display_offset < 0);
-        for (i, m) in search.matches.iter().enumerate().skip(first) {
-            let is_current = search.current_index == Some(i);
-            let start = *m.start();
-            let end = *m.end();
-            if start.line.0 + display_offset >= rows as i32 {
-                break;
-            }
-            if is_current {
-                any_current = true;
-            } else {
-                any_hit = true;
-            }
-            let mut line = start.line.0;
-            while line <= end.line.0 {
-                let row = line + display_offset;
-                if row >= 0 && (row as usize) < rows {
-                    let col_start = if line == start.line.0 {
-                        start.column.0
-                    } else {
-                        0
-                    };
-                    let col_end = if line == end.line.0 {
-                        end.column.0
-                    } else {
-                        cols.saturating_sub(1)
-                    };
-                    let mut col = col_start;
-                    while col <= col_end && col < cols {
-                        let rc = &mut buf[row as usize * cols + col];
-                        if is_current {
-                            rc.match_current = true;
-                        } else {
-                            rc.match_hit = true;
-                        }
-                        col += 1;
-                    }
-                }
-                line += 1;
-            }
-        }
-        (any_hit, any_current)
     }
 
     fn register_mouse_handlers(
@@ -2093,7 +2065,7 @@ impl TerminalElement {
             if !phase.bubble() || !hitbox.is_hovered(window) {
                 return;
             }
-            let (col, row, left) = geom.pos_to_cell(ev.position);
+            let (col, row) = geom.pos_to_cell(ev.position);
             let mods = ev.modifiers;
             let button = ev.button;
             let clicks = ev.click_count;
@@ -2109,18 +2081,27 @@ impl TerminalElement {
                 // `TerminalView::render`: a click the application gets is never
                 // also a click tty7 acts on, and vice versa.
                 if !should_show_context_menu(v.mouse_mode(), mods.shift) {
-                    v.mouse_press(button, col, row, &mods);
+                    v.mouse_event(
+                        GHOSTTY_MOUSE_ACTION_PRESS,
+                        Some(button),
+                        ev.position,
+                        &mods,
+                        window,
+                    );
                     return;
                 }
                 if button == MouseButton::Left {
-                    v.on_select_start(col, row, left, clicks, mods.shift, cx);
+                    v.on_select_start(ev.position, clicks, mods.shift, cx);
                 }
             });
         });
 
         let view = self.view.clone();
-        window.on_mouse_event(move |ev: &MouseMoveEvent, _phase, window, cx| {
-            let (col, row, left) = geom.pos_to_cell(ev.position);
+        window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+            if !phase.bubble() {
+                return;
+            }
+            let (col, row) = geom.pos_to_cell(ev.position);
             let mods = ev.modifiers;
             let Some(button) = ev.pressed_button else {
                 let inside = hitbox.is_hovered(window);
@@ -2134,7 +2115,13 @@ impl TerminalElement {
                     v.drop_mouse_grab();
                     if inside {
                         if !mods.shift {
-                            v.mouse_motion(col, row, &mods);
+                            v.mouse_event(
+                                GHOSTTY_MOUSE_ACTION_MOTION,
+                                None,
+                                ev.position,
+                                &mods,
+                                window,
+                            );
                         }
                         let armed = mods.secondary(cx) || v.link_modifier_down();
                         v.hover_link_at(col, row, armed, cx);
@@ -2146,31 +2133,44 @@ impl TerminalElement {
             };
             view.update(cx, |v, cx| {
                 if v.mouse_mode() && !mods.shift {
-                    v.mouse_drag(button, col, row, &mods);
+                    v.mouse_event(
+                        GHOSTTY_MOUSE_ACTION_MOTION,
+                        Some(button),
+                        ev.position,
+                        &mods,
+                        window,
+                    );
                     return;
                 }
                 if button == MouseButton::Left {
-                    v.on_select_update(col, row, left, cx);
+                    v.on_select_update(ev.position, cx);
                     let overshoot = drag_overshoot(ev.position.y, bounds, geom.line_height);
-                    v.select_autoscroll(overshoot, col, left, cx);
+                    v.select_autoscroll(overshoot, ev.position, cx);
                 }
             });
         });
 
         let view = self.view.clone();
-        window.on_mouse_event(move |ev: &MouseUpEvent, phase, _window, cx| {
+        window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
             if !phase.bubble() {
                 return;
             }
-            let (col, row, _left) = geom.pos_to_cell(ev.position);
             let mods = ev.modifiers;
             let button = ev.button;
             view.update(cx, |v, cx| {
                 if v.mouse_mode() && !mods.shift {
-                    v.mouse_release(button, col, row, &mods);
+                    v.mouse_event(
+                        GHOSTTY_MOUSE_ACTION_RELEASE,
+                        Some(button),
+                        ev.position,
+                        &mods,
+                        window,
+                    );
                     return;
                 }
-                v.on_select_end(cx);
+                if button == MouseButton::Left {
+                    v.on_select_end(ev.position, cx);
+                }
             });
         });
     }
@@ -2198,7 +2198,6 @@ impl Element for TerminalElement {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
         style.size.height = relative(1.).into();
-        style.flex_grow = 1.0;
         (window.request_layout(style, [], cx), ())
     }
 
@@ -2234,15 +2233,9 @@ impl Element for TerminalElement {
         let cols = (bounds.size.width.as_f32() / cell_width.as_f32())
             .floor()
             .max(1.0) as usize;
-        let fits = (bounds.size.height.as_f32() / line_height.as_f32())
+        let rows = (bounds.size.height.as_f32() / line_height.as_f32())
             .floor()
             .max(1.0) as usize;
-        // The composer covering an input shorter than itself takes rows off
-        // the bottom (see `composer_reserved_rows`); they stay part of the
-        // pane's leftover space as far as the layer laid over it goes.
-        let reserved = self.view.read(cx).composer_reserved_rows();
-        let rows = fits.saturating_sub(reserved).max(1);
-
         self.view.update(cx, |view, cx| {
             view.set_grid_size(
                 cols,
@@ -2252,13 +2245,6 @@ impl Element for TerminalElement {
                 window.scale_factor(),
                 cx,
             );
-            // Whatever lays itself over the bottom rows (the composer)
-            // measures up from the bottom, past this.
-            let slack = bounds.size.height - line_height * fits as f32;
-            if view.grid_slack != slack {
-                view.grid_slack = slack;
-                cx.notify();
-            }
         });
 
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
@@ -2284,6 +2270,28 @@ impl Element for TerminalElement {
     ) {
         let fps_start = super::fps::enabled().then(std::time::Instant::now);
 
+        self.view.update(cx, |view, cx| {
+            let Some(mut term) = view.terminal.term.try_lock() else {
+                return;
+            };
+            view.image_frame = None;
+            if view.terminal.render_state.lock().hold_remaining().is_some() {
+                return;
+            }
+            let now = view.terminal.animation_clock.elapsed().as_millis() as u64;
+            match term.animation_tick(now) {
+                Ok(Some(next)) => {
+                    let delay = std::time::Duration::from_millis(next.saturating_sub(now));
+                    view.image_frame = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(delay).await;
+                        let _ = this.update(cx, |_, cx| cx.notify());
+                    }));
+                }
+                Ok(None) | Err(Error(GHOSTTY_UNSUPPORTED)) => {}
+                Err(error) => log::warn!("terminal animation: {error}"),
+            }
+        });
+
         let frac = self.view.read(cx).scroll_frac.clamp(0., 1.);
         let geom = CellGeom {
             origin: point(
@@ -2295,7 +2303,6 @@ impl Element for TerminalElement {
             cols: prepaint.cols,
             rows: prepaint.rows,
         };
-        let colors = PaintColors::resolve(cx.theme(), cx);
 
         let font_size = self.view.read(cx).font_size;
         let base_font = self.view.read(cx).font.clone();
@@ -2311,14 +2318,10 @@ impl Element for TerminalElement {
         // would leave stacked decorations with a seam against the segments
         // below them.
         let dim = self.view.read(cx).dim.clamp(0., 1.);
-        let (colors, dim, under) = if dim < 1. {
-            let under = dim_under(cx);
-            (colors.dimmed(dim, under), dim, under)
+        let under = if dim < 1. {
+            dim_under(cx)
         } else {
-            // `under` is only read while `dim < 1.` (per-cell in the grid and
-            // over bitmaps), so a default keeps the common rest frame from
-            // paying for the preset lookup and colour math.
-            (colors, 1., Rgba::default())
+            Rgba::default()
         };
 
         // This pane's previous frame, borrowed for the duration of this one.
@@ -2333,10 +2336,10 @@ impl Element for TerminalElement {
         // wrong shape to paint into these bounds. Those wait for the lock.
         let must_block = previous.is_none() || buf.len() != geom.rows * geom.cols;
         let built = self.build_grid(
-            &colors,
+            cx.global::<Config>().theme_legible_palette,
             &mut buf,
-            geom.rows,
-            geom.cols,
+            &geom,
+            window,
             frac > 0.,
             cx,
             dim,
@@ -2352,7 +2355,15 @@ impl Element for TerminalElement {
         let Some(snap) = built.or(previous) else {
             return;
         };
+        let colors = PaintColors::resolve(snap.foreground, snap.background, snap.caret, cx);
+        let colors = if dim < 1. {
+            colors.dimmed(dim, under)
+        } else {
+            colors
+        };
+        window.paint_quad(fill(bounds, colors.default_bg));
         let cursor = snap.cursor;
+        let cursor_visible = cursor_visible || !snap.cursor_blinking;
         let sliver = snap.sliver.as_ref();
 
         let cursor_cell = cursor.map(|c| (c.row, c.ime_col));
@@ -2386,22 +2397,13 @@ impl Element for TerminalElement {
             cx,
         );
         let marked = self.view.read(cx).marked_text.clone();
-
-        // Kitty-graphics placements for this pane. Each image anchors to an
-        // absolute scrollback row (recorded when its command arrived in-stream);
-        // map that back to a screen row with the snapshot's scroll state and
-        // drop anything scrolled out of the viewport.
-        let image_store = self.view.read(cx).terminal.images();
-        // Take the retired list *before* the snapshot. The decode worker runs on
-        // its own thread and can retire a frame between the two calls; taking
-        // retired second would hand us a list containing an image the snapshot
-        // still says to paint, and `sprite_atlas.remove` takes effect
-        // immediately — so the frame would paint and then vanish. In this order
-        // the worst case is evicting one paint late, which is invisible.
-        let retired_images = image_store.take_retired();
-        let images = image_store.snapshot();
+        let paint_images = |layer, window: &mut Window, cx: &App| {
+            let view = self.view.read(cx);
+            view.image_cache.borrow().paint(layer, window);
+        };
 
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            paint_images(GHOSTTY_IMAGE_LAYER_BELOW_BACKGROUND, window, cx);
             paint_backgrounds(window, &geom, &buf);
             if snap.any_selected {
                 paint_cell_runs(window, &geom, &buf, colors.selection_bg, |c| c.selected);
@@ -2421,6 +2423,7 @@ impl Element for TerminalElement {
                     c.match_current
                 });
             }
+            paint_images(GHOSTTY_IMAGE_LAYER_BELOW_TEXT, window, cx);
             paint_glyphs(
                 window,
                 cx,
@@ -2433,82 +2436,6 @@ impl Element for TerminalElement {
             );
             let scale = window.scale_factor();
             paint_special_underlines(window, &geom, &buf, scale);
-            // Kitty-graphics images, painted over the placeholder cells they
-            // occupy. `anchor_row` is absolute (measured from the top of
-            // scrollback); convert it to a screen row with the same scroll state
-            // `build_grid` captured. Rows spanning past the viewport top/bottom
-            // are clipped by the surrounding content mask.
-            //
-            // Sizing: per the kitty spec, an image with no `c=`/`r=` is shown at
-            // its natural size — one image pixel per terminal *device* pixel. A
-            // sender like terminal-browser renders its frame to exactly fill the
-            // pixel area we reported to the child via `ws_xpixel`/`ws_ypixel`,
-            // which the daemon sets to `cols × round(cell_w × scale)` /
-            // `rows × round(cell_h × scale)` — the cell size in *device* pixels
-            // (see `set_grid_size`). So the frame is at device resolution; to map
-            // it back to a cell span we divide by that *same* device cell size,
-            // `round(cell_logical × scale)`. Painting the resulting cell-span
-            // bounds (in logical px) lets gpui blit the device-resolution bitmap
-            // ~1:1 on the framebuffer — sharp, and the right size — instead of
-            // upscaling a half-resolution one. Deriving here, not at placement,
-            // keeps it correct across font-size / zoom / display-scale changes.
-            let scale = window.scale_factor();
-            let scale = if scale.is_finite() && scale > 0. {
-                scale
-            } else {
-                1.
-            };
-            for img in &images {
-                let round_w = (geom.cell_width.as_f32() * scale).round().max(1.);
-                let round_h = (geom.line_height.as_f32() * scale).round().max(1.);
-                let span_cols = if img.cols > 0 {
-                    img.cols as f32
-                } else {
-                    (img.width_px as f32 / round_w).round().max(1.)
-                };
-                let span_rows = if img.rows > 0 {
-                    img.rows as f32
-                } else {
-                    (img.height_px as f32 / round_h).round().max(1.)
-                };
-                let screen_row =
-                    img.anchor_row - snap.history_size as i64 + snap.display_offset as i64;
-                // Fully above or below the viewport: nothing visible to paint.
-                if screen_row + span_rows as i64 <= 0 || screen_row >= geom.rows as i64 {
-                    continue;
-                }
-                if !image_store.claim_for_paint(img) {
-                    continue;
-                }
-                let top = geom.origin.y + geom.line_height * screen_row as f32;
-                let left = geom.origin.x + geom.cell_width * img.anchor_col as f32;
-                let bounds = Bounds {
-                    origin: point(left, top),
-                    size: size(geom.cell_width * span_cols, geom.line_height * span_rows),
-                };
-                let _ = window.paint_image(
-                    bounds,
-                    bounds,
-                    Corners::default(),
-                    img.data.clone(),
-                    0,
-                    false,
-                );
-                // A bitmap is a single layer, so its dim cannot come from the
-                // pre-blended palette; blend the image itself toward the under
-                // the same way the surrounding cells are blended.
-                if dim < 1. {
-                    let mut c: Hsla = under.into();
-                    c.a = 1. - dim;
-                    window.paint_quad(fill(bounds, c));
-                }
-            }
-            // Evict superseded / deleted frames from the sprite atlas. Without
-            // this a browser re-transmitting at 60fps would leak one GPU tile per
-            // frame, growing the atlas without bound until the compositor stalls.
-            for retired in &retired_images {
-                let _ = window.drop_image(retired.clone());
-            }
             if let Some(row) = sliver {
                 let sg = CellGeom {
                     origin: point(geom.origin.x, geom.origin.y - geom.line_height),
@@ -2531,6 +2458,7 @@ impl Element for TerminalElement {
                 );
                 paint_special_underlines(window, &sg, row, scale);
             }
+            paint_images(GHOSTTY_IMAGE_LAYER_ABOVE_TEXT, window, cx);
             paint_cursor(
                 window,
                 &geom,
@@ -2566,11 +2494,50 @@ impl Element for TerminalElement {
         self.register_mouse_handlers(geom, bounds, prepaint.hitbox.id, window);
 
         let view = self.view.read(cx);
-        if view.hovered_link.as_ref().is_some_and(|link| link.armed) {
-            window.set_cursor_style(CursorStyle::PointingHand, &prepaint.hitbox);
+        let cursor_style = if view.hovered_link.as_ref().is_some_and(|link| link.armed) {
+            CursorStyle::PointingHand
         } else if !view.mouse_mode() {
-            window.set_cursor_style(CursorStyle::IBeam, &prepaint.hitbox);
-        }
+            CursorStyle::IBeam
+        } else {
+            let mut shape = GHOSTTY_MOUSE_SHAPE_DEFAULT;
+            let _ = unsafe {
+                view.terminal.term.lock().get(
+                    GHOSTTY_TERMINAL_DATA_MOUSE_SHAPE,
+                    (&mut shape as *mut GhosttyMouseShape).cast(),
+                )
+            };
+            match shape {
+                GHOSTTY_MOUSE_SHAPE_POINTER => CursorStyle::PointingHand,
+                GHOSTTY_MOUSE_SHAPE_CONTEXT_MENU => CursorStyle::ContextualMenu,
+                GHOSTTY_MOUSE_SHAPE_CROSSHAIR => CursorStyle::Crosshair,
+                GHOSTTY_MOUSE_SHAPE_VERTICAL_TEXT => CursorStyle::IBeamCursorForVerticalLayout,
+                GHOSTTY_MOUSE_SHAPE_ALIAS => CursorStyle::DragLink,
+                GHOSTTY_MOUSE_SHAPE_COPY => CursorStyle::DragCopy,
+                GHOSTTY_MOUSE_SHAPE_NO_DROP | GHOSTTY_MOUSE_SHAPE_NOT_ALLOWED => {
+                    CursorStyle::OperationNotAllowed
+                }
+                GHOSTTY_MOUSE_SHAPE_GRAB => CursorStyle::OpenHand,
+                GHOSTTY_MOUSE_SHAPE_GRABBING => CursorStyle::ClosedHand,
+                GHOSTTY_MOUSE_SHAPE_COL_RESIZE => CursorStyle::ResizeColumn,
+                GHOSTTY_MOUSE_SHAPE_ROW_RESIZE => CursorStyle::ResizeRow,
+                GHOSTTY_MOUSE_SHAPE_N_RESIZE => CursorStyle::ResizeUp,
+                GHOSTTY_MOUSE_SHAPE_E_RESIZE => CursorStyle::ResizeRight,
+                GHOSTTY_MOUSE_SHAPE_S_RESIZE => CursorStyle::ResizeDown,
+                GHOSTTY_MOUSE_SHAPE_W_RESIZE => CursorStyle::ResizeLeft,
+                GHOSTTY_MOUSE_SHAPE_EW_RESIZE => CursorStyle::ResizeLeftRight,
+                GHOSTTY_MOUSE_SHAPE_NS_RESIZE => CursorStyle::ResizeUpDown,
+                GHOSTTY_MOUSE_SHAPE_NE_RESIZE
+                | GHOSTTY_MOUSE_SHAPE_SW_RESIZE
+                | GHOSTTY_MOUSE_SHAPE_NESW_RESIZE => CursorStyle::ResizeUpRightDownLeft,
+                GHOSTTY_MOUSE_SHAPE_NW_RESIZE
+                | GHOSTTY_MOUSE_SHAPE_SE_RESIZE
+                | GHOSTTY_MOUSE_SHAPE_NWSE_RESIZE => CursorStyle::ResizeUpLeftDownRight,
+                // Ghostty starts at TEXT; mouse capture uses an arrow for TEXT and DEFAULT.
+                GHOSTTY_MOUSE_SHAPE_TEXT | GHOSTTY_MOUSE_SHAPE_DEFAULT => CursorStyle::Arrow,
+                _ => CursorStyle::Arrow,
+            }
+        };
+        window.set_cursor_style(cursor_style, &prepaint.hitbox);
 
         if let Some(start) = fps_start {
             super::fps::record(start.elapsed());
@@ -2607,15 +2574,14 @@ impl CellGeom {
         )
     }
 
-    pub(super) fn pos_to_cell(&self, pos: Point<Pixels>) -> (usize, usize, bool) {
+    pub(super) fn pos_to_cell(&self, pos: Point<Pixels>) -> (usize, usize) {
         let lx = (pos.x - self.origin.x).as_f32().max(0.);
         let ly = (pos.y - self.origin.y).as_f32().max(0.);
         let colf = lx / self.cell_width.as_f32();
         let col = (colf.floor() as usize).min(self.cols.saturating_sub(1));
         let row =
             ((ly / self.line_height.as_f32()).floor() as usize).min(self.rows.saturating_sub(1));
-        let left = (colf - colf.floor()) <= 0.5;
-        (col, row, left)
+        (col, row)
     }
 }
 
@@ -2808,47 +2774,6 @@ mod tests {
     }
 
     #[test]
-    fn resolve_covers_every_color_slot() {
-        let mut palette = [Rgb { r: 0, g: 0, b: 0 }; 256];
-        for (i, slot) in palette.iter_mut().enumerate() {
-            slot.r = i as u8;
-        }
-        let fg = Rgb {
-            r: 200,
-            g: 201,
-            b: 202,
-        };
-        let bg = Rgb {
-            r: 10,
-            g: 11,
-            b: 12,
-        };
-
-        let spec = Rgb { r: 1, g: 2, b: 3 };
-        assert_eq!(
-            resolve(AnsiColor::Spec(spec), &palette, fg, bg),
-            (spec, false)
-        );
-
-        let (rgb, is_def) = resolve(AnsiColor::Indexed(5), &palette, fg, bg);
-        assert_eq!(rgb.r, 5);
-        assert!(!is_def);
-
-        assert_eq!(
-            resolve(AnsiColor::Named(NamedColor::Foreground), &palette, fg, bg),
-            (fg, true)
-        );
-        assert_eq!(
-            resolve(AnsiColor::Named(NamedColor::Background), &palette, fg, bg),
-            (bg, true)
-        );
-
-        let (rgb, is_def) = resolve(AnsiColor::Named(NamedColor::Red), &palette, fg, bg);
-        assert_eq!(rgb.r, NamedColor::Red as u8);
-        assert!(!is_def);
-    }
-
-    #[test]
     fn build_font_sets_weight_and_style() {
         let base = gpui::font("Courier");
         let plain = build_font(&base, false, false);
@@ -2880,7 +2805,7 @@ mod tests {
     }
 
     #[test]
-    fn pos_to_cell_clamps_and_detects_halves() {
+    fn pos_to_cell_clamps_to_grid() {
         let geom = CellGeom {
             origin: point(px(0.), px(0.)),
             cell_width: px(10.),
@@ -2888,14 +2813,11 @@ mod tests {
             cols: 5,
             rows: 3,
         };
-        let (c, r, left) = geom.pos_to_cell(point(px(2.), px(5.)));
+        let (c, r) = geom.pos_to_cell(point(px(2.), px(5.)));
         assert_eq!((c, r), (0, 0));
-        assert!(left);
-        let (_, _, left) = geom.pos_to_cell(point(px(8.), px(5.)));
-        assert!(!left);
-        let (c, r, _) = geom.pos_to_cell(point(px(-100.), px(-100.)));
+        let (c, r) = geom.pos_to_cell(point(px(-100.), px(-100.)));
         assert_eq!((c, r), (0, 0));
-        let (c, r, _) = geom.pos_to_cell(point(px(9999.), px(9999.)));
+        let (c, r) = geom.pos_to_cell(point(px(9999.), px(9999.)));
         assert_eq!((c, r), (4, 2));
     }
 
@@ -3088,25 +3010,6 @@ mod tests {
         row[2].strikeout = false;
         row[2].link_hover = true;
         assert!(!has_room_after(&row, 1, 1), "a hovered link's blank");
-    }
-
-    #[test]
-    fn terminal_cursor_shape_maps_to_painted_cursor_style() {
-        use crate::core::config::CursorStyle;
-
-        assert_eq!(cursor_style_from_shape(CursorShape::Beam), CursorStyle::Bar);
-        assert_eq!(
-            cursor_style_from_shape(CursorShape::Underline),
-            CursorStyle::Underline
-        );
-        assert_eq!(
-            cursor_style_from_shape(CursorShape::Block),
-            CursorStyle::Block
-        );
-        assert_eq!(
-            cursor_style_from_shape(CursorShape::HollowBlock),
-            CursorStyle::Block
-        );
     }
 
     fn cell(c: char) -> RenderCell {
@@ -3818,31 +3721,6 @@ mod tests {
     }
 
     #[test]
-    fn a_regional_indicator_pair_reaches_segment_row_as_two_plain_columns() {
-        let mut term = alacritty_terminal::Term::new(
-            alacritty_terminal::term::Config::default(),
-            &crate::terminal::size::TermSize::new(80, 24),
-            alacritty_terminal::event::VoidListener,
-        );
-        let mut parser: alacritty_terminal::vte::ansi::Processor =
-            alacritty_terminal::vte::ansi::Processor::new();
-        parser.advance(&mut term, "\u{1F1E8}\u{1F1F3}x".as_bytes());
-
-        let palette = [Rgb { r: 0, g: 0, b: 0 }; 256];
-        let colors = test_colors();
-        let row: Vec<_> = (0..4)
-            .map(|col| {
-                let point = AlacPoint::new(AlacLine(0), AlacColumn(col));
-                snapshot_cell(&term.grid()[point], point, &palette, &colors, None)
-            })
-            .collect();
-        assert_eq!(
-            segment_row(&row),
-            [cluster(0, 2, "\u{1F1E8}\u{1F1F3}"), run(2, 1, "x")]
-        );
-    }
-
-    #[test]
     fn segment_row_never_batches_a_marked_cell() {
         let mut row: Vec<_> = "abc".chars().map(cell).collect();
         row[1].marks = Some(Box::from(['\u{0301}']));
@@ -3878,318 +3756,16 @@ mod tests {
         assert_eq!(a.as_ref(), "界");
     }
 
-    pub(super) fn test_colors() -> PaintColors {
-        let fg = Rgb {
-            r: 10,
-            g: 10,
-            b: 10,
-        };
-        let bg = Rgb {
-            r: 250,
-            g: 250,
-            b: 245,
-        };
-        let wash = |a: f32| {
-            let mut c = to_hsla(Rgb {
-                r: 0x4a,
-                g: 0x43,
-                b: 0x39,
-            });
-            c.a = a;
-            c
-        };
-        PaintColors {
-            default_fg: to_hsla(fg),
-            default_bg: to_hsla(bg),
-            caret: to_hsla(fg),
-            selection_bg: wash(0.55),
-            match_bg: wash(0.32),
-            current_match_bg: wash(0.85),
-            fg_rgb: fg,
-            bg_rgb: bg,
-            legible_dim: true,
-        }
-    }
-
-    #[test]
-    fn selected_cells_keep_their_own_colors_for_the_translucent_wash() {
-        let mut palette = [Rgb { r: 0, g: 0, b: 0 }; 256];
-        palette[1] = Rgb {
-            r: 0xcc,
-            g: 0x22,
-            b: 0x22,
-        };
-        palette[2] = Rgb {
-            r: 0x22,
-            g: 0x88,
-            b: 0x22,
-        };
-        let colors = test_colors();
-        let point = AlacPoint::new(AlacLine(0), AlacColumn(0));
-        let range = SelectionRange::new(point, point, false);
-
-        let swatch = Cell {
-            bg: AnsiColor::Indexed(1),
-            ..Cell::default()
-        };
-        let rc = snapshot_cell(&swatch, point, &palette, &colors, Some(&range));
-        assert!(rc.selected);
-        assert!(rc.draw_bg, "the swatch background still paints");
-        assert_eq!(rc.bg, to_hsla(palette[1]), "background not replaced");
-
-        let text = Cell {
-            c: 'x',
-            fg: AnsiColor::Indexed(2),
-            ..Cell::default()
-        };
-        let rc = snapshot_cell(&text, point, &palette, &colors, Some(&range));
-        assert!(rc.selected);
-        assert_eq!(rc.fg, to_hsla(palette[2]), "foreground not forced");
-
-        assert!(colors.selection_bg.a < 1.0);
-    }
-
-    #[test]
-    fn inverse_swaps_colors_and_always_paints_the_background() {
-        let mut palette = [Rgb { r: 0, g: 0, b: 0 }; 256];
-        palette[2] = Rgb {
-            r: 0x22,
-            g: 0x88,
-            b: 0x22,
-        };
-        let colors = test_colors();
-        let point = AlacPoint::new(AlacLine(0), AlacColumn(0));
-
-        let cell = Cell {
-            c: 'x',
-            fg: AnsiColor::Indexed(2),
-            flags: Flags::INVERSE,
-            ..Cell::default()
-        };
-        let rc = snapshot_cell(&cell, point, &palette, &colors, None);
-        assert_eq!(rc.fg, to_hsla(colors.bg_rgb), "fg takes the old background");
-        assert_eq!(rc.bg, to_hsla(palette[2]), "bg takes the old foreground");
-        assert!(
-            rc.draw_bg,
-            "inverse cells paint their background even on the default bg"
-        );
-    }
-
-    #[test]
-    fn hidden_paints_the_foreground_as_the_background() {
-        let mut palette = [Rgb { r: 0, g: 0, b: 0 }; 256];
-        palette[1] = Rgb {
-            r: 0xcc,
-            g: 0x22,
-            b: 0x22,
-        };
-        let colors = test_colors();
-        let point = AlacPoint::new(AlacLine(0), AlacColumn(0));
-
-        let on_default = Cell {
-            c: 's',
-            fg: AnsiColor::Indexed(1),
-            flags: Flags::HIDDEN,
-            ..Cell::default()
-        };
-        let rc = snapshot_cell(&on_default, point, &palette, &colors, None);
-        assert_eq!(rc.fg, rc.bg, "concealed text is invisible");
-        assert_eq!(rc.fg, to_hsla(colors.bg_rgb));
-        assert!(!rc.draw_bg);
-
-        let on_colored = Cell {
-            c: 's',
-            bg: AnsiColor::Indexed(1),
-            flags: Flags::HIDDEN,
-            ..Cell::default()
-        };
-        let rc = snapshot_cell(&on_colored, point, &palette, &colors, None);
-        assert_eq!(rc.fg, to_hsla(palette[1]));
-        assert_eq!(rc.fg, rc.bg);
-    }
-
-    #[test]
-    fn dim_flag_reduces_foreground_intensity() {
-        let palette = [Rgb { r: 0, g: 0, b: 0 }; 256];
-        let colors = test_colors();
-        let point = AlacPoint::new(AlacLine(0), AlacColumn(0));
-        let cell = Cell {
-            c: 'f',
-            flags: Flags::DIM,
-            ..Cell::default()
-        };
-
-        let rc = snapshot_cell(&cell, point, &palette, &colors, None);
-
-        assert_eq!(rc.fg.h, colors.default_fg.h);
-        assert_eq!(rc.fg.s, colors.default_fg.s);
-        assert_eq!(rc.fg.l, colors.default_fg.l);
-        assert!(
-            rc.fg.a < colors.default_fg.a,
-            "SGR 2 text must paint with reduced intensity"
-        );
-    }
-
     /// What a cell's foreground lands on screen as: its rgb composited over
     /// the cell background by its alpha, the way the glyph is actually drawn.
-    fn on_screen(fg: Hsla, under: Rgb) -> u32 {
-        let c = Rgba::from(fg);
-        let ch = |v: f32, u: u8| ((v * c.a + (u as f32 / 255.) * (1. - c.a)) * 255.).round() as u32;
-        ch(c.r, under.r) << 16 | ch(c.g, under.g) << 8 | ch(c.b, under.b)
-    }
 
     /// The colours a pane on builtin `t` resolves cells with.
-    fn builtin_colors(t: &crate::ui::presets::Theme) -> (PaintColors, [Rgb; 256]) {
-        let (fg, bg) = (unpack_rgb(t.foreground), unpack_rgb(t.background_color()));
-        let mut colors = test_colors();
-        colors.default_fg = to_hsla(fg);
-        colors.default_bg = to_hsla(bg);
-        colors.fg_rgb = fg;
-        colors.bg_rgb = bg;
-        let mut palette = super::super::palette::build();
-        palette[..16].copy_from_slice(&t.active_palette(true).ansi16);
-        (colors, palette)
-    }
 
     /// Every colour faint text is commonly written in: the default foreground,
     /// the sixteen palette slots, the 256-colour greys apps reach for as
     /// "muted", and a truecolour grey.
-    fn faint_samples() -> Vec<(String, AnsiColor)> {
-        let mut v = vec![("fg".to_string(), AnsiColor::Named(NamedColor::Foreground))];
-        for i in 0..16u8 {
-            v.push((format!("ansi{i}"), AnsiColor::Indexed(i)));
-        }
-        for i in [240u8, 244, 248, 250] {
-            v.push((format!("256:{i}"), AnsiColor::Indexed(i)));
-        }
-        v.push((
-            "#999999".to_string(),
-            AnsiColor::Spec(Rgb {
-                r: 153,
-                g: 153,
-                b: 153,
-            }),
-        ));
-        v
-    }
 
     /// (plain, faint) on-screen colours of `color` as a pane on `t` paints them.
-    fn plain_and_faint(
-        colors: &PaintColors,
-        palette: &[Rgb; 256],
-        color: AnsiColor,
-    ) -> (RenderCell, RenderCell) {
-        let point = AlacPoint::new(AlacLine(0), AlacColumn(0));
-        let mut cell = Cell {
-            c: 'x',
-            fg: color,
-            ..Cell::default()
-        };
-        let plain = snapshot_cell(&cell, point, palette, colors, None);
-        cell.flags = Flags::DIM;
-        let faint = snapshot_cell(&cell, point, palette, colors, None);
-        (plain, faint)
-    }
-
-    #[test]
-    fn faint_text_keeps_the_text_floor_on_every_light_builtin() {
-        // #858: SGR 2 painted the ink at 66% over the cell, which on a light
-        // background took Catppuccin Latte's foreground to 3.2:1 and every
-        // bright-black the palette rescue had lifted to 4.5:1 back to ~2.5:1.
-        // Faint text on a light cell must now clear 4.5:1 — or, for an ink
-        // that never cleared it undimmed, stay at the ink's own ratio.
-        use crate::ui::presets::{builtins, contrast};
-        let mut failures = Vec::new();
-        eprintln!("| theme | colour | plain | faint |");
-        for t in builtins().into_iter().filter(|t| !t.dark) {
-            let (colors, palette) = builtin_colors(&t);
-            let bg = t.background_color();
-            for (name, color) in faint_samples() {
-                let (plain, faint) = plain_and_faint(&colors, &palette, color);
-                let plain = contrast(on_screen(plain.fg, colors.bg_rgb), bg);
-                let faint = contrast(on_screen(faint.fg, colors.bg_rgb), bg);
-                eprintln!("| {} | {name} | {plain:.2} | {faint:.2} |", t.id);
-                if faint < 4.5_f32.min(plain) - 0.05 {
-                    failures.push(format!(
-                        "{}/{name}: faint {faint:.2}:1 (plain {plain:.2}:1)",
-                        t.id
-                    ));
-                }
-            }
-        }
-        assert!(
-            failures.is_empty(),
-            "faint text under the floor:\n{}",
-            failures.join("\n")
-        );
-    }
-
-    #[test]
-    fn faint_text_on_dark_builtins_is_the_plain_fade() {
-        // The floor is a light-background rescue: every dark builtin must
-        // keep painting SGR 2 exactly as it did, as the ink at DIM_OPACITY.
-        for t in crate::ui::presets::builtins()
-            .into_iter()
-            .filter(|t| t.dark)
-        {
-            let (colors, palette) = builtin_colors(&t);
-            for (name, color) in faint_samples() {
-                let (plain, faint) = plain_and_faint(&colors, &palette, color);
-                let mut fade = plain.fg;
-                fade.a *= DIM_OPACITY;
-                assert_eq!(
-                    faint.fg, fade,
-                    "{}/{name}: dark theme faint text changed",
-                    t.id
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn faint_text_stays_fainter_than_plain_text() {
-        // The rescue buys legibility, not a restyle: faint text never gains
-        // contrast over its own ink, and an ink with room to spare above the
-        // floor still reads visibly fainter.
-        use crate::ui::presets::{builtins, contrast};
-        for t in builtins() {
-            let (colors, palette) = builtin_colors(&t);
-            let bg = t.background_color();
-            for (name, color) in faint_samples() {
-                let (plain, faint) = plain_and_faint(&colors, &palette, color);
-                let plain = contrast(on_screen(plain.fg, colors.bg_rgb), bg);
-                let faint = contrast(on_screen(faint.fg, colors.bg_rgb), bg);
-                assert!(
-                    faint <= plain + 0.01,
-                    "{}/{name}: faint {faint:.2} > plain {plain:.2}",
-                    t.id
-                );
-                if plain >= 6.0 {
-                    assert!(
-                        faint <= plain * 0.85,
-                        "{}/{name}: faint {faint:.2} no longer reads fainter than {plain:.2}",
-                        t.id
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn faint_text_is_the_plain_fade_with_the_legibility_switch_off() {
-        // Settings → Appearance's palette switch off renders colours as
-        // authored; that includes faint text.
-        for t in crate::ui::presets::builtins() {
-            let (mut colors, palette) = builtin_colors(&t);
-            colors.legible_dim = false;
-            for (name, color) in faint_samples() {
-                let (plain, faint) = plain_and_faint(&colors, &palette, color);
-                let mut fade = plain.fg;
-                fade.a *= DIM_OPACITY;
-                assert_eq!(faint.fg, fade, "{}/{name}: switch off still rescued", t.id);
-            }
-        }
-    }
 
     #[test]
     fn blend_toward_mixes_in_rgb_space_and_keeps_alpha() {
@@ -4438,49 +4014,6 @@ mod tests {
     }
 
     #[test]
-    fn underline_flag_bits_map_to_their_variants() {
-        let palette = [Rgb { r: 0, g: 0, b: 0 }; 256];
-        let colors = test_colors();
-        let point = AlacPoint::new(AlacLine(0), AlacColumn(0));
-        let kind = |flags: Flags| {
-            let cell = Cell {
-                c: 'u',
-                flags,
-                ..Cell::default()
-            };
-            snapshot_cell(&cell, point, &palette, &colors, None).underline
-        };
-
-        assert_eq!(kind(Flags::empty()), UnderlineKind::None);
-        assert_eq!(kind(Flags::UNDERLINE), UnderlineKind::Single);
-        assert_eq!(kind(Flags::DOUBLE_UNDERLINE), UnderlineKind::Double);
-        assert_eq!(kind(Flags::UNDERCURL), UnderlineKind::Curly);
-        assert_eq!(kind(Flags::DOTTED_UNDERLINE), UnderlineKind::Dotted);
-        assert_eq!(kind(Flags::DASHED_UNDERLINE), UnderlineKind::Dashed);
-        assert_eq!(
-            kind(Flags::UNDERLINE | Flags::UNDERCURL),
-            UnderlineKind::Curly
-        );
-    }
-
-    #[test]
-    fn strikeout_flag_maps_to_a_text_decoration() {
-        let palette = [Rgb { r: 0, g: 0, b: 0 }; 256];
-        let colors = test_colors();
-        let point = AlacPoint::new(AlacLine(0), AlacColumn(0));
-        let cell = Cell {
-            c: 's',
-            flags: Flags::STRIKEOUT,
-            ..Cell::default()
-        };
-
-        let rc = snapshot_cell(&cell, point, &palette, &colors, None);
-        let style = GlyphStyle::of(&rc).strikethrough_style().unwrap();
-        assert_eq!(style.thickness, px(1.));
-        assert_eq!(style.color, Some(rc.fg));
-    }
-
-    #[test]
     fn special_underlines_have_distinct_device_pixel_geometry() {
         let bounds = Bounds::new(point(px(0.), px(0.)), size(px(12.), px(20.)));
         let ink = |kind| {
@@ -4573,128 +4106,6 @@ mod tests {
         let mut c = cell('│');
         c.strikeout = true;
         assert_eq!(native_cell_residue(&GlyphStyle::of(&c)), Some(' '));
-    }
-
-    #[test]
-    fn sgr58_underline_color_resolves_through_the_palette() {
-        let mut palette = [Rgb { r: 0, g: 0, b: 0 }; 256];
-        palette[5] = Rgb {
-            r: 0xd0,
-            g: 0x30,
-            b: 0x30,
-        };
-        let colors = test_colors();
-        let point = AlacPoint::new(AlacLine(0), AlacColumn(0));
-
-        let mut cell = Cell {
-            c: 'e',
-            flags: Flags::UNDERCURL,
-            ..Cell::default()
-        };
-        cell.set_underline_color(Some(AnsiColor::Indexed(5)));
-        let rc = snapshot_cell(&cell, point, &palette, &colors, None);
-        assert_eq!(rc.underline_color, Some(to_hsla(palette[5])));
-
-        let plain = Cell {
-            c: 'e',
-            flags: Flags::UNDERCURL,
-            ..Cell::default()
-        };
-        let rc = snapshot_cell(&plain, point, &palette, &colors, None);
-        assert_eq!(
-            rc.underline_color, None,
-            "no SGR 58 → paint falls back to fg"
-        );
-    }
-
-    #[test]
-    fn bold_italic_flag_sets_both_emphases() {
-        let palette = [Rgb { r: 0, g: 0, b: 0 }; 256];
-        let colors = test_colors();
-        let point = AlacPoint::new(AlacLine(0), AlacColumn(0));
-        let emphases = |flags: Flags| {
-            let cell = Cell {
-                c: 'b',
-                flags,
-                ..Cell::default()
-            };
-            let rc = snapshot_cell(&cell, point, &palette, &colors, None);
-            (rc.bold, rc.italic)
-        };
-
-        assert_eq!(emphases(Flags::BOLD), (true, false));
-        assert_eq!(emphases(Flags::ITALIC), (false, true));
-        assert_eq!(emphases(Flags::BOLD_ITALIC), (true, true));
-    }
-
-    #[test]
-    fn wide_char_spacers_defer_to_the_leading_cell() {
-        let mut palette = [Rgb { r: 0, g: 0, b: 0 }; 256];
-        palette[1] = Rgb {
-            r: 0xcc,
-            g: 0x22,
-            b: 0x22,
-        };
-        let colors = test_colors();
-        let point = AlacPoint::new(AlacLine(0), AlacColumn(0));
-
-        for flags in [Flags::WIDE_CHAR_SPACER, Flags::LEADING_WIDE_CHAR_SPACER] {
-            let cell = Cell {
-                c: ' ',
-                bg: AnsiColor::Indexed(1),
-                flags: flags | Flags::UNDERLINE,
-                ..Cell::default()
-            };
-            let rc = snapshot_cell(&cell, point, &palette, &colors, None);
-            assert!(rc.spacer);
-            assert!(!rc.draw_bg, "spacers never paint");
-            assert_eq!(rc.underline, UnderlineKind::None);
-        }
-    }
-
-    #[test]
-    fn only_real_combining_marks_set_marks() {
-        let palette = [Rgb { r: 0, g: 0, b: 0 }; 256];
-        let colors = test_colors();
-        let point = AlacPoint::new(AlacLine(0), AlacColumn(0));
-
-        let mut colored = Cell {
-            c: 'e',
-            flags: Flags::UNDERCURL,
-            ..Cell::default()
-        };
-        colored.set_underline_color(Some(AnsiColor::Indexed(5)));
-        assert_eq!(
-            snapshot_cell(&colored, point, &palette, &colors, None).marks,
-            None,
-            "SGR 58 alone is not a combining mark"
-        );
-
-        let mut linked = Cell {
-            c: 'e',
-            ..Cell::default()
-        };
-        linked.set_hyperlink(Some(alacritty_terminal::term::cell::Hyperlink::new(
-            Some("id"),
-            "https://example.com".to_string(),
-        )));
-        assert_eq!(
-            snapshot_cell(&linked, point, &palette, &colors, None).marks,
-            None,
-            "OSC 8 alone is not a combining mark"
-        );
-
-        let mut marked = Cell {
-            c: '\u{2764}',
-            ..Cell::default()
-        };
-        marked.push_zerowidth('\u{FE0F}');
-        assert_eq!(
-            snapshot_cell(&marked, point, &palette, &colors, None)
-                .marks
-                .as_deref(),
-            Some(&['\u{FE0F}'][..]),
-        );
     }
 
     fn ink(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {

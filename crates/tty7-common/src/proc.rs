@@ -111,12 +111,3 @@ mod tests {
         assert_eq!(out.stdout.len(), 400_000);
     }
 }
-
-#[cfg(unix)]
-pub fn close_on_exec_again(fd: std::os::fd::RawFd) -> io::Result<()> {
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
-    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}

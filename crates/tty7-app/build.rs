@@ -1,4 +1,23 @@
-fn main() {
+use std::{collections::BTreeMap, fmt::Write as _, fs, path::PathBuf};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let icon_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/icons/agents");
+    let index = icon_dir.join("index.json");
+    println!("cargo:rerun-if-changed={}", index.display());
+    let icons: BTreeMap<String, String> = serde_json::from_slice(&fs::read(index)?)?;
+    let mut table = String::from("&[\n");
+    for (kind, file) in icons {
+        let path = format!("icons/agents/{file}");
+        let source = icon_dir.join(file);
+        writeln!(
+            table,
+            "    AgentIcon {{ kind: {kind:?}, path: {path:?}, svg: include_bytes!({source:?}) }},"
+        )?;
+    }
+    table.push_str("]\n");
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    fs::write(out.join("agent_icons.rs"), table)?;
+
     #[cfg(windows)]
     {
         println!("cargo:rerun-if-changed=../../assets/favicon.ico");
@@ -9,6 +28,7 @@ fn main() {
         }
         stage_bundled_conpty();
     }
+    Ok(())
 }
 
 /// Put the bundled ConPTY beside cargo's output, the way the packaged app has

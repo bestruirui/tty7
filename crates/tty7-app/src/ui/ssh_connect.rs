@@ -1,62 +1,71 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::sync::Arc;
 
-use uuid::Uuid;
-
-use crate::core::config::Config;
 use crate::core::keychain::{CredentialStore, key_account_from_contents};
 use crate::core::ssh::profile::{HostPort, SshProfile};
 use crate::core::ssh::{SshAuthMode, SshProxy, SshSpec};
 
 use super::app::Tty7App;
 
-impl Tty7App {
-    pub(crate) fn connect_ssh_profile(
-        &mut self,
-        profile_id: uuid::Uuid,
-        cx: &mut gpui::Context<Self>,
-    ) {
-        let target = crate::core::session::RemoteTarget::Profile { id: profile_id };
-        let Some(choice) = crate::ui::remote_connect::available_hosts(cx)
-            .into_iter()
-            .find(|choice| choice.target == target)
-        else {
-            return;
-        };
-        self.bump_ssh_frecency(profile_id, cx);
-        self.connect_to_host(choice, cx);
-    }
+pub(crate) struct SshConnectionTest {
+    pub profile: uuid::Uuid,
+    pub window: gpui::AnyWindowHandle,
+    pub result: Option<Result<(), String>>,
+}
 
-    pub(crate) fn quick_connect(
+impl Tty7App {
+    pub(crate) fn test_ssh_profile(
         &mut self,
-        qc: crate::core::ssh::profile::QuickConnect,
+        id: uuid::Uuid,
+        window: &mut gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) {
         use crate::core::session::RemoteTarget;
-        if qc.user.is_none()
-            && qc.port.is_none()
-            && let Some(profile) = cx
-                .global::<Config>()
-                .ssh_profiles
-                .iter()
-                .find(|p| p.name == qc.host)
+        use crate::ui::remote_connect;
+
+        if self
+            .ssh_test
+            .as_ref()
+            .is_some_and(|test| test.result.is_none())
         {
-            self.connect_ssh_profile(profile.id, cx);
             return;
         }
-        let target = RemoteTarget::Direct {
-            user: qc.user.unwrap_or_default(),
-            host: qc.host,
-            port: qc.port.unwrap_or(22),
+        self.ssh_test = Some(SshConnectionTest {
+            profile: id,
+            window: window.window_handle(),
+            result: None,
+        });
+        let target = RemoteTarget::Profile { id };
+        let spec = match remote_connect::connection_spec(&target, cx) {
+            Ok(spec) => spec,
+            Err(error) => {
+                self.ssh_test.as_mut().unwrap().result = Some(Err(error));
+                cx.notify();
+                return;
+            }
         };
-        let label = target.to_string();
-        self.connect_to_host(
-            crate::ui::remote_connect::HostChoice {
-                target,
-                detail: label.clone(),
-                label,
-            },
-            cx,
-        );
+        let running = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        self.watch_for_remote_operation(target.host_id(), running.clone(), cx);
+        let task = crate::core::server::runtime().spawn(async move {
+            crate::core::ssh::SshManager::test_connection(
+                &spec,
+                Arc::new(remote_connect::GuiRouteAuth),
+            )
+            .await
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|result| result.map_err(|error| error.to_string()));
+            running.store(false, std::sync::atomic::Ordering::Relaxed);
+            let _ = this.update(cx, |this, cx| {
+                this.ssh_test.as_mut().unwrap().result = Some(result);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Open the host form on a blank profile — the "add a host" route for
@@ -69,57 +78,6 @@ impl Tty7App {
     ) {
         self.open_ssh_profile_form(SshProfile::new(String::new()), window, cx);
     }
-
-    /// The host form for a machine you are looking at somewhere else: its own
-    /// profile when it has one, otherwise a new profile prefilled from the
-    /// address it was reached by. A hostname or password typed wrong used to
-    /// be fixable only by finding the same host again in Settings (#438).
-    pub(crate) fn edit_ssh_host_of_target(
-        &mut self,
-        target: &crate::core::session::RemoteTarget,
-        window: &mut gpui::Window,
-        cx: &mut gpui::Context<Self>,
-    ) {
-        use crate::core::session::RemoteTarget;
-        match target {
-            RemoteTarget::Profile { id } => self.open_ssh_profile_in_settings(*id, window, cx),
-            RemoteTarget::Direct { user, host, port } => {
-                let mut profile = SshProfile::new(String::new());
-                profile.user = user.clone();
-                profile.host = host.clone();
-                profile.port = *port;
-                let target = crate::core::ssh::profile::to_connect_string(&profile);
-                self.open_ssh_profile_new_from_target(target, window, cx);
-            }
-        }
-    }
-
-    fn bump_ssh_frecency(&mut self, profile_id: uuid::Uuid, cx: &mut gpui::Context<Self>) {
-        self.update_config(cx, |cfg| {
-            let entry = cfg.ssh_profile_frecency.entry(profile_id).or_default();
-            entry.count = entry.count.saturating_add(1);
-            entry.last_used = crate::core::config::unix_now();
-        });
-    }
-}
-
-pub(crate) fn ssh_profiles_by_frecency(cx: &gpui::App) -> Vec<SshProfile> {
-    let cfg = cx.global::<Config>();
-    let now = crate::core::config::unix_now();
-    let mut profiles = cfg.ssh_profiles.clone();
-    profiles.sort_by(|a, b| {
-        let score = |p: &SshProfile| {
-            cfg.ssh_profile_frecency
-                .get(&p.id)
-                .map(|u| u.score(now))
-                .unwrap_or(0.0)
-        };
-        score(b)
-            .partial_cmp(&score(a))
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
-    profiles
 }
 
 pub(crate) fn build_ssh_spec(
@@ -128,86 +86,24 @@ pub(crate) fn build_ssh_spec(
     store: &dyn CredentialStore,
     global_verify_host_keys: bool,
 ) -> SshSpec {
-    let mut visited = HashSet::new();
-    visited.insert(profile.id);
-    build_spec_inner(
-        profile,
-        profiles,
-        store,
-        global_verify_host_keys,
-        &mut visited,
-    )
-}
+    let jump = profile.jump_host.map(|id| {
+        let profile = profiles.iter().find(|profile| profile.id == id).unwrap();
+        Box::new(build_ssh_spec(
+            profile,
+            profiles,
+            store,
+            global_verify_host_keys,
+        ))
+    });
 
-fn build_spec_inner(
-    profile: &SshProfile,
-    profiles: &[SshProfile],
-    store: &dyn CredentialStore,
-    global_verify_host_keys: bool,
-    visited: &mut HashSet<Uuid>,
-) -> SshSpec {
-    let identity_files = profile.expanded_identity_files();
-
-    let password = if matches!(profile.auth, SshAuthMode::Auto | SshAuthMode::Password) {
-        store
-            .password_for(&profile.user, &profile.host, profile.port)
-            .ok()
-            .flatten()
-    } else {
-        None
-    };
-
-    let mut key_passphrases: HashMap<String, String> = HashMap::new();
-    if matches!(profile.auth, SshAuthMode::Auto | SshAuthMode::PublicKey) {
-        // Whichever list the daemon will actually offer (#484, #513): the
-        // profile's own files, or — only when it names none — the same
-        // `~/.ssh` defaults, from the one shared candidate list. The daemon
-        // looks passphrases up by the candidate string, so both sides must
-        // spell them identically.
-        let owned = identity_files.clone();
-        let probed = if owned.is_empty() {
-            crate::core::ssh::profile::default_identity_candidates()
-        } else {
-            owned
-        };
-        for path in &probed {
-            let Ok(bytes) = std::fs::read(path) else {
-                continue;
-            };
-            let account = key_account_from_contents(&bytes);
-            if let Ok(Some(passphrase)) = store.passphrase_for_key(&account) {
-                key_passphrases.insert(path.clone(), passphrase);
-            }
-        }
-    }
-
-    let jump = profile
-        .jump_host
-        .and_then(|id| {
-            if visited.contains(&id) {
-                return None;
-            }
-            profiles.iter().find(|p| p.id == id)
-        })
-        .map(|jp| {
-            visited.insert(jp.id);
-            Box::new(build_spec_inner(
-                jp,
-                profiles,
-                store,
-                global_verify_host_keys,
-                visited,
-            ))
-        });
-
-    SshSpec {
+    let mut spec = SshSpec {
         host: profile.host.clone(),
         port: profile.port,
         user: crate::core::ssh::profile::login_user(&profile.user),
         auth_mode: profile.auth,
-        identity_files,
-        password,
-        key_passphrases: (!key_passphrases.is_empty()).then_some(key_passphrases),
+        identity_files: profile.expanded_identity_files(),
+        password: None,
+        key_passphrases: None,
         proxy: map_proxy(profile),
         jump,
         forwards: profile.forwards.clone(),
@@ -217,7 +113,6 @@ fn build_spec_inner(
         algorithms: profile.algorithms.clone(),
 
         verify_host_keys: profile.verify_host_keys.unwrap_or(global_verify_host_keys),
-        skip_banner: profile.skip_banner,
         remote_clipboard_write: profile.remote_clipboard_write,
         // What the pane calls itself before the remote shell says anything.
         // A nameless profile falls back to its address.
@@ -225,37 +120,56 @@ fn build_spec_inner(
             "" => crate::core::ssh::profile::to_connect_string(profile),
             name => name.to_string(),
         }),
-        profile_id: Some(profile.id.to_string()),
+        profile_id: Some(profile.id),
+    };
+    load_ssh_credentials(&mut spec, &profile.user, store);
+    spec
+}
+
+fn load_ssh_credentials(spec: &mut SshSpec, user: &str, store: &dyn CredentialStore) {
+    if matches!(spec.auth_mode, SshAuthMode::Auto | SshAuthMode::Password) {
+        spec.password = store
+            .password_for(user, &spec.host, spec.port)
+            .ok()
+            .flatten();
+    }
+    if matches!(spec.auth_mode, SshAuthMode::Auto | SshAuthMode::PublicKey) {
+        let paths = if spec.identity_files.is_empty() {
+            crate::core::ssh::profile::default_identity_candidates()
+        } else {
+            spec.identity_files.clone()
+        };
+        let mut passphrases = HashMap::new();
+        for path in paths {
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
+            if let Ok(Some(passphrase)) =
+                store.passphrase_for_key(&key_account_from_contents(&bytes))
+            {
+                passphrases.insert(path, passphrase);
+            }
+        }
+        spec.key_passphrases = (!passphrases.is_empty()).then_some(passphrases);
     }
 }
 
 fn map_proxy(profile: &SshProfile) -> SshProxy {
-    if let Some(cmd) = &profile.proxy_command {
-        if !cmd.trim().is_empty() {
-            return SshProxy::Command(cmd.clone());
+    if let Some(command) = &profile.proxy_command {
+        SshProxy::Command(command.clone())
+    } else if let Some(HostPort { host, port }) = &profile.socks_proxy {
+        SshProxy::Socks {
+            host: host.clone(),
+            port: *port,
         }
-    }
-    // Port 0 is not somewhere a proxy listens. The settings form used to write
-    // it whenever the address had no port or an unparseable one, so configs
-    // carrying it are already on disk; connecting direct is the honest reading
-    // of an address that names nowhere.
-    if let Some(HostPort { host, port }) = &profile.socks_proxy {
-        if !host.is_empty() && *port != 0 {
-            return SshProxy::Socks {
-                host: host.clone(),
-                port: *port,
-            };
+    } else if let Some(HostPort { host, port }) = &profile.http_proxy {
+        SshProxy::Http {
+            host: host.clone(),
+            port: *port,
         }
+    } else {
+        SshProxy::None
     }
-    if let Some(HostPort { host, port }) = &profile.http_proxy {
-        if !host.is_empty() && *port != 0 {
-            return SshProxy::Http {
-                host: host.clone(),
-                port: *port,
-            };
-        }
-    }
-    SshProxy::None
 }
 
 #[cfg(test)]
@@ -306,11 +220,16 @@ mod tests {
         p.jump_host = Some(jump.id);
         let profiles = [p.clone(), jump];
 
-        let full = build_ssh_spec(&p, &profiles, &store, true);
+        let mut full = build_ssh_spec(&p, &profiles, &store, true);
         assert_eq!(full.password.as_deref(), Some("hunter2"));
+        full.password = None;
+        full.key_passphrases = None;
+        let jump = full.jump.as_mut().unwrap();
+        jump.password = None;
+        jump.key_passphrases = None;
         assert_eq!(
             build_ssh_spec(&p, &profiles, &crate::core::keychain::NoCredentials, true),
-            full.without_secrets()
+            full
         );
     }
 
@@ -415,18 +334,12 @@ mod tests {
     }
 
     #[test]
-    fn jump_cycle_is_broken_not_infinite() {
+    fn jump_cycles_are_rejected_before_connecting() {
         let mut a = profile("a", "a.example.com", "u");
         let mut b = profile("b", "b.example.com", "u");
         a.jump_host = Some(b.id);
         b.jump_host = Some(a.id);
-        let profiles = vec![a.clone(), b.clone()];
-        let store = InMemoryCredentialStore::new();
-
-        let spec = build_ssh_spec(&a, &profiles, &store, true);
-        let jump = spec.jump.expect("first hop resolves");
-        assert_eq!(jump.host, "b.example.com");
-        assert!(jump.jump.is_none(), "cycle back to `a` is cut");
+        assert!(crate::core::ssh::profile::validate_profiles(&mut [a, b]).is_err());
     }
 
     #[test]
@@ -460,20 +373,9 @@ mod tests {
     }
 
     #[test]
-    fn a_proxy_on_port_zero_is_no_proxy() {
-        // What the settings form wrote for `proxy.example.com` before it
-        // checked the port, and what is still sitting in configs saved then.
-        let store = InMemoryCredentialStore::new();
+    fn invalid_proxy_ports_are_rejected_before_connecting() {
         let mut p = profile("web", "h", "u");
         p.socks_proxy = Some(HostPort::new("socks", 0));
-        assert!(matches!(
-            build_ssh_spec(&p, &[], &store, true).proxy,
-            SshProxy::None
-        ));
-        p.http_proxy = Some(HostPort::new("http", 8080));
-        assert!(matches!(
-            build_ssh_spec(&p, &[], &store, true).proxy,
-            SshProxy::Http { .. }
-        ));
+        assert!(crate::core::ssh::profile::validate_profiles(&mut [p]).is_err());
     }
 }

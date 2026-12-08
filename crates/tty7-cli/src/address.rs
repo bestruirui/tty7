@@ -85,15 +85,3 @@ pub async fn tab_id(client: &mut tty7_client::Client, value: &str) -> Result<Str
         .cloned()
         .ok_or_else(|| anyhow::anyhow!("tab not found"))
 }
-
-pub fn pane_ids(layout: &tty7_client::v1::PaneLayout) -> Vec<&str> {
-    use tty7_client::v1::pane_layout::Node;
-    match layout.node.as_ref().unwrap() {
-        Node::PaneId(id) => vec![id],
-        Node::Split(split) => {
-            let mut ids = pane_ids(split.a.as_ref().unwrap());
-            ids.extend(pane_ids(split.b.as_ref().unwrap()));
-            ids
-        }
-    }
-}

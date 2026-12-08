@@ -1,5 +1,5 @@
 #!/bin/bash
-# Usage: bundle-appimage.sh <target-triple> <arch-label>
+# Usage: bundle-appimage.sh <gui-target> <arch-label> <headless-target>
 # Package the release binary into a self-contained AppImage:
 #   dist/tty7-<version>-linux-<arch>.AppImage
 #
@@ -13,6 +13,7 @@ set -euo pipefail
 
 TARGET="$1"
 ARCH="$2"
+HEADLESS_TARGET="$3"
 # Anchored on `= "` — see the note in bundle-macos.sh: the root manifest leads
 # with `version.workspace = true`, which a bare `^version` match would return
 # verbatim as the "version" and bake into every asset filename.
@@ -51,21 +52,15 @@ mkdir -p "$APPDIR/usr/bin"
 
 cp "target/${TARGET}/release/tty7-app" "$APPDIR/usr/bin/tty7-app"
 chmod +x "$APPDIR/usr/bin/tty7-app"
-cp "target/${TARGET}/release/tty7-server" "$APPDIR/usr/bin/tty7-server"
+cp "target/${HEADLESS_TARGET}/release/tty7-server" "$APPDIR/usr/bin/tty7-server"
 chmod +x "$APPDIR/usr/bin/tty7-server"
 
 # The CLI, beside the GUI as everywhere else. Unlike the tarball, an AppImage is
 # mounted at a fresh /tmp/.mount_XXXX per run, so `core::cli_install` must copy
 # this onto PATH rather than symlink it — a link into the mount dies the moment
 # the app exits. That branch keys off $APPIMAGE, which the runtime sets.
-cp "target/${TARGET}/release/tty7" "$APPDIR/usr/bin/tty7"
+cp "target/${HEADLESS_TARGET}/release/tty7" "$APPDIR/usr/bin/tty7"
 chmod +x "$APPDIR/usr/bin/tty7"
-
-# The in-app updater, beside the GUI the way every platform ships it. The GUI
-# copies it out of the mount into its staging directory before use — the mount
-# is gone by the time an install runs (see src/bin/tty7-updater.rs).
-cp "target/${TARGET}/release/tty7-updater" "$APPDIR/usr/bin/tty7-updater"
-chmod +x "$APPDIR/usr/bin/tty7-updater"
 
 # A desktop entry + icon are mandatory AppImage metadata; linuxdeploy places
 # them and generates AppRun. Icon basename must match the desktop's Icon= key.
@@ -80,11 +75,7 @@ Categories=System;TerminalEmulator;
 Terminal=false
 StartupWMClass=tty7
 DESKTOP
-# The release version, stamped where the in-app updater can read it back with
-# one `--appimage-extract` and no mount: a downloaded image must state the
-# version it claims before it may replace the installed one (`verify_update`
-# in src/bin/tty7-updater.rs). X-AppImage-Version is the AppImage convention
-# for exactly this. Appended outside the heredoc, which is quoted on purpose.
+# The release version is recorded in the AppImage desktop entry.
 echo "X-AppImage-Version=${VERSION}" >> "$TOOLS/tty7.desktop"
 # linuxdeploy only accepts fixed icon resolutions (…256, 384, 512 — NOT the
 # source's 1024), so downscale to 256×256.
@@ -95,7 +86,6 @@ convert assets/app-icon.png -resize 256x256 "$TOOLS/tty7.png"
 "$LINUXDEPLOY" \
   --appdir "$APPDIR" \
   --executable "$APPDIR/usr/bin/tty7-app" \
-  --executable "$APPDIR/usr/bin/tty7-server" \
   --desktop-file "$TOOLS/tty7.desktop" \
   --icon-file "$TOOLS/tty7.png"
 

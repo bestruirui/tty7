@@ -178,7 +178,6 @@ pub(crate) struct TabRow {
     /// "waiting 3m" while an agent in the tab is blocked on the user, counted
     /// from the longest wait. Only this window's own tabs know it.
     pub(crate) waited: Option<String>,
-    pub(crate) ssh: Option<u32>,
     pub(crate) active: bool,
 }
 
@@ -197,34 +196,6 @@ type Nav = (usize, usize);
 pub(crate) struct HostSnapshot {
     pub target: RemoteTarget,
     pub rows: Vec<RemoteWorkspaceRow>,
-}
-
-/// A pane the daemon runs that no workspace holds — what an interrupted
-/// `tty7 run` leaves behind, and what `tty7 pane ls --all` points the CLI's
-/// reaper at. The switcher is where a GUI user finds and closes one (#596).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct OrphanPane {
-    pub pane_id: uuid::Uuid,
-    pub title: String,
-    pub cwd: Option<String>,
-}
-
-/// The registry's live panes minus the ones a workspace holds. Dead entries
-/// drop out too: a corpse the daemon has not reaped yet is not something the
-/// user can act on.
-pub(crate) fn orphan_panes_of(
-    listed: Vec<tty7_client::v1::Pane>,
-    held: &HashSet<uuid::Uuid>,
-) -> Vec<OrphanPane> {
-    listed
-        .into_iter()
-        .filter(|info| !held.contains(&uuid::Uuid::parse_str(info.id.as_ref().unwrap()).unwrap()))
-        .map(|info| OrphanPane {
-            pane_id: info.id.unwrap().parse().unwrap(),
-            title: info.terminal_title.unwrap_or_default(),
-            cwd: info.cwd,
-        })
-        .collect()
 }
 
 /// Which face the card is showing: the workspace list, or the create form.
@@ -272,11 +243,11 @@ pub(crate) struct Switcher {
     /// Panes the local daemon runs that no workspace holds (#596). Filled
     /// asynchronously after the panel opens; empty both while the listing is
     /// in flight and when there is nothing to reap.
-    orphans: Vec<OrphanPane>,
+    orphans: Vec<tty7_client::v1::Pane>,
     /// Why the last Close on an orphan did not take, by pane id. Said on the
     /// orphan's own line: a Close that fails in silence reads as a dead
     /// button.
-    orphan_failures: HashMap<uuid::Uuid, String>,
+    orphan_failures: HashMap<String, String>,
     column: Column,
     left_sel: usize,
     right_sel: usize,
@@ -483,29 +454,33 @@ impl Tty7App {
         ) else {
             return;
         };
-        let held = state
+        let held: HashSet<&str> = state
             .tabs
             .iter()
-            .flat_map(|tab| crate::ui::tree_sync::pane_ids(tab.layout.as_ref().unwrap()))
+            .flat_map(|tab| tab.layout.as_ref().unwrap().pane_ids())
             .collect();
-        sw.orphans = orphan_panes_of(state.panes.clone(), &held);
+        sw.orphans = state
+            .panes
+            .iter()
+            .filter(|pane| !held.contains(pane.id.as_deref().unwrap()))
+            .cloned()
+            .collect();
     }
 
-    fn close_orphan_pane(&mut self, pane_id: uuid::Uuid, cx: &mut Context<Self>) {
+    fn close_orphan_pane(&mut self, pane_id: String, cx: &mut Context<Self>) {
         let Some(client) =
             crate::ui::tree_sync::control_for(cx, crate::core::server::HostId::LOCAL)
         else {
             return;
         };
         cx.spawn(async move |this, cx| {
+            let id = pane_id.clone();
             let result = crate::core::server::runtime()
                 .spawn(async move {
                     client
                         .rpc
                         .clone()
-                        .close_pane(tty7_client::v1::ClosePaneRequest {
-                            pane_id: Some(pane_id.to_string()),
-                        })
+                        .close_pane(tty7_client::v1::ClosePaneRequest { pane_id: Some(id) })
                         .await
                 })
                 .await
@@ -515,7 +490,7 @@ impl Tty7App {
                     match result {
                         Ok(_) => {
                             sw.orphan_failures.remove(&pane_id);
-                            sw.orphans.retain(|pane| pane.pane_id != pane_id);
+                            sw.orphans.retain(|pane| pane.id.as_ref() != Some(&pane_id));
                         }
                         Err(error) => {
                             sw.orphan_failures.insert(pane_id, error.to_string());
@@ -680,17 +655,13 @@ impl Tty7App {
                     });
                     groups.len() - 1
                 });
-                // A row's path is on the workspace's own machine, so that is
-                // the machine whose home may shorten it (#580).
-                let home = crate::ui::path_display::home_for_host(app, w.host_id());
                 groups[slot].rows.push(Row {
                     id: w.id,
                     name: crate::ui::machine_mirror::display_name(app, w)
                         .unwrap_or_else(|| t(L10nKey::WindowUntitled).to_string()),
                     path: crate::ui::machine_mirror::subject_path(app, w)
-                        .map(|p| {
-                            crate::ui::home::display_path(std::path::Path::new(&p), home.as_deref())
-                        })
+                        .as_deref()
+                        .map(crate::ui::home::display_path)
                         .unwrap_or_default(),
                     when: crate::ui::home::relative_time(now, w.last_active),
                     last_active: w.last_active,
@@ -797,7 +768,6 @@ impl Tty7App {
             let app: &App = cx;
             // Unclaimed *local* workspaces: their paths are on this machine,
             // so this machine's home is the right one to measure them by.
-            let local_home = crate::ui::path_display::local_home();
             let rows: Vec<Row> = crate::ui::machine_mirror::unclaimed_local_workspaces(app)
                 .into_iter()
                 .filter(|ws| !listed.contains(&ws.id))
@@ -806,12 +776,8 @@ impl Tty7App {
                     name: ws.name,
                     path: ws
                         .path
-                        .map(|p| {
-                            crate::ui::home::display_path(
-                                std::path::Path::new(&p),
-                                local_home.as_deref(),
-                            )
-                        })
+                        .as_deref()
+                        .map(crate::ui::home::display_path)
                         .unwrap_or_default(),
                     when: crate::ui::home::relative_time(now, ws.last_active),
                     last_active: ws.last_active,
@@ -900,68 +866,92 @@ impl Tty7App {
                 .map(|i| {
                     let tab = &self.tabs[i];
                     TabRow {
-                        id: tab.tree_id.get(),
+                        id: tab.id(),
                         index: i,
                         label: tab.label(cx),
-                        named: tab.name.as_deref().is_some_and(|n| !n.trim().is_empty())
+                        named: tab
+                            .data
+                            .name
+                            .as_deref()
+                            .is_some_and(|n| !n.trim().is_empty())
                             || tab.agent(cx).is_some(),
                         path: tab
                             .pane
                             .terminals()
                             .first()
-                            .and_then(|leaf| {
-                                let leaf = leaf.read(cx);
-                                Some((leaf.cwd()?, leaf.display_home(cx)))
-                            })
-                            .map(|(p, home)| crate::ui::home::display_path(&p, home.as_deref()))
+                            .and_then(|leaf| leaf.read(cx).display_cwd())
+                            .as_deref()
+                            .map(crate::ui::home::display_path)
                             .unwrap_or_default(),
                         agent: tab.agent(cx),
                         status: tab.agent_status(cx),
                         unread: tab.agent_unread_count(cx),
                         waited: tab.agent_waited(now_ms, cx),
-                        ssh: self.tab_ssh_dot(tab, cx),
                         active: i == self.active,
                     }
                 })
                 .collect();
         }
 
-        let Some(views) = crate::ui::machine_mirror::tab_views_for(cx, id) else {
+        let entry = WorkspaceStore::all(cx).get(id);
+        let host = entry.map_or(crate::core::server::HostId::LOCAL, |entry| entry.host_id());
+        let Some(state) = crate::ui::machine_mirror::MachineMirrors::machine(cx, host) else {
             return Vec::new();
         };
-        let host = WorkspaceStore::all(cx).get(id).map(|w| w.host_id());
-        // These rows describe a workspace on `host`, and the cwds they carry
-        // are that machine's. Only its home may shorten them (#580).
-        let home = host.and_then(|host| crate::ui::path_display::home_for_host(cx, host));
-        views
-            .into_iter()
+        let target = entry
+            .and_then(|entry| entry.host.as_ref())
+            .map_or(id, |remote| remote.workspace)
+            .to_string();
+        let Some(workspace) = state
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.id.as_ref() == Some(&target))
+        else {
+            return Vec::new();
+        };
+        workspace
+            .tab_ids
+            .iter()
             .enumerate()
-            .map(|(i, v)| TabRow {
-                label: v
-                    .name
-                    .as_ref()
-                    .or(v.osc_title.as_ref())
-                    .cloned()
-                    .unwrap_or_default(),
-                // The label only stands in for the path when it came *from* the
-                // path; a name or an agent leaves the location still worth
-                // printing.
-                named: v.name.as_deref().is_some_and(|n| !n.trim().is_empty()) || v.agent.is_some(),
-                path: v
-                    .cwd
-                    .as_deref()
-                    .map(|p| {
-                        crate::ui::home::display_path(std::path::Path::new(p), home.as_deref())
-                    })
-                    .unwrap_or_default(),
-                agent: v.agent,
-                status: v.status,
-                unread: 0,
-                waited: None,
-                ssh: None,
-                active: false,
-                index: i,
-                id: v.id,
+            .map(|(index, id)| {
+                let tab = state
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.id.as_ref() == Some(id))
+                    .unwrap();
+                let ids = tab.layout.as_ref().unwrap().pane_ids();
+                let pane = state
+                    .panes
+                    .iter()
+                    .find(|pane| pane.id.as_deref() == Some(ids[0]));
+                let agent = pane.and_then(|pane| pane.agent.as_ref());
+                let kind = agent
+                    .and_then(|agent| agent.kind)
+                    .map(|kind| kind.try_into().unwrap());
+                TabRow {
+                    id: id.parse().unwrap(),
+                    index,
+                    label: tab
+                        .name
+                        .as_ref()
+                        .or_else(|| pane.and_then(|pane| pane.terminal_title.as_ref()))
+                        .cloned()
+                        .unwrap_or_default(),
+                    named: tab
+                        .name
+                        .as_deref()
+                        .is_some_and(|name| !name.trim().is_empty())
+                        || kind.is_some(),
+                    path: pane
+                        .and_then(|pane| pane.display_cwd.as_deref())
+                        .map(crate::ui::home::display_path)
+                        .unwrap_or_default(),
+                    agent: kind,
+                    status: agent.map(|agent| agent.status.unwrap().try_into().unwrap()),
+                    unread: 0,
+                    waited: None,
+                    active: false,
+                }
             })
             .collect()
     }
@@ -2085,20 +2075,25 @@ impl Tty7App {
         let Some(switcher) = self.switcher.as_ref() else {
             return v_flex();
         };
-        let lines: Vec<(uuid::Uuid, String, Option<String>)> = switcher
+        let lines: Vec<(String, String, Option<String>)> = switcher
             .orphans
             .iter()
             .map(|orphan| {
-                let mut bits = vec![format!("%{}", orphan.pane_id)];
+                let id = orphan.id.as_ref().unwrap();
+                let mut bits = vec![format!("%{id}")];
                 if let Some(cwd) = &orphan.cwd {
                     bits.push(cwd.clone());
-                } else if !orphan.title.is_empty() {
-                    bits.push(orphan.title.clone());
+                } else if let Some(title) = orphan
+                    .terminal_title
+                    .as_ref()
+                    .filter(|title| !title.is_empty())
+                {
+                    bits.push(title.clone());
                 }
                 (
-                    orphan.pane_id,
+                    id.clone(),
                     bits.join(" · "),
-                    switcher.orphan_failures.get(&orphan.pane_id).cloned(),
+                    switcher.orphan_failures.get(id).cloned(),
                 )
             })
             .collect();
@@ -2136,7 +2131,7 @@ impl Tty7App {
                             .xsmall()
                             .on_click(cx.listener(
                                 move |this, _, _window, cx| {
-                                    this.close_orphan_pane(pane_id, cx);
+                                    this.close_orphan_pane(pane_id.clone(), cx);
                                 },
                             )),
                         ),
@@ -2635,15 +2630,11 @@ impl Tty7App {
                 .rounded_full()
                 .bg(color)
                 .into_any_element(),
-            None if local => gpui::svg()
-                .path("icons/machine-local.svg")
-                .flex_shrink_0()
+            None if local => Icon::new(gpui::assets::IconName::Monitor)
                 .size(px(12.))
                 .text_color(muted)
                 .into_any_element(),
-            None => gpui::svg()
-                .path("icons/machine-remote.svg")
-                .flex_shrink_0()
+            None => Icon::new(gpui::assets::IconName::Server)
                 .size(px(12.))
                 .text_color(muted)
                 .into_any_element(),
@@ -2935,7 +2926,6 @@ impl Tty7App {
                         tab.agent,
                         tab.status,
                         tab.unread,
-                        tab.ssh,
                         TAB_AVATAR,
                         cx,
                     ))
@@ -3133,20 +3123,6 @@ impl RowRef {
     }
 }
 
-/// What a host row offering the form says, or `None` for a machine that has no
-/// SSH host behind it at all — WSL and the local stdio server are configured
-/// nowhere this form could edit.
-///
-/// Shared with the tab menu, which offers the same row for the connection a tab
-/// is on (#438), so the two surfaces cannot drift on which machines are
-/// editable or on what the row is called.
-pub(crate) fn host_form_label(target: &RemoteTarget) -> Option<&'static str> {
-    match target {
-        RemoteTarget::Profile { .. } => Some(t(L10nKey::SwitcherEditHost)),
-        RemoteTarget::Direct { .. } => Some(t(L10nKey::SwitcherSaveAsHost)),
-    }
-}
-
 fn row_menu(
     menu: gpui::component::menu::PopupMenu,
     row: &RowRef,
@@ -3231,22 +3207,15 @@ fn host_menu(
             });
         }),
     );
-    // The host as it is configured, reachable from the one place it is on
-    // screen. A machine dialled by address has no profile yet, so the same
-    // row offers to make one instead (#438).
-    let menu = match host_form_label(&target) {
-        Some(label) => {
-            let for_edit = target.clone();
-            menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                let for_edit = for_edit.clone();
-                let _ = a4.update(cx, |this, cx| {
-                    this.close_switcher(window, cx);
-                    this.edit_ssh_host_of_target(&for_edit, window, cx);
-                });
-            }))
-        }
-        None => menu,
-    };
+    let RemoteTarget::Profile { id } = target.clone();
+    let menu = menu.item(PopupMenuItem::new(t(L10nKey::SwitcherEditHost)).on_click(
+        move |_, window, cx| {
+            let _ = a4.update(cx, |this, cx| {
+                this.close_switcher(window, cx);
+                this.open_ssh_profile_in_settings(id, window, cx);
+            });
+        },
+    ));
     let menu = match engaged {
         true => {
             let for_disconnect = target.clone();
@@ -3366,10 +3335,8 @@ mod tests {
         use crate::ui::windows::WindowRegistry;
 
         let (app, mut vcx) = crate::ui::app::test_window::harness(cx);
-        let target = RemoteTarget::Direct {
-            user: String::new(),
-            host: "build-box".into(),
-            port: 22,
+        let target = RemoteTarget::Profile {
+            id: uuid::Uuid::new_v4(),
         };
         let handle = vcx.window_handle();
         let workspace = vcx.update(|_, cx| app.read(cx).workspace);
@@ -3498,24 +3465,13 @@ mod tests {
     /// screen here, so its host row is too — worded for what the row can
     /// actually do, since a machine reached by address has no profile to open.
     #[test]
-    fn every_ssh_machine_offers_its_host_form_and_nothing_else_does() {
-        crate::ui::i18n::set_locale("en");
-        assert_eq!(
-            host_form_label(&RemoteTarget::Profile {
-                id: uuid::Uuid::new_v4()
-            }),
-            Some("Edit Host…")
-        );
-        assert_eq!(
-            host_form_label(&RemoteTarget::direct("me", "10.0.0.5", 22)),
-            Some("Save as SSH Host…")
-        );
-    }
-
-    #[test]
     fn this_windows_own_attempt_is_only_ever_about_its_own_machine() {
-        let build = RemoteTarget::direct("me", "build-box", 22);
-        let gpu = RemoteTarget::direct("me", "gpu-lab", 22);
+        let build = RemoteTarget::Profile {
+            id: uuid::Uuid::new_v4(),
+        };
+        let gpu = RemoteTarget::Profile {
+            id: uuid::Uuid::new_v4(),
+        };
         let flow = ConnectFlow::Connecting {
             choice: HostChoice {
                 target: gpu,
@@ -3542,7 +3498,6 @@ mod tests {
             status: None,
             unread: 0,
             waited: None,
-            ssh: None,
             active: false,
         }
     }
@@ -3587,7 +3542,9 @@ mod tests {
         Group {
             key: label.to_lowercase(),
             label: label.to_string(),
-            target: Some(RemoteTarget::direct("me", label, 22)),
+            target: Some(RemoteTarget::Profile {
+                id: uuid::Uuid::new_v4(),
+            }),
             link: Link::Offline,
             ..group(rows)
         }
@@ -3689,7 +3646,9 @@ mod tests {
 
     fn host(label: &str) -> HostChoice {
         HostChoice {
-            target: RemoteTarget::direct("me", label, 22),
+            target: RemoteTarget::Profile {
+                id: uuid::Uuid::new_v4(),
+            },
             label: label.to_string(),
             detail: format!("me@{label}:22"),
         }
@@ -3759,10 +3718,8 @@ mod gpui_tests {
         let handle = vcx.window_handle();
         let weak = app.downgrade();
 
-        let target = RemoteTarget::Direct {
-            user: String::new(),
-            host: "build-box".into(),
-            port: 22,
+        let target = RemoteTarget::Profile {
+            id: uuid::Uuid::new_v4(),
         };
         let machine_ws = WorkspaceId::new_v4();
         let kept_ws = WorkspaceId::new_v4();

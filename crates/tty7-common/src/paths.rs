@@ -16,9 +16,7 @@ pub fn temp_dir() -> PathBuf {
 }
 
 pub fn default_config_dir() -> Option<PathBuf> {
-    let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-    let home = std::env::var_os(name).filter(|home| !home.is_empty())?;
-    Some(PathBuf::from(home).join(CONFIG_SUBDIR))
+    Some(std::env::home_dir()?.join(CONFIG_SUBDIR))
 }
 
 pub fn config_dir_path() -> Option<PathBuf> {
@@ -42,7 +40,7 @@ pub(crate) fn restrict_to_current_user(
     path: &std::path::Path,
     directory: bool,
 ) -> std::io::Result<()> {
-    use std::os::windows::ffi::OsStrExt as _;
+    use crate::winstr::wide_z;
     use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_ALL, LocalFree};
     use windows_sys::Win32::Security::Authorization::{
         EXPLICIT_ACCESS_W, NO_MULTIPLE_TRUSTEE, SE_FILE_OBJECT, SET_ACCESS, SetEntriesInAclW,
@@ -97,7 +95,7 @@ pub(crate) fn restrict_to_current_user(
     if result != 0 {
         return Err(std::io::Error::from_raw_os_error(result as i32));
     }
-    let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let name = wide_z(path);
     let result = unsafe {
         SetNamedSecurityInfoW(
             name.as_ptr(),
@@ -156,34 +154,7 @@ pub fn expand_identity_placeholders(path: &str, host: &str, user: &str) -> Strin
             None => out.push('%'),
         }
     }
-    expand_tilde(&out)
-}
-
-/// The platform home directory: `%USERPROFILE%` on Windows, `$HOME` elsewhere.
-fn home_dir() -> Option<String> {
-    #[cfg(windows)]
-    let var = "USERPROFILE";
-    #[cfg(not(windows))]
-    let var = "HOME";
-    std::env::var(var).ok().filter(|h| !h.is_empty())
-}
-
-pub fn expand_tilde_with(path: &str, home: Option<&str>) -> String {
-    if let Some(rest) = path.strip_prefix("~/") {
-        if let Some(home) = home {
-            let sep = if home.ends_with('/') { "" } else { "/" };
-            return format!("{home}{sep}{rest}");
-        }
-    } else if path == "~" {
-        if let Some(home) = home {
-            return home.to_string();
-        }
-    }
-    path.to_string()
-}
-
-pub fn expand_tilde(path: &str) -> String {
-    expand_tilde_with(path, home_dir().as_deref())
+    crate::path::expand_tilde(&out)
 }
 
 /// The private keys publickey auth probes when a connection carries no usable
@@ -203,16 +174,18 @@ pub fn expand_tilde(path: &str) -> String {
 /// what russh can sign with, so the three software keys cover what exists in
 /// practice — ed25519 first as the modern default.
 pub fn default_identity_candidates() -> Vec<String> {
-    let Some(home) = home_dir() else {
+    let Some(home) = std::env::home_dir() else {
         return Vec::new();
     };
-    default_identity_candidates_in(&home)
+    home.to_str()
+        .map(default_identity_candidates_in)
+        .unwrap_or_default()
 }
 
 /// The pure core, home injected so tests never touch the environment.
 pub fn default_identity_candidates_in(home: &str) -> Vec<String> {
     ["id_ed25519", "id_ecdsa", "id_rsa"]
         .into_iter()
-        .map(|name| expand_tilde_with(&format!("~/.ssh/{name}"), Some(home)))
+        .map(|name| crate::path::expand_tilde_with(&format!("~/.ssh/{name}"), Some(home)))
         .collect()
 }

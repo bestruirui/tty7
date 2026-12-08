@@ -471,7 +471,6 @@ pub(crate) mod test_support {
             algorithms: Default::default(),
 
             verify_host_keys: true,
-            skip_banner: false,
             remote_clipboard_write: false,
             display_name: None,
             profile_id: None,

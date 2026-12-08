@@ -113,19 +113,9 @@ pub enum ForwardStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ManagedForward {
     pub id: u64,
-    pub kind: SshForwardKind,
-    pub bind_host: String,
+    pub rule: SshForwardRule,
     pub bind_port: u16,
-    #[serde(default)]
-    pub target_host: String,
-    #[serde(default)]
-    pub target_port: u16,
-    #[serde(default)]
-    pub description: Option<String>,
     pub status: ForwardStatus,
-    /// Disabled forwards retain their rules but have no listening socket.
-    #[serde(default = "default_true")]
-    pub enabled: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -164,25 +154,12 @@ pub struct SshSpec {
     #[serde(default = "default_true")]
     pub verify_host_keys: bool,
     #[serde(default)]
-    pub skip_banner: bool,
-    #[serde(default)]
     pub remote_clipboard_write: bool,
 
     #[serde(default)]
     pub display_name: Option<String>,
     #[serde(default)]
-    pub profile_id: Option<String>,
-}
-
-impl SshSpec {
-    pub fn without_secrets(&self) -> SshSpec {
-        SshSpec {
-            password: None,
-            key_passphrases: None,
-            jump: self.jump.as_ref().map(|j| Box::new(j.without_secrets())),
-            ..self.clone()
-        }
-    }
+    pub profile_id: Option<uuid::Uuid>,
 }
 
 impl std::fmt::Debug for SshSpec {
@@ -206,19 +183,11 @@ impl std::fmt::Debug for SshSpec {
             .field("connect_timeout_s", &self.connect_timeout_s)
             .field("algorithms", &self.algorithms)
             .field("verify_host_keys", &self.verify_host_keys)
-            .field("skip_banner", &self.skip_banner)
             .field("remote_clipboard_write", &self.remote_clipboard_write)
             .field("display_name", &self.display_name)
             .field("profile_id", &self.profile_id)
             .finish()
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct KnownHostId {
-    pub host: String,
-    pub key_type: String,
-    pub keyblob: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -292,13 +261,6 @@ impl std::fmt::Debug for AuthResponse {
 pub const AUTH_DECLINED: &str = "authentication cancelled";
 
 pub const PROMPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
-
-fn home_dir() -> Option<std::path::PathBuf> {
-    let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-    std::env::var_os(name)
-        .filter(|value| !value.is_empty())
-        .map(Into::into)
-}
 
 fn default_true() -> bool {
     true

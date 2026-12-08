@@ -5,19 +5,17 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, broadcast};
 use tonic::Status;
 use tty7_proto::v1::{
-    AutoGroupKey, Pane, PaneLayout, RemoteKind, State, StateChange, StateChanges, Tab, Workspace,
+    AgentKind, AutoGroupKey, Pane, PaneLayout, State, StateChange, StateChanges, Tab, Workspace,
     WorkspaceGroups, auto_group_key, pane_layout, state_change,
 };
 
-use crate::saved::{SavedAgent, SavedPane, SavedState, SavedTab, SavedWorkspace};
+use crate::saved::{SavedAgent, SavedPane, SavedState};
 
 #[derive(Clone)]
 pub struct Data {
     pub state: State,
-    pub saved: SavedState,
-    pub dark: bool,
+    pub saved_panes: Vec<SavedPane>,
     pub endpoint_key: Option<[u8; 32]>,
-    settings_dirty: bool,
     workspaces_dirty: bool,
     pub folder_entries: HashMap<String, Option<String>>,
 }
@@ -32,7 +30,7 @@ pub struct Store {
 impl Store {
     pub(crate) fn new(
         state: State,
-        saved: SavedState,
+        saved_panes: Vec<SavedPane>,
         settings: crate::config::Settings,
         directory: PathBuf,
         workspaces_dirty: bool,
@@ -40,10 +38,8 @@ impl Store {
         Arc::new(Self {
             data: Mutex::new(Data {
                 state,
-                saved,
-                dark: settings.dark,
+                saved_panes,
                 endpoint_key: settings.mobile.key,
-                settings_dirty: false,
                 workspaces_dirty,
                 folder_entries: HashMap::new(),
             }),
@@ -53,21 +49,16 @@ impl Store {
         })
     }
 
-    pub async fn dark(&self) -> bool {
-        self.data.lock().await.dark
-    }
-
     pub async fn flush(&self) -> std::io::Result<()> {
         let mut data = self.data.lock().await;
-        if data.settings_dirty {
-            data.settings(self.id)
-                .save(&self.directory.join("server.json"))?;
-            data.settings_dirty = false;
-        }
         if data.workspaces_dirty {
             tty7_common::config::write_json(
                 &self.directory.join("workspaces.json"),
-                &data.saved,
+                &SavedState {
+                    workspaces: data.state.workspaces.clone(),
+                    tabs: data.state.tabs.clone(),
+                    panes: data.saved_panes.clone(),
+                },
                 true,
             )?;
             data.workspaces_dirty = false;
@@ -88,8 +79,7 @@ impl Store {
         self.data
             .lock()
             .await
-            .saved
-            .panes
+            .saved_panes
             .iter()
             .find(|pane| pane.id == id)
             .cloned()
@@ -108,20 +98,21 @@ impl Store {
             let result = edit(&mut next)?;
             next.order_tabs();
             if persist {
-                next.save_fields();
-                next.workspaces_dirty |= next.saved != current.saved;
+                next.save_panes();
+                next.workspaces_dirty |= next.state.workspaces != current.state.workspaces
+                    || next.state.tabs != current.state.tabs
+                    || next.saved_panes != current.saved_panes;
             }
             let access = next.state.access.as_ref().unwrap();
             let before = current.state.access.as_ref().unwrap();
-            if current.endpoint_key != next.endpoint_key || before.devices != access.devices {
+            if current.endpoint_key != next.endpoint_key
+                || before.devices != access.devices
+                || current.state.settings != next.state.settings
+                || before.enabled != access.enabled
+            {
                 next.settings(store.id)
                     .save(&store.directory.join("server.json"))
                     .map_err(|error| Status::internal(error.to_string()))?;
-                next.settings_dirty = false;
-            } else {
-                next.settings_dirty |= current.dark != next.dark
-                    || current.state.config != next.state.config
-                    || before.enabled != access.enabled;
             }
             let mut changes = changes_between(&current.state, &next.state);
             if !changes.changes.is_empty() {
@@ -144,8 +135,7 @@ impl Data {
         let access = self.state.access.as_ref().unwrap();
         crate::config::Settings {
             id,
-            dark: self.dark,
-            config: self.state.config.clone().unwrap(),
+            config: self.state.settings.clone().unwrap(),
             mobile: crate::config::Mobile {
                 enabled: access.enabled,
                 devices: access.devices.clone(),
@@ -182,7 +172,7 @@ impl Data {
         self.state
             .tabs
             .iter()
-            .find(|tab| pane_ids(tab.layout.as_ref().unwrap()).contains(&pane))
+            .find(|tab| tab.layout.as_ref().unwrap().pane_ids().contains(&pane))
     }
 
     pub fn workspace_of(&self, tab: &str) -> &Workspace {
@@ -195,7 +185,11 @@ impl Data {
 
     pub fn close_tab(&mut self, id: &str) -> Result<(), Status> {
         let tab = self.tab_mut(id)?;
-        let panes: Vec<String> = pane_ids(tab.layout.as_ref().unwrap())
+        let panes: Vec<String> = tab
+            .layout
+            .as_ref()
+            .unwrap()
+            .pane_ids()
             .into_iter()
             .map(str::to_owned)
             .collect();
@@ -206,7 +200,7 @@ impl Data {
         self.state
             .panes
             .retain(|pane| !panes.contains(pane.id.as_ref().unwrap()));
-        self.saved.panes.retain(|pane| !panes.contains(&pane.id));
+        self.saved_panes.retain(|pane| !panes.contains(&pane.id));
         self.folder_entries.remove(id);
         Ok(())
     }
@@ -231,7 +225,7 @@ impl Data {
         self.state
             .panes
             .retain(|pane| pane.id.as_deref() != Some(id));
-        self.saved.panes.retain(|pane| pane.id != id);
+        self.saved_panes.retain(|pane| pane.id != id);
     }
 
     pub fn update_pane(&mut self, pane: Pane, git_resolved: bool) {
@@ -247,39 +241,30 @@ impl Data {
         *current = pane.clone();
         let Some(tab) = self.tab_of(id) else { return };
         let tab_id = tab.id.clone().unwrap();
-        if pane_ids(tab.layout.as_ref().unwrap())[0] != id {
+        if tab.layout.as_ref().unwrap().pane_ids()[0] != id {
             return;
         }
         let workspace = self.workspace_of(&tab_id);
         let groups = workspace.groups.as_ref().unwrap();
-        let fixed = if pane.remote.is_none() {
-            groups
-                .pinned
-                .iter()
-                .filter(|group| {
-                    group.folder.as_deref().is_some_and(|folder| {
-                        pane.cwd
-                            .as_deref()
-                            .is_some_and(|cwd| Path::new(cwd).starts_with(folder))
-                            || pane.git.as_ref().and_then(|git| git.repo_root.as_deref())
-                                == Some(folder)
-                    })
+        let fixed = groups
+            .pinned
+            .iter()
+            .filter(|group| {
+                group.folder.as_deref().is_some_and(|folder| {
+                    pane.cwd
+                        .as_deref()
+                        .is_some_and(|cwd| Path::new(cwd).starts_with(folder))
+                        || pane.git.as_ref().and_then(|git| git.repo_root.as_deref())
+                            == Some(folder)
                 })
-                .max_by_key(|group| {
-                    Path::new(group.folder.as_ref().unwrap())
-                        .components()
-                        .count()
-                })
-                .and_then(|group| group.id.clone())
-        } else {
-            None
-        };
-        let auto = if git_resolved
-            || pane
-                .remote
-                .as_ref()
-                .is_some_and(|remote| remote.kind == Some(RemoteKind::Ssh as i32))
-        {
+            })
+            .max_by_key(|group| {
+                Path::new(group.folder.as_ref().unwrap())
+                    .components()
+                    .count()
+            })
+            .and_then(|group| group.id.clone());
+        let auto = if git_resolved {
             auto_group(&pane)
         } else {
             tab.auto_group.clone()
@@ -354,38 +339,14 @@ impl Data {
         }
     }
 
-    fn save_fields(&mut self) {
-        self.saved.workspaces = self
-            .state
-            .workspaces
-            .iter()
-            .map(|workspace| SavedWorkspace {
-                id: workspace.id.clone().unwrap(),
-                name: workspace.name.clone(),
-                tab_ids: workspace.tab_ids.clone(),
-                groups: workspace.groups.clone().unwrap(),
-            })
-            .collect();
-        self.saved.tabs = self
-            .state
-            .tabs
-            .iter()
-            .map(|tab| SavedTab {
-                id: tab.id.clone().unwrap(),
-                name: tab.name.clone(),
-                group_id: tab.group_id.clone(),
-                auto_group: tab.auto_group.clone(),
-                layout: tab.layout.clone().unwrap(),
-            })
-            .collect();
+    fn save_panes(&mut self) {
         let ids: HashSet<&str> = self
             .state
             .tabs
             .iter()
-            .flat_map(|tab| pane_ids(tab.layout.as_ref().unwrap()))
+            .flat_map(|tab| tab.layout.as_ref().unwrap().pane_ids())
             .collect();
-        self.saved
-            .panes
+        self.saved_panes
             .retain(|pane| ids.contains(pane.id.as_str()));
         for pane in self
             .state
@@ -399,33 +360,26 @@ impl Data {
                 shell: pane.shell.clone(),
                 agent: pane.agent.as_ref().and_then(|agent| {
                     agent.kind.map(|kind| SavedAgent {
-                        kind: kind.try_into().unwrap(),
+                        kind: AgentKind::try_from(kind).unwrap().as_str_name().to_owned(),
                         session_id: agent.session_id.clone(),
                         launch_argv: agent.launch_argv.clone(),
                     })
                 }),
             };
             match self
-                .saved
-                .panes
+                .saved_panes
                 .iter_mut()
                 .find(|value| value.id == saved.id)
             {
                 Some(value) => *value = saved,
-                None => self.saved.panes.push(saved),
+                None => self.saved_panes.push(saved),
             }
         }
     }
 }
 
 pub(crate) fn auto_group(pane: &Pane) -> Option<AutoGroupKey> {
-    let source = if let Some(ssh) = pane
-        .remote
-        .as_ref()
-        .filter(|remote| remote.kind == Some(RemoteKind::Ssh as i32))
-    {
-        auto_group_key::Source::SshHost(ssh.target.clone().unwrap())
-    } else if let Some(git) = &pane.git {
+    let source = if let Some(git) = &pane.git {
         auto_group_key::Source::Repo(git.repo_root.clone().unwrap())
     } else {
         auto_group_key::Source::Cwd(pane.cwd.clone()?)
@@ -433,17 +387,6 @@ pub(crate) fn auto_group(pane: &Pane) -> Option<AutoGroupKey> {
     Some(AutoGroupKey {
         source: Some(source),
     })
-}
-
-pub fn pane_ids(layout: &PaneLayout) -> Vec<&str> {
-    match layout.node.as_ref().unwrap() {
-        pane_layout::Node::PaneId(id) => vec![id],
-        pane_layout::Node::Split(split) => {
-            let mut ids = pane_ids(split.a.as_ref().unwrap());
-            ids.extend(pane_ids(split.b.as_ref().unwrap()));
-            ids
-        }
-    }
 }
 
 pub fn remove_pane(mut layout: PaneLayout, id: &str) -> Option<PaneLayout> {
@@ -555,9 +498,11 @@ fn changes_between(before: &State, after: &State) -> StateChanges {
             });
         }
     }
-    if before.config != after.config {
+    if before.settings != after.settings {
         changes.push(StateChange {
-            change: Some(state_change::Change::Config(after.config.clone().unwrap())),
+            change: Some(state_change::Change::Settings(
+                after.settings.clone().unwrap(),
+            )),
         });
     }
     if before.access != after.access {

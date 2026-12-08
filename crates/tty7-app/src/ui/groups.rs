@@ -132,11 +132,9 @@ pub fn auto_names(groups: &[&AutoKey]) -> Vec<String> {
     groups
         .iter()
         .map(|group| match group {
-            AutoKey::SshHost(host) => host.clone(),
-            AutoKey::Repo(path) | AutoKey::Cwd(path) => Path::new(path)
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_else(|| path.clone()),
+            AutoKey::Repo(path) | AutoKey::Cwd(path) => tty7_common::path::file_name(path)
+                .unwrap_or(path)
+                .to_owned(),
         })
         .collect()
 }

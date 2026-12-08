@@ -27,14 +27,21 @@ impl Session {
             .terminal(ReceiverStream::new(receiver))
             .await?
             .into_inner();
-        let first = events
-            .message()
-            .await?
-            .ok_or_else(|| Status::unavailable("terminal ended before opening"))?;
-        let (created, snapshot) = match first.event.unwrap() {
-            terminal_event::Event::Created(created) => (Some(created), TerminalSnapshot::default()),
-            terminal_event::Event::Snapshot(snapshot) => (None, snapshot),
-            _ => unreachable!("Terminal starts with a creation result or snapshot"),
+        let mut created = None;
+        let snapshot = loop {
+            let first = events
+                .message()
+                .await?
+                .ok_or_else(|| Status::unavailable("terminal ended before opening"))?;
+            match first.event {
+                Some(terminal_event::Event::Created(value)) => created = Some(value),
+                Some(terminal_event::Event::Snapshot(snapshot)) => break snapshot,
+                _ => {
+                    return Err(Status::internal(
+                        "terminal did not send its initial snapshot",
+                    ));
+                }
+            }
         };
         Ok(Self {
             input,
@@ -48,15 +55,44 @@ impl Session {
 pub async fn capture(
     client: &mut crate::Client,
     pane_id: String,
+    history: bool,
 ) -> Result<TerminalSnapshot, Status> {
-    let session = Session::open(
+    let mut session = Session::open(
         client,
         TerminalOpen {
             target: Some(terminal_open::Target::PaneId(pane_id)),
             mode: Some(TerminalMode::Observe as i32),
             allow_remote_clipboard_write: false,
+            size: None,
+            resumed: true,
         },
     )
     .await?;
-    Ok(session.snapshot)
+    if !history {
+        return Ok(session.snapshot);
+    }
+    let mut snapshot = session.snapshot;
+    loop {
+        session
+            .input
+            .send(TerminalInput {
+                payload: Some(terminal_input::Payload::History(snapshot.generation)),
+            })
+            .await
+            .map_err(|_| Status::unavailable("terminal closed while reading history"))?;
+        loop {
+            let event = session
+                .events
+                .message()
+                .await?
+                .ok_or_else(|| Status::unavailable("terminal closed while reading history"))?;
+            if let Some(terminal_event::Event::History(part)) = event.event {
+                snapshot.data.extend(part.data);
+                if part.records == 0 {
+                    return Ok(snapshot);
+                }
+                break;
+            }
+        }
+    }
 }

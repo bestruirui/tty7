@@ -1,19 +1,15 @@
-use crate::ui::agent_display::AgentDisplay as _;
-use alacritty_terminal::event::Event as AlacEvent;
-use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Column, Direction, Line, Point, Side};
-use alacritty_terminal::selection::{Selection, SelectionType};
-use alacritty_terminal::term::TermMode;
+use super::grid;
+use super::remote::Event;
 use gpui::component::kbd::Kbd;
 use gpui::component::menu::ContextMenuExt;
 use gpui::component::scroll::Scrollbar;
 use gpui::component::{ActiveTheme as _, WindowExt as _, h_flex};
 use gpui::{
     App, ClipboardEntry, ClipboardItem, Context, EntityId, ExternalPaths, FocusHandle, Focusable,
-    Font, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, Pixels, ScrollDelta, ScrollEvent,
-    Task, WeakEntity, Window, actions, div, prelude::*, px,
+    Font, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, Pixels, Point, ScrollDelta,
+    ScrollEvent, Task, WeakEntity, Window, actions, div, prelude::*, px,
 };
-use tty7_client::v1::RemoteSession as RemoteContext;
+use tty7_ghostty::*;
 
 use super::TermSize;
 use super::element::{GridSnapshot, RenderCell, TerminalElement};
@@ -27,13 +23,11 @@ use crate::core::actions::{
 use crate::core::config::{BellMode, Config, MouseRightClick, MouseZoomModifier};
 use crate::ui::i18n::{L10nKey, t, t_fmt};
 
-use tty7_client::v1::ShellLaunch;
+use tty7_client::v1::ShellInfo;
 use tty7_common::shell_quote::quote_for_shell;
 
-mod copy_unwrap;
-
-pub(super) const GRID_PAD_X: f32 = 8.;
-pub(super) const GRID_PAD_Y: f32 = 4.;
+const GRID_PAD_X: f32 = 8.;
+const GRID_PAD_Y: f32 = 4.;
 
 /// Which panes are on screen right now, readable without touching the entity
 /// map. The chrome (sidebar, switcher) reads every pane entity
@@ -96,7 +90,6 @@ actions!(
         FindNext,
         FindPrevious,
         ClearScrollback,
-        ToggleComposer,
     ]
 );
 
@@ -173,8 +166,7 @@ struct AgentReadMark {
 #[derive(Clone, Copy)]
 struct DragScroll {
     overshoot: f32,
-    col: usize,
-    side: Side,
+    position: Point<Pixels>,
 }
 
 /// In-flight wheel animation. `remaining` is what is left to scroll, in lines,
@@ -210,13 +202,6 @@ const SCROLL_GESTURE_IDLE: std::time::Duration = std::time::Duration::from_milli
 /// this only ever applies to the continuous stream a gesture produces.
 const ZOOM_SCROLL_LINES: f32 = 3.0;
 
-fn cwd_is_on_host(pane_runs_remotely: bool, host_is_local: bool) -> bool {
-    match pane_runs_remotely {
-        false => host_is_local,
-        true => !host_is_local,
-    }
-}
-
 pub struct TerminalView {
     pub terminal: RemoteTerminal,
     terminal_events: gpui::Task<()>,
@@ -240,10 +225,7 @@ pub struct TerminalView {
     pub font_size: Pixels,
     pub line_height_mul: f32,
     pub cell_width: Pixels,
-    pub(super) line_height: Pixels,
-    /// What the grid's height leaves under its last whole row: rows are
-    /// drawn from the top, so this is empty space above the bottom padding.
-    pub(super) grid_slack: Pixels,
+    line_height: Pixels,
     /// The grid the last frame painted, and the snapshot that went with it.
     /// A frame that cannot have the terminal lock repaints this rather than
     /// waiting on the pane's reader — see [`TerminalElement::build_grid`].
@@ -251,6 +233,8 @@ pub struct TerminalView {
     /// what makes it reusable is that it is still the *previous frame of this
     /// pane* when the next one starts.
     pub(super) grid_buf: Vec<RenderCell>,
+    pub(super) image_cache: std::cell::RefCell<super::images::Images>,
+    pub(super) image_frame: Option<Task<()>>,
     pub(super) grid_snap: Option<GridSnapshot>,
     /// Terminal mode and selection as of the last frame that got the lock.
     /// What the *frame* declares — the keymap context it publishes, whether it
@@ -289,15 +273,14 @@ pub struct TerminalView {
     /// for the far end's verdict.
     relink_inflight: bool,
     pub marked_text: String,
-    last_mouse_cell: Option<(usize, usize)>,
+    mouse_encoder: MouseEncoder,
     /// The button whose press this pane reported to the application, until
     /// its release. The drag and release handlers listen on the whole window,
     /// so this is what keeps a drag over the title bar, the sidebar or the
     /// pane next door from reaching a program that never saw it begin (#1182).
-    mouse_grab: Option<MouseButton>,
-    /// Where the grid sat in the window on the last frame, so an event that
-    /// arrives with nothing but a window position — the wheel — can be told
-    /// which cell it is over.
+    mouse_grab: Option<GhosttyMouseButton>,
+    /// The painted grid geometry used to translate window positions into
+    /// the terminal's pixel coordinates for Ghostty's mouse encoder.
     pub(super) cell_geom: Option<super::element::CellGeom>,
     /// The IME anchor this pane last asked the platform to place the
     /// candidate window at, while it had focus.
@@ -308,7 +291,7 @@ pub struct TerminalView {
     /// mouse-down, latched so the menu builder — which gpui-component runs on a
     /// deferred callback, one turn after the click — can still see the
     /// modifiers the user actually held.
-    pub(super) context_menu_allowed: bool,
+    context_menu_allowed: bool,
     scroll_debt: f32,
     /// Lines travelled under the zoom modifier that have not yet added up to a
     /// font-size step. Kept apart from [`scroll_debt`](Self::scroll_debt) so
@@ -322,20 +305,11 @@ pub struct TerminalView {
     pub search: Option<SearchState>,
     pub cursor_visible: bool,
     pub(super) search_focused: bool,
-    /// The message box docked under an agent, once it has been asked for —
-    /// see [`super::composer`].
-    pub(super) composer: Option<super::composer::Composer>,
-    pub(super) composer_focused: bool,
-    pub(super) search_case_sensitive: bool,
-    pub(super) search_regex: bool,
-    pub(super) search_regex_error: bool,
     pub(super) search_last_query: String,
     /// Bumped by every wakeup that reaches an open search bar, so the pending
     /// rescan can tell "the pane went quiet" from "more output landed".
-    pub(super) search_scan_epoch: u64,
     /// Whether a rescan is already waiting out the debounce. One task at a
     /// time, however fast the pane is printing.
-    pub(super) search_scan_armed: bool,
     pub bell_flash: bool,
     /// Bumped by every bell, so only the timer armed by the latest one clears
     /// the flash: a burst of bells holds one steady flash instead of strobing.
@@ -386,7 +360,7 @@ pub(super) struct HoveredLink {
     /// The cells to underline, one run per row. A link in a table cell
     /// shares its rows with other cells, so its extent is not always one
     /// stretch of the grid from a start to an end.
-    pub runs: Vec<(Point, Point)>,
+    pub runs: Vec<(GhosttyPointCoordinate, GhosttyPointCoordinate)>,
     /// Whether the modifier that would open this link is down.
     ///
     /// A link underlines as soon as the pointer reaches it, so the user can
@@ -408,16 +382,22 @@ enum LoopbackOpen {
 enum GridLink {
     /// An OSC 8 hyperlink the emitter declared, with the extent it declared,
     /// one run per row.
-    Hyperlink(String, Vec<(Point, Point)>),
+    Hyperlink(
+        String,
+        Vec<(GhosttyPointCoordinate, GhosttyPointCoordinate)>,
+    ),
     /// The logical line the cell belongs to, the grid point of every character
     /// in it, and which of those the cell is.
-    Text(String, Vec<Point>, usize),
+    Text(String, Vec<GhosttyPointCoordinate>, usize),
 }
 
 /// The outcome of asking what a cell links to.
 enum LinkAt {
     /// A link, and the cells it covers as one run per row.
-    Found(LinkTarget, Vec<(Point, Point)>),
+    Found(
+        LinkTarget,
+        Vec<(GhosttyPointCoordinate, GhosttyPointCoordinate)>,
+    ),
     None,
 }
 
@@ -448,8 +428,6 @@ pub(super) enum LoopbackPlan {
 /// left the Ports list showing a port it then refused to open.
 fn port_route_of(plan: &LoopbackPlan, local: bool) -> PortRoute {
     match plan {
-        // WSL shares this machine's loopback, so its ports are already here
-        // under the same number.
         LoopbackPlan::ForwardOnWorkspace(_) => PortRoute::Forward,
         // No plan and no forwarding: this machine's own ports open, and
         // another machine's do not.
@@ -574,13 +552,10 @@ impl TerminalView {
         self.notify_pane(Some(agent.display_name()), &body, cx);
     }
 
-    /// Notify about this pane, with a title describing where it lives and a
-    /// click that reveals it. The id has to be the pane's *gpui entity id*:
-    /// that is what `TrayAction::RevealPane` matches leaves on, and it is a
-    /// different number from `pane_id`, which the daemon assigns.
+    /// Notify about this pane and carry its daemon UUID back on activation.
     fn notify_pane(&self, lead: Option<&str>, body: &str, cx: &mut Context<Self>) {
         let title = self.notification_title(lead, cx);
-        super::remote::notify_desktop_for_pane(Some(&title), body, Some(cx.entity_id()));
+        super::notifications::notify_desktop_for_pane(Some(&title), body, self.pane_id);
     }
 
     /// Desktop notifications the program wrote (OSC 9, 99, 777), such as
@@ -613,7 +588,7 @@ impl TerminalView {
             super::notifications::notify_desktop_for_pane(
                 notification.title.as_deref(),
                 notification.body.as_deref().unwrap(),
-                Some(cx.entity_id()),
+                self.pane_id,
             );
         }
     }
@@ -660,51 +635,6 @@ fn ring_system_bell() -> bool {
     }
 }
 
-fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
-    crate::terminal::paste::paste_bytes(text.as_bytes(), bracketed)
-}
-
-/// A line the shell can be handed byte for byte, as if it had been typed at its
-/// own prompt.
-///
-/// Control characters are what rule a line out. Under bracketed paste the shell
-/// inserts every byte literally; delivered raw, each one runs through the line
-/// editor's binding table instead, and a Tab completes, a `^U` kills, a `^C`
-/// abandons the line. ESC is already stripped upstream; `is_control` covers the
-/// rest, embedded newlines included — a multi-line command still goes as one
-/// paste, which is what [`submit_bytes`] was built for.
-///
-/// Printable keys are deliberately *not* excluded, and cannot be: a line editor
-/// binding one is exactly the mechanism this exists to reach. fish binds space
-/// to `expand-abbr`; zsh users bind `.` to `rationalise-dot` and quotes to
-/// zsh-autopair. Reaching the first means reaching the others, which is why the
-/// caller keeps pasted text away from this path entirely.
-///
-/// The length bound is a cost ceiling, not a correctness one, and it is a
-/// policy dial rather than a discontinuity in the data. A paste lands in one
-/// go; raw bytes make the shell's line editor redraw as it consumes them, so
-/// the added latency is linear in length from the very first byte — measured on
-/// a pty it rises perfectly smoothly, with no knee to hang a bound on.
-///
-/// What 512 buys is a ceiling on that latency. The worst configuration measured
-/// is zsh with zsh-syntax-highlighting and zsh-autosuggestions, which both
-/// re-run per keystroke: ~0.26 ms per byte, so +15 ms on a typical 60-byte
-/// command and +126 ms at the bound. Bare zsh is ~0.012 ms per byte (+6 ms at
-/// the bound), bash is free at every length, and fish — the shell #660 is about
-/// — shows no penalty this harness can resolve. Halving the bound would halve
-/// the worst case; the number is a judgement about how much latency a long
-/// typed line may pay, not something the curve picks out.
-pub(super) fn types_cleanly(line: &str) -> bool {
-    line.len() <= 512 && !line.chars().any(char::is_control)
-}
-
-fn trim_trailing_spaces(text: &str) -> String {
-    text.split('\n')
-        .map(|line| line.trim_end_matches([' ', '\t']))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 /// The local files the clipboard carries — a Finder or Explorer Copy on a file
 /// puts its path there, not its bytes.
 fn clipboard_paths(item: &ClipboardItem) -> Vec<std::path::PathBuf> {
@@ -721,14 +651,9 @@ fn clipboard_paths(item: &ClipboardItem) -> Vec<std::path::PathBuf> {
 
 /// Paths as one line of shell words, trailing space included so whatever is
 /// typed next starts a word of its own.
-pub(super) fn pasted_paths_text(paths: &[String], shell: Option<&str>) -> String {
+fn pasted_paths_text(paths: &[String], shell: Option<&str>) -> String {
     let words: Vec<String> = paths.iter().map(|p| quote_for_shell(p, shell)).collect();
     format!("{} ", words.join(" "))
-}
-
-/// Whether the clipboard carries files rather than (only) text.
-pub(super) fn clipboard_has_paths(item: &ClipboardItem) -> bool {
-    !clipboard_paths(item).is_empty()
 }
 
 fn write_clipboard_image(img: &gpui::Image) -> Option<std::path::PathBuf> {
@@ -761,72 +686,6 @@ fn stages_clipboard_image(is_remote: bool) -> bool {
     cfg!(not(target_os = "macos")) || is_remote
 }
 
-/// The Windows spelling of a WSL pane's POSIX cwd — [`wsl_path`]'s inverse,
-/// for reading rather than writing: the distro's `\\wsl$` share is how a
-/// local `read_dir` can list a directory this process cannot reach natively.
-///
-/// Everything stays on the share, `/mnt/<drive>` included. Mapping the
-/// automount back to the drive letter would list faster, but an absolute
-/// word completes against its *cwd's* path prefix (`resolve_dir` keeps the
-/// prefix when a rooted word lands on it) — so a drive-spelled cwd would send
-/// `ls /etc<Tab>` to `C:\etc` instead of the distro's `/etc`. One prefix,
-/// one meaning. A distro name with a path separator cannot name a share.
-fn wsl_share_path(distro: &str, posix: &str) -> Option<std::path::PathBuf> {
-    if distro.is_empty() || distro.contains(['\\', '/']) {
-        return None;
-    }
-    let rest = posix.strip_prefix('/')?;
-    Some(std::path::PathBuf::from(format!(
-        r"\\wsl$\{distro}\{}",
-        rest.replace('/', "\\")
-    )))
-}
-
-/// The distro whose `\\wsl$` share holds a pane's filesystem, or `None` when
-/// the pane is not a WSL one and Tab belongs to the shell.
-///
-/// A local wsl.exe pane can use this machine's distro share.
-/// A remote host's same-named distro belongs to that host.
-fn wsl_share_distro(
-    remote: Option<&tty7_client::v1::RemoteSession>,
-    host_is_local: bool,
-) -> Option<String> {
-    match remote {
-        Some(remote) => (remote.kind() == tty7_client::v1::RemoteKind::Wsl && host_is_local)
-            .then(|| remote.target.clone())
-            .flatten(),
-        None => None,
-    }
-}
-
-/// The directory used for agent file attachments, spelled so the pane's
-/// host can read it — `None` when no spelling can.
-///
-/// A cwd the host resolves natively is used as-is. Past that, only a pane
-/// whose files sit in a WSL distro on this machine has another way in: its
-/// POSIX cwd goes through the distro's `\\wsl$` share (#896: handed to a
-/// local `read_dir` raw, `/home/me` is `C:\home\me`). A cwd that is already a
-/// Windows path came from the Windows side of the pane and is readable as it
-/// stands. Anything else — a shell ssh'd onward to a machine tty7 has no link
-/// to — has no spelling here, and reading it could only list nothing or the
-/// wrong machine's files.
-fn files_cwd(
-    host_cwd: Option<std::path::PathBuf>,
-    wsl_distro: Option<&str>,
-    cwd: Option<std::path::PathBuf>,
-) -> Option<std::path::PathBuf> {
-    if host_cwd.is_some() {
-        return host_cwd;
-    }
-    let distro = wsl_distro?;
-    let cwd = cwd?;
-    let spelled = cwd.to_string_lossy();
-    match spelled.starts_with('/') {
-        true => wsl_share_path(distro, &spelled),
-        false => Some(cwd),
-    }
-}
-
 fn transcode_to_png(bytes: &[u8], format: gpui::ImageFormat) -> Option<Vec<u8>> {
     use gpui::ImageFormat as G;
     let src = match format {
@@ -846,14 +705,6 @@ fn transcode_to_png(bytes: &[u8], format: gpui::ImageFormat) -> Option<Vec<u8>> 
         .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
         .ok()?;
     Some(out)
-}
-
-fn clipboard_response(id: Option<&str>, status: &str) -> Vec<u8> {
-    let id = id
-        .filter(|id| !id.is_empty())
-        .map(|id| format!(":id={id}"))
-        .unwrap_or_default();
-    format!("\x1b]5522;type=write:status={status}{id}\x1b\\").into_bytes()
 }
 
 fn validate_remote_clipboard_image(
@@ -932,7 +783,7 @@ impl TerminalView {
     }
 
     fn watch_terminal_events(
-        events: smol::channel::Receiver<AlacEvent>,
+        events: smol::channel::Receiver<Event>,
         cx: &mut Context<Self>,
     ) -> gpui::Task<()> {
         cx.spawn(async move |this, cx| {
@@ -951,7 +802,7 @@ impl TerminalView {
                 let res = this.update_in(cx, |view, window, cx| {
                     let mut woke = false;
                     for ev in batch.drain(..) {
-                        if matches!(ev, AlacEvent::Wakeup) && std::mem::replace(&mut woke, true) {
+                        if matches!(ev, Event::Wakeup) && std::mem::replace(&mut woke, true) {
                             continue;
                         }
                         view.handle_event(ev, cx);
@@ -1036,7 +887,11 @@ impl TerminalView {
                         // which pane the reader is on. The window's handle is
                         // authoritative here, just as it is in the paint path.
                         if view.focus_handle.is_focused(window) {
-                            if cx.global::<Config>().cursor_blink {
+                            if view
+                                .grid_snap
+                                .as_ref()
+                                .is_some_and(|snapshot| snapshot.cursor_blinking)
+                            {
                                 view.cursor_visible = !view.cursor_visible;
                                 cx.notify();
                             } else if !view.cursor_visible {
@@ -1053,8 +908,6 @@ impl TerminalView {
         })
         .detach();
 
-        super::color_scheme::watch(cx);
-
         let displayed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
         let entity_id = cx.entity().entity_id();
         cx.default_global::<DisplayedRegistry>()
@@ -1068,13 +921,22 @@ impl TerminalView {
                 registry.0.lock().unwrap().remove(&entity_id);
             }
             view.terminal.detach_link();
-            for image in view.terminal.images().take_for_release() {
+            for image in view.image_cache.borrow_mut().release() {
                 cx.drop_image(image, Some(window));
             }
         })
         .detach();
 
         window.focus(&focus_handle, cx);
+
+        let mut mouse_encoder = MouseEncoder::new().expect("failed to create mouse encoder");
+        unsafe {
+            mouse_encoder.set_option(
+                GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL,
+                (&true as *const bool).cast(),
+            )
+        }
+        .expect("failed to configure mouse encoder");
 
         Self {
             terminal,
@@ -1095,8 +957,9 @@ impl TerminalView {
             line_height_mul,
             cell_width: px(8.),
             line_height: px(17.),
-            grid_slack: px(0.),
             grid_buf: Vec::new(),
+            image_cache: Default::default(),
+            image_frame: None,
             grid_snap: None,
             frame_alt_screen: false,
             frame_has_selection: false,
@@ -1112,7 +975,7 @@ impl TerminalView {
             default_title: DEFAULT_TITLE.to_string(),
             relink_inflight: false,
             marked_text: String::new(),
-            last_mouse_cell: None,
+            mouse_encoder,
             mouse_grab: None,
             cell_geom: None,
             ime_anchor: None,
@@ -1128,14 +991,7 @@ impl TerminalView {
             cursor_visible: true,
             dim: 1.,
             search_focused: false,
-            composer: None,
-            composer_focused: false,
-            search_case_sensitive: false,
-            search_regex: false,
-            search_regex_error: false,
             search_last_query: String::new(),
-            search_scan_epoch: 0,
-            search_scan_armed: false,
             bell_flash: false,
             bell_epoch: 0,
             last_at_prompt: false,
@@ -1197,12 +1053,12 @@ impl TerminalView {
             (line_height.as_f32() * scale).round().max(1.) as u16,
         );
         if cols_changed && self.search.is_some() {
-            self.refresh_matches_after_output(cx);
+            self.note_output_under_search(cx);
         }
     }
 
     pub fn cwd(&self) -> Option<std::path::PathBuf> {
-        self.terminal.foreground_cwd()
+        self.terminal.cwd().map(Into::into)
     }
 
     /// `name` with the suffix that says how this pane ended.
@@ -1226,35 +1082,8 @@ impl TerminalView {
         self.dim = dim;
     }
 
-    pub fn remote_context(&self) -> Option<RemoteContext> {
-        self.terminal.remote_context()
-    }
-
-    pub fn local_cwd(&self) -> Option<std::path::PathBuf> {
-        self.paths_are_local().then(|| self.cwd())?
-    }
-
-    fn paths_are_local(&self) -> bool {
-        self.remote_context().is_none() && self.host_id.is_local()
-    }
-
-    /// The directory a `~` in this pane's paths stands for, for anything that
-    /// draws one of them shortened.
-    ///
-    /// The pane's own host answers, never this machine on its behalf (#580).
-    /// A shell that has ssh'd somewhere gets no answer at all: the paths it
-    /// reports are on a third machine tty7 has no link to, and neither this
-    /// laptop's home nor the pane host's describes it — the same reason #568
-    /// stopped resolving file links in those panes.
-    pub fn display_home(&self, cx: &gpui::App) -> Option<std::path::PathBuf> {
-        match self.remote_context().is_some() {
-            true => None,
-            false => crate::ui::path_display::home_for_host(cx, self.host_id),
-        }
-    }
-
-    pub fn spawnable_cwd(&self) -> Option<std::path::PathBuf> {
-        self.remote_context().is_none().then(|| self.cwd())?
+    pub fn display_cwd(&self) -> Option<String> {
+        self.terminal.display_cwd()
     }
 
     pub fn host(&self, cx: &gpui::App) -> Option<crate::ui::host_ops::SharedHost> {
@@ -1296,10 +1125,6 @@ impl TerminalView {
         self.scroll_frac = 0.;
         self.relink_inflight = false;
         cx.notify();
-    }
-
-    fn cwd_is_on_host(&self) -> bool {
-        cwd_is_on_host(!self.paths_are_local(), self.host_id.is_local())
     }
 
     pub fn agent(&self) -> Option<crate::ui::agent_display::CLIAgent> {
@@ -1367,41 +1192,12 @@ impl TerminalView {
         }
     }
 
-    /// [`Self::cwd`], restricted to paths the pane's host can act
-    /// on — for callers that will hand the result to a `Host` call.
-    pub fn effective_host_cwd(&self) -> Option<std::path::PathBuf> {
-        self.cwd_is_on_host().then(|| self.cwd())?
-    }
-
-    /// The directory the composer resolves its `/` and `@` lookups in — see
-    /// [`files_cwd`].
-    ///
-    /// Follows a coding agent through [`Self::cwd`], including WSL
-    /// panes whose paths need to be translated for the local host.
-    pub fn files_cwd(&self) -> Option<std::path::PathBuf> {
-        let distro = wsl_share_distro(
-            self.terminal.remote_context().as_ref(),
-            self.host_id.is_local(),
-        );
-        files_cwd(self.effective_host_cwd(), distro.as_deref(), self.cwd())
-    }
-
     pub fn run_command_line(&self, cmd: &str) {
         self.terminal.write(format!("{cmd}\r").into_bytes());
     }
 
-    pub fn shell_spec(&self) -> Option<ShellLaunch> {
+    pub fn shell_spec(&self) -> Option<ShellInfo> {
         self.terminal.shell()
-    }
-
-    /// The shell binary this pane is running, for the path-quoting rules.
-    ///
-    /// `None` before the pane has resolved one, which [`quote_for_shell`]
-    /// answers from the platform — PowerShell on Windows, POSIX elsewhere.
-    /// The one pane that guess is wrong for is a cmd.exe pane that has not
-    /// reported in yet.
-    pub(super) fn shell_program(&self) -> Option<String> {
-        self.terminal.shell().and_then(|shell| shell.program)
     }
 
     pub fn ssh_spec(&self) -> Option<Box<crate::core::ssh::SshSpec>> {
@@ -1485,14 +1281,20 @@ impl TerminalView {
             {
                 break write;
             }
-
-            self.terminal
-                .write(clipboard_response(write.id.as_deref(), "EPERM"));
         };
 
+        if write
+            .mime
+            .as_deref()
+            .is_some_and(|mime| mime.starts_with("text/"))
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(
+                String::from_utf8_lossy(&write.data).into_owned(),
+            ));
+            return;
+        }
         let generation = self.remote_clipboard_write_generation;
         self.remote_clipboard_write_in_flight = Some(generation);
-        let request_id = write.id.clone();
         cx.spawn(async move |view, cx| {
             let validated = cx
                 .background_spawn(async move { validate_remote_clipboard_image(write) })
@@ -1504,15 +1306,11 @@ impl TerminalView {
                 view.remote_clipboard_write_in_flight = None;
 
                 match validated {
-                    Ok((image, id)) => {
+                    Ok((image, _)) => {
                         cx.write_to_clipboard(ClipboardItem::new_image(&image));
-                        view.terminal
-                            .write(clipboard_response(id.as_deref(), "DONE"));
                     }
                     Err(reason) => {
                         log::warn!("refusing remote clipboard image: {reason}");
-                        view.terminal
-                            .write(clipboard_response(request_id.as_deref(), "EINVAL"));
                     }
                 }
                 view.poll_remote_clipboard_write(cx);
@@ -1522,11 +1320,11 @@ impl TerminalView {
         .detach();
     }
 
-    fn handle_event(&mut self, ev: AlacEvent, cx: &mut Context<Self>) {
+    fn handle_event(&mut self, ev: Event, cx: &mut Context<Self>) {
         self.terminal.poll_exited();
         self.poll_remote_clipboard_write(cx);
         match ev {
-            AlacEvent::Wakeup => {
+            Event::Wakeup => {
                 // The grid moved under whatever the search bar last measured.
                 self.note_output_under_search(cx);
                 // Only a pane that is on screen repaints on output. The
@@ -1537,10 +1335,8 @@ impl TerminalView {
                     cx.notify();
                 }
             }
-            AlacEvent::Title(title) => self.set_title_when_settled(title, cx),
-            AlacEvent::ResetTitle => self.set_title_when_settled(self.default_title.clone(), cx),
-            AlacEvent::PtyWrite(text) => self.terminal.write(text.into_bytes()),
-            AlacEvent::ChildExit(_) | AlacEvent::Exit => {
+            Event::Title(title) => self.set_title_when_settled(title, cx),
+            Event::Exit => {
                 self.terminal.exited = true;
                 // Nothing is left to settle, and a title still waiting its turn
                 // would land on top of the state below a moment from now.
@@ -1553,25 +1349,7 @@ impl TerminalView {
                 }
                 cx.notify();
             }
-            AlacEvent::ClipboardStore(_, text) => {
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
-            }
-            AlacEvent::ClipboardLoad(_, fmt) => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                    self.terminal.write(fmt(&text).into_bytes());
-                }
-            }
-            AlacEvent::ColorRequest(idx, fmt) => {
-                let theme = cx.theme();
-                let rgb = match idx {
-                    256 => super::palette::hsla_to_rgb(theme.foreground),
-                    257 => super::palette::hsla_to_rgb(theme.background),
-                    258 => super::palette::hsla_to_rgb(theme.caret),
-                    i => self.terminal.palette[i.min(255)],
-                };
-                self.terminal.write(fmt(rgb).into_bytes());
-            }
-            AlacEvent::Bell => match cx.global::<Config>().bell {
+            Event::Bell => match cx.global::<Config>().bell {
                 BellMode::None => {}
                 BellMode::Visual => self.flash_bell(cx),
                 BellMode::Audible => {
@@ -1584,25 +1362,11 @@ impl TerminalView {
                     self.flash_bell(cx);
                 }
             },
-            AlacEvent::TextAreaSizeRequest(fmt) => {
-                let size = self.terminal.size();
-                let reply = fmt(alacritty_terminal::event::WindowSize {
-                    num_lines: size.rows as u16,
-                    num_cols: size.cols as u16,
-                    cell_width: self.cell_width.as_f32().round() as u16,
-                    cell_height: self.line_height.as_f32().round() as u16,
-                });
-                self.terminal.write(reply.into_bytes());
-            }
-            _ => {}
         }
     }
 
     fn report_focus_change(&self, focused: bool) {
-        let mode = *self.terminal.term.lock().mode();
-        if let Some(bytes) = focus_report_bytes(mode, focused) {
-            self.terminal.write(bytes);
-        }
+        self.terminal.focus(focused);
     }
 
     fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1611,27 +1375,8 @@ impl TerminalView {
         if self.terminal.exited && !link_dropped_on_a_remote_pane {
             return;
         }
-        let reshaped = if cfg!(target_os = "macos") {
-            super::input::reshape_option_keystroke(
-                &ev.keystroke,
-                cx.global::<Config>().macos_option_as_alt,
-            )
-        } else {
-            None
-        };
-        let ks = reshaped.as_ref().unwrap_or(&ev.keystroke);
+        let ks = &ev.keystroke;
         let m = &ks.modifiers;
-
-        if self.composer_focused {
-            if ks.key == "escape" {
-                self.composer_escape(window, cx);
-                cx.stop_propagation();
-            } else if ks.key == "c" && m.control && !m.platform && !m.alt && !m.shift {
-                self.composer_interrupt(window, cx);
-                cx.stop_propagation();
-            }
-            return;
-        }
 
         if self.search.is_some() && self.search_focused {
             if ks.key == "escape" {
@@ -1681,12 +1426,18 @@ impl TerminalView {
         }
 
         #[cfg(target_os = "macos")]
-        if !window.has_pending_keystrokes() && super::input::defer_to_ime(ks, self.key_flags()) {
+        if !window.has_pending_keystrokes()
+            && super::input::defer_to_ime(ks, self.report_all_keys())
+        {
             return;
         }
 
-        let kitty = self.key_flags();
-        if let Some(bytes) = super::input::keystroke_to_bytes(ks, kitty) {
+        let bytes = super::input::keystroke_to_bytes(
+            ks,
+            &self.terminal.term.lock(),
+            cx.global::<Config>().macos_option_as_alt,
+        );
+        if let Some(bytes) = bytes {
             self.terminal.write(bytes);
             self.cursor_visible = true;
             self.jump_to_prompt();
@@ -1750,7 +1501,13 @@ impl TerminalView {
     }
 
     fn has_selection(&self) -> bool {
-        self.terminal.term.lock().selection.is_some()
+        self.terminal
+            .term
+            .lock()
+            .selection()
+            .ok()
+            .flatten()
+            .is_some()
     }
 
     /// Whether *this frame* draws a selection. The grid half comes from
@@ -1802,23 +1559,36 @@ impl TerminalView {
         self.paste_from_clipboard(cx);
     }
 
-    pub(super) fn key_flags(&self) -> super::input::KeyFlags {
-        super::input::key_flags(
-            self.terminal.term.lock().mode(),
-            self.terminal.is_local_conpty(),
-        )
+    pub(super) fn report_all_keys(&self) -> bool {
+        let term = self.terminal.term.lock();
+        let mut flags = 0u8;
+        unsafe {
+            term.get(
+                GHOSTTY_TERMINAL_DATA_KITTY_KEYBOARD_FLAGS,
+                (&mut flags as *mut u8).cast(),
+            )
+            .ok();
+        }
+        flags & GHOSTTY_KITTY_KEY_REPORT_ALL as u8 != 0
     }
 
     fn tab_bytes(&self, shift: bool) -> Vec<u8> {
-        super::input::tab_bytes(shift, self.key_flags())
+        super::input::keystroke_to_bytes(
+            &gpui::Keystroke::parse(if shift { "shift-tab" } else { "tab" }).unwrap(),
+            &self.terminal.term.lock(),
+            false,
+        )
+        .unwrap_or_default()
     }
 
     fn jump_to_prompt(&mut self) {
         self.cancel_scroll_anim();
         let mut term = self.terminal.term.lock();
-        term.selection = None;
-        term.scroll_display(Scroll::Bottom);
-        drop(term);
+        let _ = term.clear_selection();
+        let _ = term.scroll(GhosttyTerminalScrollViewport {
+            tag: GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM,
+            ..Default::default()
+        });
         self.scroll_frac = 0.;
     }
 
@@ -1833,14 +1603,7 @@ impl TerminalView {
     }
 
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
-        let mut term = self.terminal.term.lock();
-        let grid = term.grid();
-        let start = Point::new(grid.topmost_line(), Column(0));
-        let end = Point::new(grid.bottommost_line(), grid.last_column());
-        let mut sel = Selection::new(SelectionType::Simple, start, Side::Left);
-        sel.update(end, Side::Right);
-        term.selection = Some(sel);
-        drop(term);
+        let _ = self.terminal.term.lock().select_all();
         cx.notify();
     }
 
@@ -1852,18 +1615,12 @@ impl TerminalView {
         if !self.accepts_input(cx) {
             return;
         }
-        // The agent's input is under the box, so a paste meant for it goes
-        // into the box — out of sight under it, it would be sent unseen.
-        if self.composer_takes_typing(&text, cx) {
+        if self.terminal.exited {
             return;
         }
-        let bracketed = self
-            .terminal
-            .term
-            .lock()
-            .mode()
-            .contains(TermMode::BRACKETED_PASTE);
-        self.send_to_pty(&paste_bytes(&text, bracketed), cx);
+        self.terminal.paste(text.into_bytes());
+        self.cursor_visible = true;
+        self.jump_to_prompt();
         cx.notify();
     }
 
@@ -1906,171 +1663,198 @@ impl TerminalView {
     }
 
     pub fn mouse_mode(&self) -> bool {
-        self.report_mouse
-            && self
-                .terminal
-                .term
-                .lock()
-                .mode()
-                .intersects(TermMode::MOUSE_MODE)
-    }
-
-    fn write_mouse(&self, base: u8, mods: &Modifiers, col: usize, row: usize, pressed: bool) {
-        let sgr = self
-            .terminal
-            .term
-            .lock()
-            .mode()
-            .contains(TermMode::SGR_MOUSE);
-        if let Some(msg) = encode_mouse(sgr, base, mods, col, row, pressed) {
-            self.terminal.write(msg);
+        if !self.report_mouse {
+            return false;
         }
+        let mut tracking = false;
+        unsafe {
+            self.terminal.term.lock().get(
+                GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING,
+                (&mut tracking as *mut bool).cast(),
+            )
+        }
+        .is_ok()
+            && tracking
     }
 
-    pub fn mouse_press(&mut self, button: MouseButton, col: usize, row: usize, mods: &Modifiers) {
-        let base = match button {
-            MouseButton::Left => 0,
-            MouseButton::Middle => 1,
-            MouseButton::Right => 2,
-            _ => return,
-        };
-        self.last_mouse_cell = Some((col, row));
-        self.mouse_grab = Some(button);
-        self.write_mouse(base, mods, col, row, true);
-    }
-
-    /// Only the release of a press this pane reported: a button let go
-    /// anywhere else in the window is not this program's to hear.
-    pub fn mouse_release(&mut self, button: MouseButton, col: usize, row: usize, mods: &Modifiers) {
-        if self.mouse_grab != Some(button) {
+    fn write_mouse(
+        &mut self,
+        action: GhosttyMouseAction,
+        button: Option<GhosttyMouseButton>,
+        position: Point<Pixels>,
+        mods: &Modifiers,
+        window: &Window,
+    ) {
+        if !self.report_mouse {
             return;
         }
-        self.mouse_grab = None;
-        let base = match button {
-            MouseButton::Left => 0,
-            MouseButton::Middle => 1,
-            MouseButton::Right => 2,
-            _ => return,
+        let Some(geom) = self.cell_geom else {
+            return;
         };
-        self.write_mouse(base, mods, col, row, false);
+        let mut encode = || -> Result<Vec<u8>, tty7_ghostty::Error> {
+            let term = self.terminal.term.lock();
+            self.mouse_encoder.set_from_terminal(&term)?;
+            let cell_width = (geom.cell_width.as_f32() * window.scale_factor())
+                .round()
+                .max(1.) as u32;
+            let cell_height = (geom.line_height.as_f32() * window.scale_factor())
+                .round()
+                .max(1.) as u32;
+            let (cols, rows) = term.size()?;
+            self.mouse_encoder.set_size(
+                cols as u32 * cell_width,
+                rows as u32 * cell_height,
+                cell_width,
+                cell_height,
+            )?;
+            let pressed = self.mouse_grab.is_some() || action == GHOSTTY_MOUSE_ACTION_PRESS;
+            unsafe {
+                self.mouse_encoder.set_option(
+                    GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED,
+                    (&pressed as *const bool).cast(),
+                )?;
+            }
+            let event = MouseEvent::new(
+                action,
+                button,
+                super::input::modifiers(mods),
+                // Use the same integer device-pixel cell size reported to the PTY.
+                GhosttyMousePosition {
+                    x: (position.x - geom.origin.x).as_f32() / geom.cell_width.as_f32()
+                        * cell_width as f32,
+                    y: (position.y - geom.origin.y).as_f32() / geom.line_height.as_f32()
+                        * cell_height as f32,
+                },
+            )?;
+            let mut bytes = Vec::new();
+            self.mouse_encoder.encode(&event, &mut bytes)?;
+            Ok(bytes)
+        };
+        match encode() {
+            Ok(bytes) if !bytes.is_empty() => self.terminal.write(bytes),
+            Ok(_) => {}
+            Err(err) => log::warn!("failed to encode mouse event: {err}"),
+        }
     }
 
-    /// Only a drag that began with a press this pane reported. Once it has,
-    /// the drag follows the pointer out of the grid, pinned to its edge.
-    pub fn mouse_drag(&mut self, button: MouseButton, col: usize, row: usize, mods: &Modifiers) {
-        if self.mouse_grab != Some(button) || self.last_mouse_cell == Some((col, row)) {
-            return;
-        }
-        let wants = self.report_mouse
-            && self
-                .terminal
-                .term
-                .lock()
-                .mode()
-                .intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION);
-        if !wants {
-            return;
-        }
-        self.last_mouse_cell = Some((col, row));
-        let base = match button {
-            MouseButton::Left => 32,
-            MouseButton::Middle => 33,
-            MouseButton::Right => 34,
+    /// Only a drag or release whose press was routed to this pane belongs
+    /// to its application, even though handlers listen on the whole window.
+    pub(super) fn mouse_event(
+        &mut self,
+        action: GhosttyMouseAction,
+        button: Option<MouseButton>,
+        position: Point<Pixels>,
+        mods: &Modifiers,
+        window: &Window,
+    ) {
+        let button = match button {
+            Some(MouseButton::Left) => Some(GHOSTTY_MOUSE_BUTTON_LEFT),
+            Some(MouseButton::Middle) => Some(GHOSTTY_MOUSE_BUTTON_MIDDLE),
+            Some(MouseButton::Right) => Some(GHOSTTY_MOUSE_BUTTON_RIGHT),
+            None => None,
             _ => return,
         };
-        self.write_mouse(base, mods, col, row, true);
+        if action == GHOSTTY_MOUSE_ACTION_PRESS {
+            self.selecting = false;
+            self.drag_scroll = None;
+            self.terminal.term.lock().reset_selection_gesture();
+            self.mouse_grab = button;
+        } else {
+            if button.is_some() && self.mouse_grab != button {
+                return;
+            }
+            if action == GHOSTTY_MOUSE_ACTION_RELEASE {
+                self.mouse_grab = None;
+            }
+        }
+        self.write_mouse(action, button, position, mods, window);
     }
 
     /// No button is down, so no press is still waiting for its release —
     /// even one whose release went to another window and never came back.
     pub(super) fn drop_mouse_grab(&mut self) {
         self.mouse_grab = None;
+        if self.selecting {
+            self.selecting = false;
+            self.drag_scroll = None;
+            self.terminal.term.lock().reset_selection_gesture();
+        }
     }
 
-    pub fn mouse_motion(&mut self, col: usize, row: usize, mods: &Modifiers) {
-        if self.last_mouse_cell == Some((col, row)) {
-            return;
-        }
-        if !self.report_mouse
-            || !self
-                .terminal
-                .term
-                .lock()
-                .mode()
-                .contains(TermMode::MOUSE_MOTION)
-        {
-            return;
-        }
-        self.last_mouse_cell = Some((col, row));
-        self.write_mouse(35, mods, col, row, true);
-    }
-
-    /// `at` is the cell under the pointer when the wheel turned. A wheel
-    /// report has to say where it happened — tmux scrolls the pane under the
-    /// pointer, or its window list — and the last click is no stand-in for
-    /// that: a program asking for button events only (1002) is never told the
-    /// pointer moved away from it (#1131).
-    pub fn scroll(
-        &mut self,
-        lines: i32,
-        at: Option<(usize, usize)>,
-        mods: &Modifiers,
-        cx: &mut Context<Self>,
-    ) {
+    /// Wheel reports use the event's position: applications may route scrolling
+    /// to a different pane or list from the one that received the last click.
+    fn scroll(&mut self, lines: i32, ev: &ScrollEvent, window: &Window, cx: &mut Context<Self>) {
         if lines == 0 {
             return;
         }
         self.cancel_scroll_anim();
-        let mut mode = *self.terminal.term.lock().mode();
-        if !self.report_mouse {
-            mode.remove(TermMode::MOUSE_MODE);
-        }
-        match wheel_route(mode, mods.shift, lines > 0) {
-            WheelRoute::Report { base } => {
-                let (col, row) = at.or(self.last_mouse_cell).unwrap_or((0, 0));
+        let term = self.terminal.term.lock();
+        let mut tracking = false;
+        let mouse = self.report_mouse
+            && unsafe {
+                term.get(
+                    GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING,
+                    (&mut tracking as *mut bool).cast(),
+                )
+            }
+            .is_ok()
+            && tracking;
+        let alt = term.active_screen().unwrap() == GHOSTTY_TERMINAL_SCREEN_ALTERNATE
+            && term
+                .mode(GHOSTTY_MODE_MOUSE_ALTERNATE_SCROLL)
+                .unwrap_or(false);
+        drop(term);
+        if !ev.modifiers.shift && mouse {
+            for _ in 0..lines.unsigned_abs() {
+                self.write_mouse(
+                    GHOSTTY_MOUSE_ACTION_PRESS,
+                    Some(if lines > 0 {
+                        GHOSTTY_MOUSE_BUTTON_FOUR
+                    } else {
+                        GHOSTTY_MOUSE_BUTTON_FIVE
+                    }),
+                    ev.position,
+                    &ev.modifiers,
+                    window,
+                );
+            }
+        } else if !ev.modifiers.shift && alt {
+            let key = gpui::Keystroke::parse(if lines > 0 { "up" } else { "down" }).unwrap();
+            if let Some(bytes) =
+                super::input::keystroke_to_bytes(&key, &self.terminal.term.lock(), false)
+            {
                 for _ in 0..lines.unsigned_abs() {
-                    self.write_mouse(base, mods, col, row, true);
+                    self.terminal.write(bytes.clone());
                 }
             }
-            WheelRoute::Arrows { seq } => {
-                let mut out = Vec::with_capacity(seq.len() * lines.unsigned_abs() as usize);
-                for _ in 0..lines.unsigned_abs() {
-                    out.extend_from_slice(seq);
-                }
-                self.terminal.write(out);
-            }
-            WheelRoute::Scrollback => {
-                self.scroll_frac = 0.;
-                self.terminal
-                    .term
-                    .lock()
-                    .scroll_display(Scroll::Delta(lines));
-                cx.notify();
-            }
+        } else {
+            self.scroll_frac = 0.;
+            grid::scroll(&mut self.terminal.term.lock(), lines);
+            self.request_history_at_top();
+            cx.notify();
         }
     }
 
-    /// `raw` copies the rows as the grid holds them. Otherwise, in a Claude
-    /// pane with `copy_join_wrapped` on, the rows Claude wrapped are joined;
-    /// other programs' output is never joined, since `ls` columns, separators
-    /// and an editor's own wraps all look like Claude's.
-    pub fn copy_selection(&mut self, raw: bool, cx: &mut Context<Self>) {
-        let cfg = cx.global::<Config>();
-        let join = !raw
-            && cfg.copy_join_wrapped
-            && self.terminal.foreground_agent() == Some(crate::ui::agent_display::CLIAgent::Claude);
-        let text = {
-            let term = self.terminal.term.lock();
-            if join {
-                copy_unwrap::joined(&term)
-            } else {
-                term.selection_to_string()
-            }
-        };
-        if let Some(mut text) = text {
-            if cfg.clipboard_trim_trailing_spaces {
-                text = trim_trailing_spaces(&text);
-            }
+    fn request_history_at_top(&self) {
+        if self
+            .terminal
+            .term
+            .lock()
+            .scrollbar()
+            .is_ok_and(|bar| bar.offset == 0)
+        {
+            self.terminal.load_history();
+        }
+    }
+
+    pub fn copy_selection(&self, _raw: bool, cx: &mut Context<Self>) {
+        if let Ok(Some(text)) = self
+            .terminal
+            .term
+            .lock()
+            .selection_text(cx.global::<Config>().clipboard_trim_trailing_spaces)
+        {
+            let text = String::from_utf8_lossy(text.as_ref()).into_owned();
             if !text.is_empty() {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
@@ -2086,7 +1870,7 @@ impl TerminalView {
         if self.has_selection() {
             self.copy_selection(raw, cx);
             if clear_on_copy {
-                self.terminal.term.lock().selection = None;
+                let _ = self.terminal.term.lock().clear_selection();
                 cx.notify();
             }
             return true;
@@ -2115,31 +1899,21 @@ impl TerminalView {
         }
     }
 
-    pub(super) fn drop_files(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
-        self.paste_local_paths(paths.paths().to_vec(), cx);
-    }
-
-    /// Paste paths already spelled the way the pane's host reads them: into
-    /// the composer as attachments when it has the keyboard, and as shell
-    /// words onto the line otherwise. Every route that turns files into
-    /// something to paste — a drop, a copied file, a screenshot, an upload to
-    /// a remote pane — ends here.
     fn paste_paths(&mut self, spelled: Vec<String>, cx: &mut Context<Self>) {
-        let Some(spelled) = self.composer_takes_paths(spelled, cx) else {
-            return;
-        };
-        let text = pasted_paths_text(&spelled, self.shell_program().as_deref());
+        let text = pasted_paths_text(
+            &spelled,
+            self.terminal
+                .shell()
+                .and_then(|shell| shell.program)
+                .as_deref(),
+        );
         self.paste(text, cx);
     }
 
     /// Paste files that live on this machine so the pane's program can open
-    /// them: uploaded first when the pane runs on an SSH host, renamed for a
-    /// WSL pane, and pasted as they are everywhere else.
-    pub(super) fn paste_local_paths(
-        &mut self,
-        paths: Vec<std::path::PathBuf>,
-        cx: &mut Context<Self>,
-    ) {
+    /// them: uploaded first when the pane runs on an SSH host, and pasted as
+    /// they are locally.
+    fn paste_local_paths(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
         if paths.is_empty() {
             return;
         }
@@ -2149,9 +1923,8 @@ impl TerminalView {
         if self.upload_for_remote(paths.clone(), cx) {
             return;
         }
-        // The upload declined: a local pane, a WSL pane, which needs a rewrite
-        // rather than a transfer, or a workspace with no SSH spec to
-        // piggyback on.
+        // The upload declined: a local pane, or a workspace with no SSH spec
+        // to piggyback on.
         let spelled = paths
             .iter()
             .map(|path| path.to_string_lossy().into_owned())
@@ -2160,20 +1933,11 @@ impl TerminalView {
     }
 
     fn paste_clipboard_image(&mut self, img: &gpui::Image, cx: &mut Context<Self>) {
-        // A screenshot pasted into the composer is one of its attachments,
-        // shown as a chip like a copied file. Forwarded as SYN it would land
-        // in the agent's own input, hidden under the box.
-        if self.composer_takes_files()
-            && let Some(path) = write_clipboard_image(img)
-        {
-            self.paste_local_paths(vec![path], cx);
-            return;
-        }
         if self.paste_clipboard_image_as_path(img, cx) {
             return;
         }
         self.terminal.write(vec![0x16]);
-        self.terminal.term.lock().selection = None;
+        let _ = self.terminal.term.lock().clear_selection();
         cx.notify();
     }
 
@@ -2205,7 +1969,7 @@ impl TerminalView {
         sources: Vec<std::path::PathBuf>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.paths_are_local() {
+        if self.host_id.is_local() {
             return false;
         }
         let Some(host) = self.host(cx) else {
@@ -2302,20 +2066,18 @@ impl TerminalView {
     }
 
     pub fn clear_scrollback(&mut self, cx: &mut Context<Self>) {
-        use alacritty_terminal::vte::ansi::{ClearMode, Handler as _};
-
         self.cancel_scroll_anim();
         // Go through `clear_screen` rather than `grid_mut().clear_history()`:
         // it drops a selection anchored in the rows we are about to discard and
         // clamps the vi cursor back into the grid, which purging the history
         // behind the term's back would leave pointing at rows that no longer
         // exist.
-        self.terminal.term.lock().clear_screen(ClearMode::Saved);
+        self.terminal.term.lock().write(b"\x1b[3J");
         // Image placements are anchored in absolute scrollback rows, so the
         // rows we just discarded moved every anchor. Drop them; the daemon does
         // not replay out-of-band image frames, so a browser redraws on its next
         // transmit (same reasoning as the reattach path in `adopt_relink`).
-        self.terminal.images().clear();
+
         self.scroll_frac = 0.;
         self.terminal.write(vec![0x0c_u8]);
         cx.notify();
@@ -2414,7 +2176,7 @@ impl TerminalView {
                         })
                         .unwrap_or(0),
                 );
-                match finished.agent.and_then(|agent| agent.try_into().ok()) {
+                match finished.agent.map(|agent| agent.try_into().unwrap()) {
                     Some(_) if self.agent_was_rich => {}
                     Some(agent) => self.notify_agent_finished(agent, elapsed, cx),
                     None if elapsed.as_secs() >= cx.global::<Config>().notify_threshold_secs => {
@@ -2613,8 +2375,8 @@ impl TerminalView {
         self.terminal
             .term
             .lock()
-            .mode()
-            .contains(TermMode::ALT_SCREEN)
+            .active_screen()
+            .is_ok_and(|screen| screen == GHOSTTY_TERMINAL_SCREEN_ALTERNATE)
     }
 
     pub fn input_text(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -2623,9 +2385,6 @@ impl TerminalView {
 
     pub fn commit_text(&mut self, text: &str, cx: &mut Context<Self>) {
         if self.terminal.exited || text.is_empty() || !self.accepts_input(cx) {
-            return;
-        }
-        if self.composer_takes_typing(text, cx) {
             return;
         }
         self.send_to_pty(text.as_bytes(), cx);
@@ -2643,85 +2402,198 @@ impl TerminalView {
         }
     }
 
-    pub fn on_select_start(
+    pub(super) fn on_select_start(
         &mut self,
-        col: usize,
-        row: usize,
-        left: bool,
+        position: Point<Pixels>,
         clicks: usize,
         shift: bool,
         cx: &mut Context<Self>,
     ) {
-        let smart = cx.global::<Config>().smart_select;
+        let Some(geom) = self.cell_geom else { return };
+        self.selecting = true;
         let mut term = self.terminal.term.lock();
-        let display_offset = term.grid().display_offset() as i32;
-        let point = Point::new(Line(row as i32 - display_offset), Column(col));
-        let side = if left { Side::Left } else { Side::Right };
-        if shift && clicks == 1 && term.selection.is_some() {
-            if let Some(sel) = term.selection.as_mut() {
-                sel.update(point, side);
+        let mut anchor = GhosttyGridRef::default();
+        if shift
+            && clicks == 1
+            && unsafe {
+                term.selection_gesture_data(
+                    GHOSTTY_SELECTION_GESTURE_DATA_ANCHOR,
+                    (&mut anchor as *mut GhosttyGridRef).cast(),
+                )
             }
+            .is_ok()
+        {
             drop(term);
-            self.selecting = true;
-            cx.notify();
+            self.on_select_update(position, cx);
             return;
         }
-        let ty = match clicks {
-            2 => SelectionType::Semantic,
-            n if n >= 3 => SelectionType::Lines,
-            _ => SelectionType::Simple,
-        };
-        let mut selection = Selection::new(ty, point, side);
-        if clicks == 2
-            && smart
-            && let Some(r) = super::smart_select::grid_smart_range(&term, point)
-        {
-            let ty = if r.exact {
-                SelectionType::Simple
-            } else {
-                SelectionType::Semantic
+        let result = (|| -> Result<(), Error> {
+            let (col, row) = geom.pos_to_cell(position);
+            let reference = term.grid_ref(grid::point(GHOSTTY_POINT_TAG_VIEWPORT, col, row))?;
+            let position = GhosttySurfacePosition {
+                x: f64::from((position.x - geom.origin.x) / geom.cell_width)
+                    * f64::from(geom.cell_width.as_f32().round().max(1.)),
+                y: f64::from((position.y - geom.origin.y).as_f32()),
             };
-            selection = Selection::new(ty, r.start, Side::Left);
-            selection.update(r.end, Side::Right);
+            let boundaries: Vec<u32> = cx
+                .global::<Config>()
+                .word_separators
+                .chars()
+                .map(u32::from)
+                .collect();
+            let boundaries = GhosttyCodepoints {
+                ptr: boundaries.as_ptr(),
+                len: boundaries.len(),
+            };
+            let behaviors = GhosttySelectionGestureBehaviors {
+                single_click: match clicks {
+                    2 => GHOSTTY_SELECTION_GESTURE_BEHAVIOR_WORD,
+                    n if n >= 3 => GHOSTTY_SELECTION_GESTURE_BEHAVIOR_LINE,
+                    _ => GHOSTTY_SELECTION_GESTURE_BEHAVIOR_CELL,
+                },
+                ..Default::default()
+            };
+            let mut event = SelectionEvent::new(GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_PRESS)?;
+            unsafe {
+                event.set_option(
+                    GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REF,
+                    (&reference as *const GhosttyGridRef).cast(),
+                )?;
+                event.set_option(
+                    GHOSTTY_SELECTION_GESTURE_EVENT_OPT_POSITION,
+                    (&position as *const GhosttySurfacePosition).cast(),
+                )?;
+                event.set_option(
+                    GHOSTTY_SELECTION_GESTURE_EVENT_OPT_BEHAVIORS,
+                    (&behaviors as *const GhosttySelectionGestureBehaviors).cast(),
+                )?;
+                event.set_option(
+                    GHOSTTY_SELECTION_GESTURE_EVENT_OPT_WORD_BOUNDARY_CODEPOINTS,
+                    (&boundaries as *const GhosttyCodepoints).cast(),
+                )?;
+                let selection = term.selection_gesture(&event)?;
+                term.set_option(
+                    GHOSTTY_TERMINAL_OPT_SELECTION,
+                    selection
+                        .as_ref()
+                        .map_or(std::ptr::null(), |s| (s as *const GhosttySelection).cast()),
+                )?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            log::warn!("terminal selection: {error}");
         }
-        term.selection = Some(selection);
-        drop(term);
-        self.selecting = true;
         cx.notify();
     }
 
-    pub fn on_select_update(&mut self, col: usize, row: usize, left: bool, cx: &mut Context<Self>) {
-        if !self.selecting {
-            return;
+    pub(super) fn on_select_update(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.selecting {
+            self.selection_drag(GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_DRAG, position, cx);
         }
+    }
+
+    fn selection_drag(
+        &mut self,
+        kind: GhosttySelectionGestureEventType,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(geom) = self.cell_geom else { return };
         let mut term = self.terminal.term.lock();
-        let display_offset = term.grid().display_offset() as i32;
-        let point = Point::new(Line(row as i32 - display_offset), Column(col));
-        let side = if left { Side::Left } else { Side::Right };
-        if let Some(sel) = term.selection.as_mut() {
-            sel.update(point, side);
+        let result = (|| -> Result<(), Error> {
+            let (col, row) = geom.pos_to_cell(position);
+            let geometry = GhosttySelectionGestureGeometry {
+                columns: geom.cols as u32,
+                cell_width: geom.cell_width.as_f32().round().max(1.) as u32,
+                padding_left: 0,
+                screen_height: (geom.line_height.as_f32() * geom.rows as f32).ceil() as u32,
+            };
+            let position = GhosttySurfacePosition {
+                x: f64::from((position.x - geom.origin.x) / geom.cell_width)
+                    * f64::from(geometry.cell_width),
+                y: f64::from((position.y - geom.origin.y).as_f32()),
+            };
+            let boundaries: Vec<u32> = cx
+                .global::<Config>()
+                .word_separators
+                .chars()
+                .map(u32::from)
+                .collect();
+            let boundaries = GhosttyCodepoints {
+                ptr: boundaries.as_ptr(),
+                len: boundaries.len(),
+            };
+            let mut event = SelectionEvent::new(kind)?;
+            unsafe {
+                if kind == GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_AUTOSCROLL_TICK {
+                    let viewport = GhosttyPointCoordinate {
+                        x: col as u16,
+                        y: row as u32,
+                    };
+                    event.set_option(
+                        GHOSTTY_SELECTION_GESTURE_EVENT_OPT_VIEWPORT,
+                        (&viewport as *const GhosttyPointCoordinate).cast(),
+                    )?;
+                } else {
+                    let reference =
+                        term.grid_ref(grid::point(GHOSTTY_POINT_TAG_VIEWPORT, col, row))?;
+                    event.set_option(
+                        GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REF,
+                        (&reference as *const GhosttyGridRef).cast(),
+                    )?;
+                }
+                event.set_option(
+                    GHOSTTY_SELECTION_GESTURE_EVENT_OPT_POSITION,
+                    (&position as *const GhosttySurfacePosition).cast(),
+                )?;
+                event.set_option(
+                    GHOSTTY_SELECTION_GESTURE_EVENT_OPT_GEOMETRY,
+                    (&geometry as *const GhosttySelectionGestureGeometry).cast(),
+                )?;
+                event.set_option(
+                    GHOSTTY_SELECTION_GESTURE_EVENT_OPT_WORD_BOUNDARY_CODEPOINTS,
+                    (&boundaries as *const GhosttyCodepoints).cast(),
+                )?;
+                if let Some(selection) = term.selection_gesture(&event)? {
+                    term.set_option(
+                        GHOSTTY_TERMINAL_OPT_SELECTION,
+                        (&selection as *const GhosttySelection).cast(),
+                    )?;
+                }
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            log::warn!("terminal selection: {error}");
         }
-        drop(term);
         cx.notify();
     }
 
     pub fn select_autoscroll(
         &mut self,
         overshoot: f32,
-        col: usize,
-        left: bool,
+        position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        if !self.selecting || overshoot == 0. {
+        let mut direction = GHOSTTY_SELECTION_GESTURE_AUTOSCROLL_NONE;
+        if !self.selecting
+            || unsafe {
+                self.terminal.term.lock().selection_gesture_data(
+                    GHOSTTY_SELECTION_GESTURE_DATA_AUTOSCROLL,
+                    (&mut direction as *mut GhosttySelectionGestureAutoscroll).cast(),
+                )
+            }
+            .is_err()
+            || direction == GHOSTTY_SELECTION_GESTURE_AUTOSCROLL_NONE
+        {
             self.drag_scroll = None;
             return;
         }
-        let side = if left { Side::Left } else { Side::Right };
         let was_idle = self.drag_scroll.is_none();
         self.drag_scroll = Some(DragScroll {
             overshoot,
-            col,
-            side,
+            position,
         });
         if !was_idle {
             return;
@@ -2756,20 +2628,29 @@ impl TerminalView {
             return false;
         };
         self.cancel_scroll_anim();
-        let mut term = self.terminal.term.lock();
-        let before = term.grid().display_offset();
-        term.scroll_display(Scroll::Delta(drag_scroll_step(ds.overshoot)));
-        let offset = term.grid().display_offset();
-        let row = if ds.overshoot > 0. {
-            0
-        } else {
-            term.screen_lines().saturating_sub(1)
-        };
-        let point = Point::new(Line(row as i32 - offset as i32), Column(ds.col));
-        if let Some(sel) = term.selection.as_mut() {
-            sel.update(point, ds.side);
+        let mut direction = GHOSTTY_SELECTION_GESTURE_AUTOSCROLL_NONE;
+        if unsafe {
+            self.terminal.term.lock().selection_gesture_data(
+                GHOSTTY_SELECTION_GESTURE_DATA_AUTOSCROLL,
+                (&mut direction as *mut GhosttySelectionGestureAutoscroll).cast(),
+            )
         }
-        drop(term);
+        .is_err()
+            || direction == GHOSTTY_SELECTION_GESTURE_AUTOSCROLL_NONE
+        {
+            self.drag_scroll = None;
+            return false;
+        }
+        let before = grid::offset(&self.terminal.term.lock());
+        for _ in 0..drag_scroll_step(ds.overshoot).unsigned_abs() {
+            self.selection_drag(
+                GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_AUTOSCROLL_TICK,
+                ds.position,
+                cx,
+            );
+        }
+        let offset = grid::offset(&self.terminal.term.lock());
+        self.request_history_at_top();
         if offset != before {
             self.scroll_frac = 0.;
             cx.notify();
@@ -2777,7 +2658,30 @@ impl TerminalView {
         true
     }
 
-    pub fn on_select_end(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn on_select_end(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if !self.selecting {
+            return;
+        }
+        if let Some(geom) = self.cell_geom {
+            let mut term = self.terminal.term.lock();
+            let (col, row) = geom.pos_to_cell(position);
+            if let (Ok(mut event), Ok(reference)) = (
+                SelectionEvent::new(GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_RELEASE),
+                term.grid_ref(grid::point(GHOSTTY_POINT_TAG_VIEWPORT, col, row)),
+            ) {
+                unsafe {
+                    if event
+                        .set_option(
+                            GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REF,
+                            (&reference as *const GhosttyGridRef).cast(),
+                        )
+                        .is_ok()
+                    {
+                        let _ = term.selection_gesture(&event);
+                    }
+                }
+            }
+        }
         if cx.global::<Config>().copy_on_select && self.selecting {
             self.copy_selection(false, cx);
         }
@@ -2828,9 +2732,20 @@ impl TerminalView {
         let delta = raw * mult;
 
         let quantized = !ev.modifiers.shift && {
-            let mode = *self.terminal.term.lock().mode();
-            mode.intersects(TermMode::MOUSE_MODE)
-                || mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL)
+            let term = self.terminal.term.lock();
+            let mut tracking = false;
+            (unsafe {
+                term.get(
+                    GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING,
+                    (&mut tracking as *mut bool).cast(),
+                )
+            }
+            .is_ok()
+                && tracking)
+                || (term.active_screen().unwrap() == GHOSTTY_TERMINAL_SCREEN_ALTERNATE
+                    && term
+                        .mode(GHOSTTY_MODE_MOUSE_ALTERNATE_SCROLL)
+                        .unwrap_or(false))
         };
         if quantized {
             // Whole lines are what the application gets told about, so this path
@@ -2840,11 +2755,7 @@ impl TerminalView {
             let lines = total.trunc() as i32;
             self.scroll_debt = total - lines as f32;
             if lines != 0 {
-                let at = self
-                    .cell_geom
-                    .map(|geom| geom.pos_to_cell(ev.position))
-                    .map(|(col, row, _)| (col, row));
-                self.scroll(lines, at, &ev.modifiers, cx);
+                self.scroll(lines, ev, window, cx);
             }
             return;
         }
@@ -2987,13 +2898,17 @@ impl TerminalView {
     /// Apply `delta` lines right now. Returns whether anything actually moved.
     fn smooth_scroll(&mut self, delta: f32, cx: &mut Context<Self>) -> bool {
         let mut term = self.terminal.term.lock();
-        let offset = term.grid().display_offset();
-        let max = term.grid().history_size();
+        let offset = grid::offset(&term);
+        let max = {
+            let bar = term.scrollbar().unwrap();
+            (bar.total - bar.len) as usize
+        };
         let (jump, frac) = smooth_scroll_step(offset, self.scroll_frac, delta, max);
         if jump != 0 {
-            term.scroll_display(Scroll::Delta(jump));
+            grid::scroll(&mut term, jump);
         }
         drop(term);
+        self.request_history_at_top();
         if jump != 0 || frac != self.scroll_frac {
             self.scroll_frac = frac;
             cx.notify();
@@ -3013,9 +2928,9 @@ impl TerminalView {
             // Whatever the wheel had in flight was heading somewhere else.
             self.cancel_scroll_anim();
             let mut term = self.terminal.term.lock();
-            let delta = target as i32 - term.grid().display_offset() as i32;
+            let delta = target as i32 - grid::offset(&term) as i32;
             if delta != 0 {
-                term.scroll_display(Scroll::Delta(delta));
+                grid::scroll(&mut term, delta);
             }
             drop(term);
             // A sub-line remainder left over from a smooth wheel scroll would
@@ -3025,13 +2940,16 @@ impl TerminalView {
         // Not worth a wait: the scrollbar is a picture of where the grid is,
         // and a frame that cannot have the lock keeps the picture it drew last
         // time rather than parking the whole window to refresh a thumb.
-        let Some(term) = self.terminal.term.try_lock_unfair() else {
+        let Some(term) = self.terminal.term.try_lock() else {
             return;
         };
         let grid = GridScroll {
-            history: term.grid().history_size(),
-            display_offset: term.grid().display_offset(),
-            screen_lines: term.screen_lines(),
+            history: {
+                let bar = term.scrollbar().unwrap();
+                (bar.total - bar.len) as usize
+            },
+            display_offset: grid::offset(&term),
+            screen_lines: term.size().unwrap().1 as usize,
             line_height: self.line_height.as_f32(),
         };
         drop(term);
@@ -3048,11 +2966,11 @@ impl TerminalView {
     /// frame's answers in place, which is the same bargain the grid makes in
     /// [`TerminalElement::build_grid`].
     fn sync_frame_facts(&mut self) {
-        let Some(term) = self.terminal.term.try_lock_unfair() else {
+        let Some(term) = self.terminal.term.try_lock() else {
             return;
         };
-        self.frame_alt_screen = term.mode().contains(TermMode::ALT_SCREEN);
-        self.frame_has_selection = term.selection.is_some();
+        self.frame_alt_screen = term.active_screen().unwrap() == GHOSTTY_TERMINAL_SCREEN_ALTERNATE;
+        self.frame_has_selection = term.selection().ok().flatten().is_some();
     }
 
     /// The scrollback bar, laid down the right edge of the grid.
@@ -3076,14 +2994,6 @@ impl TerminalView {
                     .id("terminal-scrollbar")
                     .viewport_from_layout(),
             )
-    }
-
-    fn grid_line(
-        term: &alacritty_terminal::Term<crate::terminal::remote::EventProxy>,
-        row: usize,
-    ) -> Option<Line> {
-        let line = Line(row as i32 - term.grid().display_offset() as i32);
-        (line >= term.topmost_line() && line <= term.bottommost_line()).then_some(line)
     }
 
     pub fn open_link_at(
@@ -3220,26 +3130,11 @@ impl TerminalView {
     /// Whether the cell under the pointer holds anything a link could be made
     /// of.
     fn cell_is_blank(&self, col: usize, row: usize) -> bool {
-        use alacritty_terminal::term::cell::Flags;
-
-        let term = self.terminal.term.lock();
-        let Some(line) = Self::grid_line(&term, row) else {
-            return true;
-        };
-        if col >= term.columns() {
-            return true;
-        }
-        let cell = &term.grid()[line][Column(col)];
-        // The second column of a wide glyph is written as a space, and the
-        // logical line hands a click there back to the character that owns it.
-        // Reading it as empty would drop the underline on every other column
-        // of a path spelled in CJK or emoji.
-        if cell.flags.intersects(
-            Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER | Flags::WIDE_CHAR,
-        ) {
-            return false;
-        }
-        cell.c.is_whitespace()
+        grid::text_at(
+            &self.terminal.term.lock(),
+            grid::point(GHOSTTY_POINT_TAG_VIEWPORT, col, row),
+        )
+        .is_none_or(|text| text.trim().is_empty())
     }
 
     pub fn refresh_link_hover(&mut self, armed: bool, cx: &mut Context<Self>) -> bool {
@@ -3298,8 +3193,7 @@ impl TerminalView {
         });
         match link {
             Some((start, end, url)) => {
-                let term = self.terminal.term.lock();
-                let runs = super::smart_select::row_runs(&term, &points[start..=end]);
+                let runs = grid::row_runs(&points[start..=end]);
                 LinkAt::Found(LinkTarget::Url(url), runs)
             }
             None => LinkAt::None,
@@ -3307,22 +3201,13 @@ impl TerminalView {
     }
     fn link_line_at(&self, col: usize, row: usize) -> Option<GridLink> {
         let term = self.terminal.term.lock();
-        let line = Self::grid_line(&term, row)?;
-        if col >= term.columns() {
-            return None;
+        let point = grid::point(GHOSTTY_POINT_TAG_VIEWPORT, col, row);
+        if let Ok(Some(uri)) = term.hyperlink(point) {
+            let position = term.coordinate(point, GHOSTTY_POINT_TAG_SCREEN).ok()?;
+            return Some(GridLink::Hyperlink(uri, vec![(position, position)]));
         }
-        let click = Point::new(line, Column(col));
-
-        if let Some(hl) = term.grid()[line][Column(col)].hyperlink() {
-            let uri = hl.uri().to_string();
-            if let Some((start, end)) = super::smart_select::hyperlink_run(&term, click) {
-                let runs = super::smart_select::grid_runs(start, end, term.columns());
-                return Some(GridLink::Hyperlink(uri, runs));
-            }
-        }
-
-        let (text, points, click_idx) = super::smart_select::logical_line_at(&term, click, true)?;
-        Some(GridLink::Text(text, points, click_idx))
+        let (text, points, index) = grid::line_at(&term, col, row)?;
+        Some(GridLink::Text(text, points, index))
     }
 }
 
@@ -3336,18 +3221,11 @@ impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_frame_facts();
         self.sync_scrollbar();
-        self.sync_composer(window, cx);
         let entity = cx.entity();
         let search_bar = self
             .search
             .as_ref()
             .map(|s| self.render_search_bar(s, window, cx));
-
-        let (composer_docked, composer_over) = match self.render_composer(window, cx) {
-            Some((el, true)) => (Some(el), None),
-            Some((el, false)) => (None, Some(el)),
-            None => (None, None),
-        };
 
         let menu_focus = self.focus_handle.clone();
         let has_selection = self.any_selection();
@@ -3364,10 +3242,6 @@ impl Render for TerminalView {
             .key_context(self.key_context(cx))
             .size_full()
             .relative()
-            // A column so the composer docks under the grid and takes its rows
-            // from it: the grid's laid-out height is what sizes the pty.
-            .flex()
-            .flex_col()
             .overflow_hidden()
             .px(px(GRID_PAD_X))
             .py(px(GRID_PAD_Y))
@@ -3400,8 +3274,14 @@ impl Render for TerminalView {
                     {
                         window.focus(&this.focus_handle, cx);
                         let has_selection = matches!(
-                            this.terminal.term.lock().selection.as_ref(),
-                            Some(selection) if !selection.is_empty()
+                            this.terminal
+                                .term
+                                .lock()
+                                .selection()
+                                .ok()
+                                .flatten()
+                                .as_ref(),
+                            Some(_)
                         );
                         if has_selection {
                             this.copy_contextual(true, false, cx);
@@ -3415,7 +3295,7 @@ impl Render for TerminalView {
             .drag_over::<ExternalPaths>(|s, _, _, cx| s.bg(cx.theme().drag_border.opacity(0.12)))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 window.focus(&this.focus_handle, cx);
-                this.drop_files(paths, cx);
+                this.paste_local_paths(paths.paths().to_vec(), cx);
             }))
             .on_action(cx.listener(|this, _: &CopyText, _w, cx| {
                 this.copy_contextual(false, false, cx);
@@ -3442,19 +3322,16 @@ impl Render for TerminalView {
                     cx.propagate();
                     return;
                 }
-                this.step_match(Direction::Right, cx);
+                this.step_match(false, cx);
             }))
             .on_action(cx.listener(|this, _: &FindPrevious, _w, cx| {
                 if this.search.is_none() {
                     cx.propagate();
                     return;
                 }
-                this.step_match(Direction::Left, cx);
+                this.step_match(true, cx);
             }))
             .on_action(cx.listener(|this, _: &ClearScrollback, _w, cx| this.clear_scrollback(cx)))
-            .on_action(cx.listener(|this, _: &ToggleComposer, window, cx| {
-                this.toggle_composer(window, cx);
-            }))
             .on_action(cx.listener(|this, _: &SendTab, _w, cx| {
                 this.send_to_pty(&this.tab_bytes(false), cx);
             }))
@@ -3462,10 +3339,8 @@ impl Render for TerminalView {
                 this.send_to_pty(&this.tab_bytes(true), cx);
             }))
             .child(TerminalElement::new(entity))
-            .children(composer_docked)
             .child(self.render_scrollbar())
-            .children(search_bar)
-            .children(composer_over);
+            .children(search_bar);
 
         if cx.global::<Config>().mouse_right_click == MouseRightClick::CopyPaste {
             return surface.into_any_element();
@@ -3551,31 +3426,6 @@ fn mac_only(_key: &'static str) -> Option<&'static str> {
     None
 }
 
-#[derive(Debug, PartialEq)]
-enum WheelRoute {
-    Report { base: u8 },
-    Arrows { seq: &'static [u8] },
-    Scrollback,
-}
-
-fn wheel_route(mode: TermMode, shift: bool, up: bool) -> WheelRoute {
-    if !shift && mode.intersects(TermMode::MOUSE_MODE) {
-        return WheelRoute::Report {
-            base: if up { 64 } else { 65 },
-        };
-    }
-    if !shift && mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
-        let seq: &'static [u8] = match (up, mode.contains(TermMode::APP_CURSOR)) {
-            (true, true) => b"\x1bOA",
-            (true, false) => b"\x1b[A",
-            (false, true) => b"\x1bOB",
-            (false, false) => b"\x1b[B",
-        };
-        return WheelRoute::Arrows { seq };
-    }
-    WheelRoute::Scrollback
-}
-
 /// Whether a right-click belongs to tty7's own context menu rather than to the
 /// terminal application.
 ///
@@ -3592,56 +3442,6 @@ fn wheel_route(mode: TermMode, shift: bool, up: bool) -> WheelRoute {
 /// click must never feed both consumers.
 pub(super) fn should_show_context_menu(mouse_mode: bool, shift: bool) -> bool {
     !mouse_mode || shift
-}
-
-fn encode_mouse(
-    sgr: bool,
-    base: u8,
-    mods: &Modifiers,
-    col: usize,
-    row: usize,
-    pressed: bool,
-) -> Option<Vec<u8>> {
-    let mut mod_bits = 0u8;
-    if mods.shift {
-        mod_bits += 4;
-    }
-    if mods.alt {
-        mod_bits += 8;
-    }
-    if mods.control {
-        mod_bits += 16;
-    }
-
-    if sgr {
-        let c = if pressed { 'M' } else { 'm' };
-        let msg = format!("\x1b[<{};{};{}{}", base + mod_bits, col + 1, row + 1, c);
-        Some(msg.into_bytes())
-    } else {
-        if col >= 223 || row >= 223 {
-            return None;
-        }
-        let code = if pressed {
-            base + mod_bits
-        } else {
-            3 + mod_bits
-        };
-        Some(vec![
-            0x1b,
-            b'[',
-            b'M',
-            32 + code,
-            (32 + 1 + col) as u8,
-            (32 + 1 + row) as u8,
-        ])
-    }
-}
-
-fn focus_report_bytes(mode: TermMode, focused: bool) -> Option<&'static [u8]> {
-    if !mode.contains(TermMode::FOCUS_IN_OUT) {
-        return None;
-    }
-    Some(if focused { b"\x1b[I" } else { b"\x1b[O" })
 }
 
 fn zoom_wheel(modifier: MouseZoomModifier, mods: &Modifiers) -> bool {
@@ -3765,25 +3565,16 @@ mod tests {
     }
 
     use super::{
-        LoopbackPlan, PortRoute, WheelRoute, clipboard_paths, compose_notification_title,
-        cwd_is_on_host, loopback_plan,
+        LoopbackPlan, PortRoute, clipboard_paths, compose_notification_title, loopback_plan,
     };
     use super::{SCROLL_ANIM_FRAME, scroll_anim_step};
-    use super::{
-        TitleSettle, files_cwd, settle_title, stages_clipboard_image, wsl_share_distro,
-        wsl_share_path,
-    };
-    use super::{
-        drag_scroll_step, encode_mouse, fallback_chain, focus_report_bytes, paste_bytes,
-        should_show_context_menu, smooth_scroll_step, trim_trailing_spaces, wheel_route,
-    };
-    use alacritty_terminal::term::TermMode;
-    use gpui::{ClipboardEntry, ClipboardItem, ExternalPaths, Modifiers};
+    use super::{TitleSettle, settle_title, stages_clipboard_image};
+    use super::{drag_scroll_step, fallback_chain, should_show_context_menu, smooth_scroll_step};
+    use gpui::{ClipboardEntry, ClipboardItem, ExternalPaths};
     use std::path::PathBuf;
 
     use crate::core::session::{RemoteTarget, WorkspaceId};
     use crate::terminal::PaneWorkspace;
-    use tty7_client::v1::RemoteKind;
 
     #[test]
     fn a_title_the_tab_already_shows_drops_the_one_that_was_waiting() {
@@ -3886,7 +3677,12 @@ mod tests {
 
     #[test]
     fn remote_workspace_pane_forwards_on_the_workspace() {
-        let w = ws(RemoteTarget::direct("me", "dev.box", 22), true);
+        let w = ws(
+            RemoteTarget::Profile {
+                id: uuid::Uuid::new_v4(),
+            },
+            true,
+        );
         assert_eq!(
             loopback_plan(true, Some(&w)),
             LoopbackPlan::ForwardOnWorkspace(Box::new(w.clone())),
@@ -3907,7 +3703,9 @@ mod tests {
         assert_eq!(
             port_route_of(
                 &LoopbackPlan::ForwardOnWorkspace(Box::new(ws(
-                    RemoteTarget::direct("me", "dev.box", 22),
+                    RemoteTarget::Profile {
+                        id: uuid::Uuid::new_v4()
+                    },
                     true
                 ))),
                 false
@@ -3930,7 +3728,12 @@ mod tests {
 
     #[test]
     fn workspace_without_a_spec_does_not_forward() {
-        let w = ws(RemoteTarget::direct("me", "dev.box", 22), false);
+        let w = ws(
+            RemoteTarget::Profile {
+                id: uuid::Uuid::new_v4(),
+            },
+            false,
+        );
         assert_eq!(loopback_plan(true, Some(&w)), LoopbackPlan::Direct);
     }
 
@@ -3951,40 +3754,13 @@ mod tests {
 
     #[test]
     fn ssh_workspace_panes_upload_images_for_the_ssh_user() {
-        let w = ws(RemoteTarget::direct("me", "dev.box", 22), true);
+        let w = ws(
+            RemoteTarget::Profile {
+                id: uuid::Uuid::new_v4(),
+            },
+            true,
+        );
         assert_eq!(remote_paste_user(Some(&w)), Some("me"));
-    }
-
-    fn wsl_context(distro: &str) -> tty7_client::v1::RemoteSession {
-        tty7_client::v1::RemoteSession {
-            kind: Some(RemoteKind::Wsl as i32),
-            argv: Vec::new(),
-            target: Some(distro.to_string()),
-        }
-    }
-
-    #[test]
-    fn a_wsl_exe_pane_on_this_machine_completes_over_its_own_share() {
-        assert_eq!(
-            wsl_share_distro(Some(&wsl_context("Ubuntu-24.04")), true),
-            Some("Ubuntu-24.04".to_string())
-        );
-    }
-
-    /// The same pane on a remote machine reaches that machine's distro, which
-    /// no share here can list.
-    #[test]
-    fn a_remote_hosts_wsl_exe_pane_leaves_tab_to_the_shell() {
-        assert_eq!(
-            wsl_share_distro(Some(&wsl_context("Ubuntu-24.04")), false),
-            None
-        );
-    }
-
-    #[test]
-    fn panes_with_no_distro_of_their_own_have_no_share() {
-        assert_eq!(wsl_share_distro(None, false), None);
-        assert_eq!(wsl_share_distro(None, true), None);
     }
 
     #[test]
@@ -4028,90 +3804,9 @@ mod tests {
     }
 
     #[test]
-    fn a_wsl_cwd_gets_a_windows_spelling() {
-        let share = |posix: &str| wsl_share_path("Ubuntu-24.04", posix);
-
-        // A distro-native path goes through the share.
-        assert_eq!(
-            share("/home/me/repo"),
-            Some(PathBuf::from(r"\\wsl$\Ubuntu-24.04\home\me\repo"))
-        );
-        assert_eq!(share("/"), Some(PathBuf::from(r"\\wsl$\Ubuntu-24.04\")));
-
-        // The automount stays on the share too: a drive-spelled cwd would
-        // send an absolute word (`ls /etc<Tab>`) to `C:\etc` instead of the
-        // distro's /etc, because a rooted word completes against its cwd's
-        // path prefix.
-        assert_eq!(
-            share("/mnt/c/Users/me"),
-            Some(PathBuf::from(r"\\wsl$\Ubuntu-24.04\mnt\c\Users\me"))
-        );
-
-        // No absolute POSIX path, no translation — and a distro name that
-        // could break out of the share is refused outright.
-        assert_eq!(share("relative/path"), None);
-        assert_eq!(wsl_share_path("", "/home/me"), None);
-        assert_eq!(wsl_share_path(r"evil\distro", "/home/me"), None);
-        assert_eq!(wsl_share_path("evil/distro", "/home/me"), None);
-    }
-
-    /// #896: the Files panel handed a WSL pane's `/home/me` to the local
-    /// `read_dir`, which on Windows is `C:\home\me`. The share is the only
-    /// spelling this machine can list — and drops into the tree land there too.
-    #[test]
-    fn a_wsl_panes_files_root_goes_through_its_distros_share() {
-        assert_eq!(
-            files_cwd(None, Some("Ubuntu"), Some(PathBuf::from("/home/me/repo"))),
-            Some(PathBuf::from(r"\\wsl$\Ubuntu\home\me\repo"))
-        );
-        assert_eq!(
-            files_cwd(None, Some("Ubuntu"), Some(PathBuf::from("/mnt/c/Users/me"))),
-            Some(PathBuf::from(r"\\wsl$\Ubuntu\mnt\c\Users\me"))
-        );
-    }
-
-    /// A cwd the host resolves itself — a local shell, a workspace pane on its
-    /// own server — is never rewritten.
-    #[test]
-    fn a_cwd_on_the_panes_own_host_roots_the_tree_as_is() {
-        let native = Some(PathBuf::from("/home/me/repo"));
-        assert_eq!(files_cwd(native.clone(), None, None), native);
-        assert_eq!(
-            files_cwd(
-                native.clone(),
-                Some("Ubuntu"),
-                Some(PathBuf::from("/elsewhere"))
-            ),
-            native
-        );
-    }
-
-    /// wsl.exe's own cwd on the Windows side is already a local path.
-    #[test]
-    fn a_wsl_pane_with_a_windows_cwd_keeps_it() {
-        assert_eq!(
-            files_cwd(None, Some("Ubuntu"), Some(PathBuf::from(r"C:\Users\me"))),
-            Some(PathBuf::from(r"C:\Users\me"))
-        );
-    }
-
-    /// No host spelling and no local distro — a shell ssh'd onward, or a WSL
-    /// pane whose distro could not be named — roots nothing rather than a
-    /// path the tree could only fail to read.
-    #[test]
-    fn a_cwd_no_host_can_read_roots_nothing() {
-        assert_eq!(files_cwd(None, None, Some(PathBuf::from("/home/me"))), None);
-        assert_eq!(
-            files_cwd(None, Some(""), Some(PathBuf::from("/home/me"))),
-            None
-        );
-        assert_eq!(files_cwd(None, Some("Ubuntu"), None), None);
-    }
-
-    #[test]
     fn the_pasted_image_name_stands_alone_as_a_remote_path_component() {
         use gpui::{Image, ImageFormat};
-        use tty7_common::path_spelling::safe_local_name;
+        use tty7_common::path::safe_local_name;
 
         let pixel = image::RgbaImage::from_pixel(1, 1, image::Rgba([4, 5, 6, 255]));
         let mut png = Vec::new();
@@ -4125,7 +3820,12 @@ mod tests {
 
     #[test]
     fn the_off_switch_disables_every_route() {
-        let w = ws(RemoteTarget::direct("me", "dev.box", 22), true);
+        let w = ws(
+            RemoteTarget::Profile {
+                id: uuid::Uuid::new_v4(),
+            },
+            true,
+        );
         assert_eq!(loopback_plan(false, Some(&w)), LoopbackPlan::Direct);
         assert_eq!(loopback_plan(false, None), LoopbackPlan::Direct);
     }
@@ -4255,65 +3955,6 @@ mod tests {
     }
 
     #[test]
-    fn wheel_routes_by_negotiated_mode_with_reporting_first() {
-        let mouse = TermMode::MOUSE_REPORT_CLICK;
-        assert_eq!(
-            wheel_route(mouse, false, true),
-            WheelRoute::Report { base: 64 }
-        );
-        assert_eq!(
-            wheel_route(mouse, false, false),
-            WheelRoute::Report { base: 65 }
-        );
-
-        let alt = TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL;
-        assert_eq!(
-            wheel_route(alt, false, true),
-            WheelRoute::Arrows { seq: b"\x1b[A" }
-        );
-        assert_eq!(
-            wheel_route(alt, false, false),
-            WheelRoute::Arrows { seq: b"\x1b[B" }
-        );
-        assert_eq!(
-            wheel_route(alt | TermMode::APP_CURSOR, false, true),
-            WheelRoute::Arrows { seq: b"\x1bOA" }
-        );
-        assert_eq!(
-            wheel_route(alt | TermMode::APP_CURSOR, false, false),
-            WheelRoute::Arrows { seq: b"\x1bOB" }
-        );
-
-        assert_eq!(
-            wheel_route(mouse | alt, false, true),
-            WheelRoute::Report { base: 64 }
-        );
-
-        assert_eq!(
-            wheel_route(TermMode::empty(), false, true),
-            WheelRoute::Scrollback
-        );
-    }
-
-    #[test]
-    fn wheel_ignores_alternate_scroll_outside_the_alt_screen() {
-        assert_eq!(
-            wheel_route(TermMode::ALTERNATE_SCROLL, false, true),
-            WheelRoute::Scrollback
-        );
-    }
-
-    #[test]
-    fn shift_wheel_always_scrolls_the_local_scrollback() {
-        let everything = TermMode::MOUSE_MOTION
-            | TermMode::ALT_SCREEN
-            | TermMode::ALTERNATE_SCROLL
-            | TermMode::APP_CURSOR;
-        assert_eq!(wheel_route(everything, true, true), WheelRoute::Scrollback);
-        assert_eq!(wheel_route(everything, true, false), WheelRoute::Scrollback);
-    }
-
-    #[test]
     fn right_click_opens_the_host_menu_when_the_app_is_not_reporting_mouse() {
         assert!(should_show_context_menu(false, false));
         assert!(should_show_context_menu(false, true));
@@ -4352,86 +3993,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn sgr_mouse_reports_one_based_decimal_with_modifier_bits() {
-        let plain = Modifiers::default();
-        assert_eq!(
-            encode_mouse(true, 0, &plain, 4, 8, true).unwrap(),
-            b"\x1b[<0;5;9M".to_vec()
-        );
-        assert_eq!(
-            encode_mouse(true, 2, &plain, 4, 8, false).unwrap(),
-            b"\x1b[<2;5;9m".to_vec()
-        );
-        let all = Modifiers {
-            shift: true,
-            alt: true,
-            control: true,
-            ..Modifiers::default()
-        };
-        assert_eq!(
-            encode_mouse(true, 0, &all, 0, 0, true).unwrap(),
-            b"\x1b[<28;1;1M".to_vec()
-        );
-        assert_eq!(
-            encode_mouse(true, 64, &plain, 10, 3, true).unwrap(),
-            b"\x1b[<64;11;4M".to_vec()
-        );
-        assert_eq!(
-            encode_mouse(true, 35, &plain, 1, 1, true).unwrap(),
-            b"\x1b[<35;2;2M".to_vec()
-        );
-    }
-
-    #[test]
-    fn sgr_mouse_has_no_coordinate_cap() {
-        let plain = Modifiers::default();
-        assert_eq!(
-            encode_mouse(true, 0, &plain, 500, 300, true).unwrap(),
-            b"\x1b[<0;501;301M".to_vec()
-        );
-    }
-
-    #[test]
-    fn x10_mouse_packs_bytes_and_drops_button_on_release() {
-        let plain = Modifiers::default();
-        assert_eq!(
-            encode_mouse(false, 0, &plain, 4, 8, true).unwrap(),
-            vec![0x1b, b'[', b'M', 32, 32 + 1 + 4, 32 + 1 + 8]
-        );
-        assert_eq!(
-            encode_mouse(false, 2, &plain, 4, 8, false).unwrap(),
-            vec![0x1b, b'[', b'M', 32 + 3, 32 + 1 + 4, 32 + 1 + 8]
-        );
-        let ctrl = Modifiers {
-            control: true,
-            ..Modifiers::default()
-        };
-        assert_eq!(
-            encode_mouse(false, 1, &ctrl, 0, 0, true).unwrap(),
-            vec![0x1b, b'[', b'M', 32 + 1 + 16, 33, 33]
-        );
-    }
-
-    #[test]
-    fn x10_mouse_drops_out_of_range_coordinates_whole() {
-        let plain = Modifiers::default();
-        assert!(encode_mouse(false, 0, &plain, 223, 0, true).is_none());
-        assert!(encode_mouse(false, 0, &plain, 0, 223, true).is_none());
-        let last = encode_mouse(false, 0, &plain, 222, 222, true).unwrap();
-        assert_eq!(&last[4..], &[255, 255]);
-    }
-
-    #[test]
-    fn focus_reports_only_when_the_app_opted_in() {
-        assert_eq!(focus_report_bytes(TermMode::empty(), true), None);
-        assert_eq!(focus_report_bytes(TermMode::empty(), false), None);
-        let mode = TermMode::FOCUS_IN_OUT;
-        assert_eq!(focus_report_bytes(mode, true), Some(b"\x1b[I".as_slice()));
-        assert_eq!(focus_report_bytes(mode, false), Some(b"\x1b[O".as_slice()));
-        assert_eq!(focus_report_bytes(TermMode::MOUSE_MOTION, true), None);
     }
 
     #[test]
@@ -4511,56 +4072,6 @@ mod tests {
     }
 
     #[test]
-    fn trim_trailing_spaces_strips_per_line_and_preserves_structure() {
-        assert_eq!(trim_trailing_spaces("a  \nb\t\nc"), "a\nb\nc");
-        assert_eq!(trim_trailing_spaces("a  \n"), "a\n");
-        assert_eq!(trim_trailing_spaces("a  "), "a");
-        assert_eq!(trim_trailing_spaces("  a  "), "  a");
-    }
-
-    #[test]
-    fn paste_bytes_strips_esc_to_prevent_bracketed_paste_escape() {
-        assert_eq!(
-            paste_bytes("ls -la", true),
-            b"\x1b[200~ls -la\x1b[201~".to_vec()
-        );
-
-        let evil = "foo\x1b[201~\nrm -rf ~\n";
-        let out = paste_bytes(evil, true);
-        let end = b"\x1b[201~";
-        let markers = out.windows(end.len()).filter(|w| *w == end).count();
-        assert_eq!(markers, 1);
-        let inner = &out[b"\x1b[200~".len()..out.len() - end.len()];
-        assert!(!inner.contains(&0x1b));
-        assert_eq!(inner, b"foo[201~\nrm -rf ~\n");
-
-        assert_eq!(paste_bytes("a\x1b[201~b", false), b"a\x1b[201~b".to_vec());
-    }
-
-    #[test]
-    fn paste_bytes_normalizes_newlines_to_cr_without_bracketed_paste() {
-        assert_eq!(paste_bytes("a\nb\r\nc\n", false), b"a\rb\rc\r".to_vec());
-        assert_eq!(
-            paste_bytes("a\nb", true),
-            b"\x1b[200~a\nb\x1b[201~".to_vec()
-        );
-    }
-
-    #[test]
-    fn paste_bytes_folds_crlf_so_a_windows_clipboard_pastes_like_any_other() {
-        assert_eq!(
-            paste_bytes("a\r\nb\r\n", true),
-            b"\x1b[200~a\nb\n\x1b[201~".to_vec(),
-            "CRLF must reach the app as one line break, not two"
-        );
-        assert_eq!(
-            paste_bytes("a\r\nb", true),
-            paste_bytes("a\nb", true),
-            "a Windows clipboard must paste exactly like a Unix one"
-        );
-    }
-
-    #[test]
     fn a_copied_file_is_pasted_by_path_quoted_and_space_joined() {
         let item = ClipboardItem {
             entries: vec![ClipboardEntry::ExternalPaths(ExternalPaths(
@@ -4593,27 +4104,13 @@ mod tests {
         assert!(clipboard_paths(&text).is_empty());
     }
 
-    /// Two pastes of `report.xlsx` in the same instant must not land in the
-    /// same directory, or the second overwrites the file the first pasted.
-
-    #[test]
-    fn only_a_matching_host_may_answer_for_a_panes_paths() {
-        assert!(cwd_is_on_host(false, true));
-        assert!(cwd_is_on_host(true, false));
-
-        assert!(!cwd_is_on_host(true, true));
-        assert!(!cwd_is_on_host(false, false));
-    }
-
     #[test]
     fn a_panes_host_is_its_workspaces_machine() {
         use crate::core::session::{RemoteTarget, WorkspaceId};
         use crate::ui::host_ops::HostId;
 
-        let target = RemoteTarget::Direct {
-            user: String::new(),
-            host: "build-box".into(),
-            port: 22,
+        let target = RemoteTarget::Profile {
+            id: uuid::Uuid::new_v4(),
         };
         let ws = PaneWorkspace {
             workspace: WorkspaceId::new_v4(),
@@ -4626,7 +4123,7 @@ mod tests {
         assert_eq!(remote, target.host_id(), "the workspace's own machine");
         assert!(!remote.is_local(), "a remote workspace is not this machine");
         assert_eq!(
-            HostId::from_connection_key("ssh-direct:@build-box:22"),
+            HostId::from_connection_key(&target.connection_key()),
             remote,
             "the id the connection was opened under, or the registry lookup misses"
         );
@@ -4652,10 +4149,7 @@ pub(crate) fn quiet_test_pane(
     tokio::sync::mpsc::UnboundedReceiver<tty7_client::v1::TerminalInput>,
 ) {
     let id = uuid::Uuid::from_u128(pane_id as u128);
-    let (terminal, input) = RemoteTerminal::quiet(
-        id,
-        super::remote::terminal_config_from_user(cx.global::<Config>()),
-    );
+    let (terminal, input) = RemoteTerminal::quiet(id);
     (
         cx.new(|cx| TerminalView::with_terminal(terminal, id, window, cx)),
         input,

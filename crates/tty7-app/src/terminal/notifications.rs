@@ -1,46 +1,117 @@
-use gpui::EntityId;
+use uuid::Uuid;
 
-/// Show a desktop notification.
-///
-/// Naming a `pane` makes the notification clickable where the platform supports
-/// it, so activating it reveals that pane. It is an `EntityId` on purpose: the
-/// tray dispatch identifies leaves by their gpui entity id, and taking a bare
-/// `u64` here is what lets a caller hand over a `pane_id` — a different number,
-/// assigned by the daemon — and get a notification that reveals nothing.
-///
-/// macOS always goes through `macos_notify`, clickable or not. Elsewhere, every
-/// other case (no pane, unsupported platform, Windows toast queue full) falls
-/// back to the plain `notify-rust` path below, which is why
-/// `try_clickable_notification` reports whether it took the job.
-pub(crate) fn notify_desktop_for_pane(title: Option<&str>, body: &str, pane: Option<EntityId>) {
+#[cfg(target_os = "windows")]
+const AUMID: &str = "com.github.tty7";
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub(crate) fn init_notifications() {
+    #[cfg(target_os = "windows")]
+    {
+        if let Err(error) = register_windows_notifications() {
+            log::warn!("Windows notification registration failed: {error}");
+        }
+        crate::core::toast_activator::start();
+    }
+    #[cfg(target_os = "macos")]
+    macos_notify::install_delegate();
+}
+
+#[cfg(target_os = "windows")]
+fn register_windows_notifications() -> std::io::Result<()> {
+    use std::ffi::OsStr;
+
+    use crate::core::toast_activator::TOAST_ACTIVATOR_CLSID;
+
+    let clsid = format!(
+        "{{{}}}",
+        uuid::Uuid::from_u128(TOAST_ACTIVATOR_CLSID.to_u128())
+    );
+    let exe = std::env::current_exe()?;
+    let mut command = std::ffi::OsString::from("\"");
+    command.push(exe);
+    command.push("\" --toast-activated");
+    write_string(
+        &format!(r"Software\Classes\CLSID\{clsid}\LocalServer32"),
+        None,
+        &command,
+    )?;
+    // Direct registration also supports portable executables without a shortcut.
+    // https://github.com/CommunityToolkit/WindowsCommunityToolkit/blob/main/Microsoft.Toolkit.Uwp.Notifications/Toasts/Compat/ToastNotificationManagerCompat.cs
+    let key = format!(r"Software\Classes\AppUserModelId\{AUMID}");
+    write_string(&key, Some("DisplayName"), OsStr::new("tty7"))?;
+    write_string(&key, Some("CustomActivator"), OsStr::new(&clsid))
+}
+
+#[cfg(target_os = "windows")]
+fn write_string(subkey: &str, name: Option<&str>, value: &std::ffi::OsStr) -> std::io::Result<()> {
+    use tty7_common::winstr::wide_z;
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyValueW};
+
+    let subkey = wide_z(subkey);
+    let name = name.map(wide_z);
+    let value = wide_z(value);
+    let bytes = u32::try_from(value.len() * 2)
+        .map_err(|_| std::io::Error::other("notification registration value is too long"))?;
+    // SAFETY: the buffers are NUL-terminated UTF-16 and remain live for the call.
+    let code = unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            name.as_ref().map_or(std::ptr::null(), |name| name.as_ptr()),
+            REG_SZ,
+            value.as_ptr().cast(),
+            bytes,
+        )
+    };
+    if code == ERROR_SUCCESS {
+        Ok(())
+    } else {
+        Err(std::io::Error::from_raw_os_error(code as i32))
+    }
+}
+
+/// Show a desktop notification whose click reveals the terminal pane.
+pub(crate) fn notify_desktop_for_pane(title: Option<&str>, body: &str, pane_id: Uuid) {
     let summary = sanitize_notification_text(title.unwrap_or("tty7"), NOTIFY_TITLE_MAX);
     let body = sanitize_notification_text(body, NOTIFY_BODY_MAX);
 
     #[cfg(target_os = "macos")]
-    {
-        macos_notify::deliver(summary, body, pane.map(|p| p.as_u64()));
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        if let Some(pane) = pane
-            && try_clickable_notification(&summary, &body, pane.as_u64())
-        {
-            return;
-        }
+    macos_notify::deliver(summary, body, pane_id);
 
-        std::thread::spawn(move || {
-            let mut notif = notify_rust::Notification::new();
-            notif.summary(&summary).body(&body);
-            // Without our own AUMID, the Windows backend falls back to
-            // PowerShell's — icon and name included. Only set ours once the
-            // shell has indexed a shortcut carrying it: for an AUMID it does
-            // not know, `show()` reports success and drops the toast, so the
-            // ugly fallback beats the branded one every time we are not sure.
-            #[cfg(target_os = "windows")]
-            if let Some(app_id) = crate::core::aumid::toast_app_id() {
-                notif.app_id(app_id);
+    #[cfg(target_os = "windows")]
+    if let Some(tx) = toast_thread()
+        && tx
+            .send((summary, body, notification_identifier(pane_id)))
+            .is_err()
+    {
+        log::warn!("Windows notification thread stopped");
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let action_label = crate::ui::i18n::t(crate::ui::i18n::L10nKey::TrayShowTty7);
+        crate::core::server::runtime().spawn(async move {
+            match notify_rust::Notification::new()
+                .summary(&summary)
+                .body(&body)
+                .action("default", action_label)
+                .show_async()
+                .await
+            {
+                Ok(notification) => {
+                    notification
+                        .wait_for_action_async(|response| {
+                            if matches!(response, notify_rust::NotificationResponse::Default) {
+                                crate::ui::tray::send_or_queue(
+                                    crate::ui::tray::TrayAction::RevealSession { pane_id },
+                                );
+                            }
+                        })
+                        .await;
+                }
+                Err(error) => log::warn!("failed to show notification: {error}"),
             }
-            let _ = notif.show();
         });
     }
 }
@@ -73,44 +144,21 @@ fn sanitize_notification_text(s: &str, max_chars: usize) -> String {
     out
 }
 
-/// What a click on a notification has to carry back: the pane to reveal.
-///
-/// On macOS it rides in the notification's `identifier`, which is the one
-/// field the center hands back verbatim on activation without a dictionary
-/// round trip. On Windows it is the toast's `launch` attribute, which comes
-/// back as the `invokedArgs` of a COM activation (`core::toast_activator`).
-/// Shape: `tty7-pane-<pid>-<leaf>-<seq>`.
-///
-/// The pid is what makes a stale identifier fail closed. Notifications outlive
-/// the process that sent them, and the center hands a click on one of those to
-/// whatever process now owns the bundle id — a relaunched tty7, or a second
-/// instance running alongside. A leaf id is a gpui entity id, which a fresh
-/// process hands out again in the same order, so without the pid that click
-/// would reveal an unrelated pane. On Windows that is the *only* kind of click
-/// a process COM launched for the purpose can receive. The sequence number
-/// keeps two notifications for the same pane apart — the center treats a
-/// repeated identifier as "replace the earlier one".
+/// The pane UUID survives view rebuilding and application restarts. The suffix
+/// keeps separate notifications for the same pane from replacing each other.
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
-const NOTIFICATION_ID_PREFIX: &str = "tty7-pane-";
-
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
-fn notification_identifier(leaf_id: u64) -> String {
+fn notification_identifier(pane_id: Uuid) -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id();
-    format!("{NOTIFICATION_ID_PREFIX}{pid}-{leaf_id}-{seq}")
+    format!("tty7-pane:{pane_id}:{}:{seq}", std::process::id())
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
-fn leaf_id_in_identifier(identifier: &str) -> Option<u64> {
-    let rest = identifier.strip_prefix(NOTIFICATION_ID_PREFIX)?;
-    let (pid, rest) = rest.split_once('-')?;
-    if pid.parse::<u32>().ok()? != std::process::id() {
-        return None;
-    }
-    let (leaf_id, _seq) = rest.split_once('-')?;
-    leaf_id.parse().ok()
+fn pane_id_in_identifier(identifier: &str) -> Option<Uuid> {
+    let rest = identifier.strip_prefix("tty7-pane:")?;
+    let (pane_id, _) = rest.split_once(':')?;
+    pane_id.parse().ok()
 }
 
 /// macOS notifications, straight to `NSUserNotificationCenter`.
@@ -169,18 +217,20 @@ mod macos_notify {
                 center: &NSUserNotificationCenter,
                 notification: &NSUserNotification,
             ) {
-                if let Some(leaf_id) = notification
+                if let Some(pane_id) = notification
                     .identifier()
-                    .and_then(|id| super::leaf_id_in_identifier(&id.to_string()))
+                    .and_then(|id| super::pane_id_in_identifier(&id.to_string()))
                 {
-                    super::reveal_pane(leaf_id);
+                    crate::ui::tray::send_or_queue(crate::ui::tray::TrayAction::RevealSession {
+                        pane_id,
+                    });
                 }
                 center.removeDeliveredNotification(notification);
             }
         }
     );
 
-    fn install_delegate() {
+    pub(super) fn install_delegate() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
             // Name the delivering application to the center before it is first
@@ -207,17 +257,14 @@ mod macos_notify {
     /// Hands the notification to the center and returns. `deliverNotification:`
     /// is an XPC message, so it goes out on a short-lived thread rather than
     /// from wherever the OSC sequence was parsed — never the UI thread.
-    pub(super) fn deliver(title: String, body: String, leaf_id: Option<u64>) {
+    pub(super) fn deliver(title: String, body: String, pane_id: uuid::Uuid) {
         std::thread::spawn(move || {
             autoreleasepool(|_| {
-                install_delegate();
                 let notification = NSUserNotification::new();
                 notification.setTitle(Some(&NSString::from_str(&title)));
                 notification.setInformativeText(Some(&NSString::from_str(&body)));
-                if let Some(leaf_id) = leaf_id {
-                    let id = super::notification_identifier(leaf_id);
-                    notification.setIdentifier(Some(&NSString::from_str(&id)));
-                }
+                let id = super::notification_identifier(pane_id);
+                notification.setIdentifier(Some(&NSString::from_str(&id)));
                 NSUserNotificationCenter::defaultUserNotificationCenter()
                     .deliverNotification(&notification);
             });
@@ -225,91 +272,38 @@ mod macos_notify {
     }
 }
 
-#[cfg(all(target_os = "windows", not(test)))]
-fn try_clickable_notification(title: &str, body: &str, leaf_id: u64) -> bool {
-    // An AUMID the shell has not indexed makes `Show` report success and drops
-    // the toast on the floor, so without one the notify-rust path — which
-    // deliberately keeps PowerShell's identity rather than lose the toast — is
-    // the only one that shows anything at all.
-    if crate::core::aumid::toast_app_id().is_none() {
-        return false;
-    }
-    let Some(tx) = toast_thread() else {
-        return false;
-    };
-    tx.try_send((
-        title.to_string(),
-        body.to_string(),
-        notification_identifier(leaf_id),
-    ))
-    .is_ok()
-}
-
-/// Title, body, and the `launch` identifier a click hands back.
-#[cfg(all(target_os = "windows", not(test)))]
+#[cfg(target_os = "windows")]
 type ToastRequest = (String, String, String);
 
-/// Toasts are built, shown and kept on one dedicated thread.
-///
-/// A click reaches us two ways. The one that always works is COM activation
-/// (`core::toast_activator`): the shell calls our registered class with the
-/// toast's `launch` string, whether the click lands on the popup or on the
-/// toast in notification history, and whether or not this process is still
-/// the one that sent it. The other is the toast object's own `Activated`
-/// event, which fires only for the popup and only while the object is alive
-/// here — it is kept as the fallback for a shortcut that predates the toast
-/// activator (an all-users install from an older installer, which we cannot
-/// rewrite unelevated). Keeping the objects on a single thread also means the
-/// WinRT objects never cross a thread boundary.
-#[cfg(all(target_os = "windows", not(test)))]
-fn toast_thread() -> Option<&'static std::sync::mpsc::SyncSender<ToastRequest>> {
-    use std::sync::OnceLock;
-    use std::sync::mpsc::sync_channel;
+#[cfg(target_os = "windows")]
+fn toast_thread() -> Option<&'static std::sync::mpsc::Sender<ToastRequest>> {
+    use std::sync::{OnceLock, mpsc};
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 
-    static TX: OnceLock<Option<std::sync::mpsc::SyncSender<ToastRequest>>> = OnceLock::new();
+    static TX: OnceLock<Option<mpsc::Sender<ToastRequest>>> = OnceLock::new();
     TX.get_or_init(|| {
-        let (tx, rx) = sync_channel::<ToastRequest>(32);
+        let (tx, rx) = mpsc::channel::<ToastRequest>();
         std::thread::Builder::new()
             .name("tty7-toasts".into())
-            .spawn(move || toast_loop(rx))
-            .map_err(|e| log::warn!("failed to start the toast thread: {e}"))
+            .spawn(move || {
+                if let Err(error) = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok() {
+                    log::warn!("failed to initialize notification thread: {error}");
+                    return;
+                }
+                while let Ok((title, body, launch)) = rx.recv() {
+                    if let Err(error) = show_windows_toast(&title, &body, &launch) {
+                        log::warn!("failed to show notification: {error}");
+                    }
+                }
+            })
+            .map_err(|error| log::warn!("failed to start notification thread: {error}"))
             .ok()
             .map(|_| tx)
     })
     .as_ref()
 }
 
-#[cfg(all(target_os = "windows", not(test)))]
-fn toast_loop(rx: std::sync::mpsc::Receiver<ToastRequest>) {
-    use std::collections::VecDeque;
-    use windows::UI::Notifications::ToastNotification;
-    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
-
-    // MTA lets the Activated callback run on a thread-pool thread without a
-    // message loop of our own.
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-    }
-
-    // How many recent popups keep their `Activated` fallback. Dropping the
-    // oldest is what bounds the memory here; the popup is long gone by then,
-    // and the COM path does not depend on these objects at all.
-    const MAX_LIVE_TOASTS: usize = 32;
-    let mut live: VecDeque<ToastNotification> = VecDeque::new();
-
-    while let Ok((title, body, launch)) = rx.recv() {
-        if let Some(toast) = show_windows_toast(&title, &body, launch) {
-            if live.len() == MAX_LIVE_TOASTS {
-                live.pop_front();
-            }
-            live.push_back(toast);
-        }
-    }
-}
-
-/// The toast's XML. `launch` is what Windows hands back on a click — as the
-/// `invokedArgs` of a COM activation, and as the `Arguments` of the in-process
-/// `Activated` event.
+/// Windows returns `launch` through the COM notification activation callback.
 #[cfg(any(target_os = "windows", test))]
 fn toast_xml(title: &str, body: &str, launch: &str) -> String {
     format!(
@@ -327,138 +321,23 @@ fn toast_xml(title: &str, body: &str, launch: &str) -> String {
     )
 }
 
-#[cfg(all(target_os = "windows", not(test)))]
-fn show_windows_toast(
-    title: &str,
-    body: &str,
-    launch: String,
-) -> Option<windows::UI::Notifications::ToastNotification> {
-    use windows::Data::Xml::Dom::XmlDocument;
-    use windows::Foundation::TypedEventHandler;
-    use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
-    use windows::core::IInspectable;
-
-    let app_id = crate::core::aumid::toast_app_id()?;
-
-    let xml = toast_xml(title, body, &launch);
-
-    let doc = match XmlDocument::new() {
-        Ok(d) => {
-            if let Err(e) = d.LoadXml(&xml.into()) {
-                log::warn!("failed to load toast xml: {e}");
-                return None;
-            }
-            d
-        }
-        Err(e) => {
-            log::warn!("failed to create toast xml document: {e}");
-            return None;
-        }
-    };
-
-    let toast = match ToastNotification::CreateToastNotification(&doc) {
-        Ok(t) => t,
-        Err(e) => {
-            log::warn!("failed to create toast notification: {e}");
-            return None;
-        }
-    };
-
-    if let Err(e) = toast.Activated(&TypedEventHandler::new(
-        move |_sender: &Option<ToastNotification>, _args: &Option<IInspectable>| {
-            toast_activated(&launch);
-            Ok(())
-        },
-    )) {
-        log::warn!("failed to register toast activated handler: {e}");
-    }
-
-    let notifier = match ToastNotificationManager::CreateToastNotifierWithId(&app_id.into()) {
-        Ok(n) => n,
-        Err(e) => {
-            log::warn!("failed to create toast notifier: {e}");
-            return None;
-        }
-    };
-
-    if let Err(e) = notifier.Show(&toast) {
-        log::warn!("failed to show toast: {e}");
-        return None;
-    }
-
-    Some(toast)
-}
-
-/// What a click on a Windows toast asks for. A pane this process notified
-/// about is revealed; anything else — a toast from an earlier tty7, one
-/// without a pane, a launch string we do not recognize — still brings tty7
-/// forward, which is what the user clicked a tty7 toast for.
-#[cfg(any(target_os = "windows", test))]
-fn toast_click_action(launch: &str) -> crate::ui::tray::TrayAction {
-    use crate::ui::tray::TrayAction;
-    match leaf_id_in_identifier(launch) {
-        Some(leaf_id) => TrayAction::RevealPane { leaf_id },
-        None => TrayAction::ShowWindow,
-    }
-}
-
-/// The last few `launch` strings acted on. A click on the popup can arrive
-/// twice — through COM and through the toast object's `Activated` event — and
-/// must reveal once. Identifiers are unique per toast, so a repeat is that
-/// same click; an empty one (a toast without a pane) is never deduplicated.
-#[cfg(any(target_os = "windows", test))]
-#[derive(Default)]
-struct RecentActivations(std::collections::VecDeque<String>);
-
-#[cfg(any(target_os = "windows", test))]
-impl RecentActivations {
-    const KEEP: usize = 8;
-
-    fn first_time(&mut self, launch: &str) -> bool {
-        if launch.is_empty() {
-            return true;
-        }
-        if self.0.iter().any(|seen| seen == launch) {
-            return false;
-        }
-        if self.0.len() == Self::KEEP {
-            self.0.pop_front();
-        }
-        self.0.push_back(launch.to_string());
-        true
-    }
-}
-
-/// A click on a tty7 toast, from whichever path delivered it. Runs on a COM or
-/// WinRT callback thread, so it only touches the tray channel — queued there
-/// when this process has no dispatch loop yet (a launch COM made to deliver
-/// the click).
 #[cfg(target_os = "windows")]
-#[cfg_attr(test, allow(dead_code))]
+fn show_windows_toast(title: &str, body: &str, launch: &str) -> windows::core::Result<()> {
+    use windows::Data::Xml::Dom::XmlDocument;
+    use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+
+    let doc = XmlDocument::new()?;
+    doc.LoadXml(&toast_xml(title, body, launch).into())?;
+    let toast = ToastNotification::CreateToastNotification(&doc)?;
+    let notifier = ToastNotificationManager::CreateToastNotifierWithId(&AUMID.into())?;
+    notifier.Show(&toast)
+}
+
+#[cfg(target_os = "windows")]
 pub(crate) fn toast_activated(launch: &str) {
-    static RECENT: std::sync::Mutex<RecentActivations> =
-        std::sync::Mutex::new(RecentActivations(std::collections::VecDeque::new()));
-    let first = RECENT
-        .lock()
-        .map(|mut recent| recent.first_time(launch))
-        .unwrap_or(true);
-    if first {
-        crate::ui::tray::send_or_queue(toast_click_action(launch));
+    if let Some(pane_id) = pane_id_in_identifier(launch) {
+        crate::ui::tray::send_or_queue(crate::ui::tray::TrayAction::RevealSession { pane_id });
     }
-}
-
-/// Ask the tray dispatch loop to bring `leaf_id` to the front. Runs on whatever
-/// thread the platform hands the activation to, so it only touches the channel.
-#[cfg(target_os = "macos")]
-fn reveal_pane(leaf_id: u64) {
-    crate::ui::tray::send_or_queue(crate::ui::tray::TrayAction::RevealPane { leaf_id });
-}
-
-#[cfg(not(any(target_os = "macos", all(target_os = "windows", not(test)))))]
-fn try_clickable_notification(_title: &str, _body: &str, _leaf_id: u64) -> bool {
-    // Linux notifications go through notify-rust; click-to-reveal would need a
-    // D-Bus action listener of its own.
-    false
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -476,41 +355,32 @@ mod notification_tests {
 
     #[test]
     fn a_notification_identifier_carries_its_pane_back_out() {
-        let id = notification_identifier(42);
-        assert_eq!(leaf_id_in_identifier(&id), Some(42));
+        let id = notification_identifier(Uuid::from_u128(42));
+        assert_eq!(pane_id_in_identifier(&id), Some(Uuid::from_u128(42)));
     }
 
     #[test]
     fn two_notifications_for_one_pane_do_not_replace_each_other() {
         // The center replaces a delivered notification whose identifier repeats.
-        assert_ne!(notification_identifier(7), notification_identifier(7));
+        assert_ne!(
+            notification_identifier(Uuid::from_u128(7)),
+            notification_identifier(Uuid::from_u128(7))
+        );
     }
 
     #[test]
     fn a_foreign_identifier_reveals_nothing() {
-        let pid = std::process::id();
-        for id in [
-            String::new(),
-            "tty7-pane-".into(),
-            "tty7-pane-x-1".into(),
-            "tty7-pane-42".into(),
-            "other-42-1".into(),
-            format!("tty7-pane-{pid}"),
-            format!("tty7-pane-{pid}-42"),
-            format!("tty7-pane-{pid}-x-1"),
-        ] {
-            assert_eq!(leaf_id_in_identifier(&id), None, "{id:?}");
+        for id in ["", "tty7-pane:", "tty7-pane:invalid:0:0", "other:42:0:0"] {
+            assert_eq!(pane_id_in_identifier(id), None, "{id:?}");
         }
     }
 
     #[test]
-    fn a_notification_from_another_process_reveals_nothing() {
-        // Notifications outlive the process that sent them, and gpui hands out
-        // the same entity ids again in a fresh process. A stale click must not
-        // land on whatever pane holds that id now.
+    fn a_notification_from_another_process_keeps_its_pane() {
+        let pane_id = Uuid::from_u128(42);
         let other_pid = std::process::id().wrapping_add(1);
-        let stale = format!("{NOTIFICATION_ID_PREFIX}{other_pid}-42-0");
-        assert_eq!(leaf_id_in_identifier(&stale), None);
+        let identifier = format!("tty7-pane:{pane_id}:{other_pid}:0");
+        assert_eq!(pane_id_in_identifier(&identifier), Some(pane_id));
     }
 
     #[test]
@@ -543,39 +413,15 @@ mod notification_tests {
     /// COM, as the toast's `launch` string. Without one the pane is lost.
     #[test]
     fn a_toast_carries_its_pane_in_the_launch_attribute() {
-        let xml = toast_xml("title", "body", &notification_identifier(42));
-        assert_eq!(
-            toast_click_action(&launch_attribute(&xml)),
-            crate::ui::tray::TrayAction::RevealPane { leaf_id: 42 }
-        );
-    }
-
-    #[test]
-    fn a_toast_from_another_process_only_shows_the_window() {
-        let other_pid = std::process::id().wrapping_add(1);
-        let stale = format!("{NOTIFICATION_ID_PREFIX}{other_pid}-42-0");
-        let xml = toast_xml("title", "body", &stale);
-        assert_eq!(
-            toast_click_action(&launch_attribute(&xml)),
-            crate::ui::tray::TrayAction::ShowWindow
+        let xml = toast_xml(
+            "title",
+            "body",
+            &notification_identifier(Uuid::from_u128(42)),
         );
         assert_eq!(
-            toast_click_action(""),
-            crate::ui::tray::TrayAction::ShowWindow
+            pane_id_in_identifier(&launch_attribute(&xml)),
+            Some(Uuid::from_u128(42))
         );
-    }
-
-    #[test]
-    fn one_click_delivered_twice_reveals_once() {
-        let mut recent = RecentActivations::default();
-        let a = notification_identifier(1);
-        let b = notification_identifier(1);
-        assert!(recent.first_time(&a));
-        assert!(!recent.first_time(&a));
-        assert!(recent.first_time(&b));
-        // Toasts without a pane all share the empty launch string.
-        assert!(recent.first_time(""));
-        assert!(recent.first_time(""));
     }
 
     /// The real WinRT XML parser must accept the document and hand the launch
@@ -584,7 +430,7 @@ mod notification_tests {
     #[test]
     fn windows_parses_the_toast_and_keeps_its_launch_string() {
         use windows::Data::Xml::Dom::XmlDocument;
-        let id = notification_identifier(7);
+        let id = notification_identifier(Uuid::from_u128(7));
         let doc = XmlDocument::new().expect("XmlDocument");
         doc.LoadXml(&toast_xml("a & <b>", "\"c\" 'd'", &id).into())
             .expect("toast xml parses");

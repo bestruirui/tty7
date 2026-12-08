@@ -16,7 +16,7 @@ val tauriProperties = Properties().apply {
 
 // Signing for debug and release, from keystore.properties beside this project
 // (ignored by git): `storeFile`, `storePassword`, `keyAlias`, `keyPassword`. CI writes it
-// from secrets (.github/workflows/mobile.yml). Without it a release build
+// from secrets (.github/workflows/release.yml). Without it a release build
 // comes out unsigned, and a debug build uses the machine's debug key.
 val keystoreProperties = Properties().apply {
     val propFile = rootProject.file("keystore.properties")
@@ -29,6 +29,7 @@ android {
     compileSdk = 37
     namespace = "dev.tty7.mobile"
     defaultConfig {
+        manifestPlaceholders["appLabel"] = "@string/app_name"
         manifestPlaceholders["usesCleartextTraffic"] = "false"
         applicationId = "dev.tty7.mobile"
         minSdk = 24
@@ -48,7 +49,9 @@ android {
     }
     buildTypes {
         getByName("debug") {
+            applicationIdSuffix = ".dev"
             signingConfigs.findByName("release")?.let { signingConfig = it }
+            manifestPlaceholders["appLabel"] = "tty7 Dev"
             manifestPlaceholders["usesCleartextTraffic"] = "true"
             isDebuggable = true
             isJniDebuggable = true

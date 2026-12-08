@@ -325,26 +325,25 @@ impl Tty7App {
         }
     }
 
-    pub(crate) fn default_shell_label(&self) -> String {
-        // ShellInventory maps configured programs to their displayed labels,
-        // including friendly Windows names that differ from the executable.
-        self.shells.default_name.clone().unwrap_or_default()
+    pub(crate) fn default_shell(&self) -> Option<&tty7_client::v1::ShellInfo> {
+        self.shells.iter().find(|shell| shell.is_default)
     }
 
     pub(crate) fn refresh_shells(&mut self, cx: &mut Context<Self>) {
         let host_id = self.spawn_host(cx);
         if self.shells_host != host_id {
             self.server_config = None;
+            self.shells.clear();
             self.installed_agents.clear();
         }
         self.shells_host = host_id;
         let Some(host) = crate::ui::host_registry::HostRegistry::lookup(cx, host_id) else {
-            self.shells = Default::default();
+            self.shells.clear();
             cx.notify();
             return;
         };
         let requested_client = host.client.clone();
-        self.server_config = host.state.read().unwrap().config.clone();
+        self.server_config = host.state.read().unwrap().settings.clone();
         let out = crate::core::server::runtime().spawn(async move { host.shell_inventory().await });
         cx.spawn(async move |this, cx| {
             let out = out.await;
@@ -362,12 +361,12 @@ impl Tty7App {
                             .map(|agent| agent.try_into().unwrap())
                             .collect();
                         app.shells = shells;
+                        if app.active_settings().is_some() {
+                            app.refresh_settings_controls(L10nKey::SettingsProgram, window, cx);
+                            app.refresh_settings_controls(L10nKey::SettingsCustomPath, window, cx);
+                        }
                     }
                     result => log::warn!("shell query failed: {result:?}"),
-                }
-                if app.active_settings().is_some() {
-                    app.refresh_settings_controls(L10nKey::SettingsProgram, window, cx);
-                    app.refresh_settings_controls(L10nKey::SettingsCustomPath, window, cx);
                 }
                 cx.notify();
             });
@@ -543,9 +542,7 @@ impl Tty7App {
                     },
                 );
                 crate::ui::host_registry::HostRegistry::insert(cx, connected.host);
-                let listing: Vec<(WorkspaceId, String)> =
-                    rows.iter().map(|r| (r.id, r.name.clone())).collect();
-                WorkspaceStore::sync_remote(cx, &choice.target, &listing);
+                WorkspaceStore::sync_remote(cx, &choice.target, &rows);
                 self.connect = None;
                 // A create that was waiting on this link (the switcher's form,
                 // asked of a machine that was not connected yet) can now run:
@@ -946,7 +943,7 @@ impl Tty7App {
         .detach();
     }
 
-    fn watch_for_remote_operation(
+    pub(crate) fn watch_for_remote_operation(
         &self,
         host: HostId,
         running: Arc<std::sync::atomic::AtomicBool>,
@@ -1026,7 +1023,7 @@ pub(crate) fn pane_workspace_for(
     let host = WorkspaceStore::remote_ref(cx, workspace)?;
     let spec = remote_connect::public_spec_for(&host.target, cx)
         .ok()
-        .map(|spec| Box::new(spec.without_secrets()));
+        .map(Box::new);
     // The workspace's own name where it has one, the machine's otherwise —
     // what the pane's tab falls back to when nothing has titled it, and what
     // a dead link's "— disconnected" suffix hangs off.
@@ -1184,7 +1181,6 @@ impl RemoteLinks {
                                             cx,
                                             connected.host,
                                         );
-                                        crate::ui::tree_sync::on_state(cx, id, true);
                                     }
                                     result => {
                                         let error = match result {
@@ -1333,12 +1329,9 @@ pub(crate) fn relink_panes(cx: &mut gpui::App, host: HostId) {
                 view.terminal.size()
             });
             let route = route.clone();
-            let config = crate::terminal::remote::terminal_config_from_user(
-                cx.global::<crate::core::config::Config>(),
-            );
             let client = (*connection.client).clone();
             let result = crate::core::server::runtime().spawn(async move {
-                crate::terminal::RemoteTerminal::attach_on(client, &route, size, pane, config).await
+                crate::terminal::RemoteTerminal::attach_on(client, &route, size, pane).await
             });
             cx.spawn(async move |cx| {
                 let result = result.await;
@@ -1409,14 +1402,14 @@ fn retract_abandoned_sheets(cx: &mut gpui::App) {
     if !cx.has_global::<crate::ui::windows::WindowRegistry>() {
         return;
     }
-    for (workspace, app) in crate::ui::windows::WindowRegistry::open_windows(cx) {
+    for (_, app) in crate::ui::windows::WindowRegistry::open_windows(cx) {
         let Some(app) = app.upgrade() else {
             continue;
         };
         if !app.read(cx).routed_auth_abandoned() {
             continue;
         }
-        let Some(handle) = crate::ui::windows::WindowRegistry::window_for(cx, workspace) else {
+        let Some(handle) = app.read(cx).ssh_prompt.window else {
             continue;
         };
         let _ = handle.update(cx, |_, window, cx| {
@@ -1434,21 +1427,47 @@ pub(crate) enum SheetOutcome {
 fn raise_auth_sheet(cx: &mut gpui::App, pending: remote_connect::PendingAuth) -> SheetOutcome {
     let host = pending.host;
     let windows = crate::ui::windows::WindowRegistry::open_windows(cx);
-    let target = windows.iter().find(|(_, app)| {
-        app.upgrade().is_some_and(|app| {
-            matches!(&app.read(cx).connect, Some(ConnectFlow::Connecting { choice }) if choice.target.host_id() == host)
+    let target = windows.iter()
+        .find(|(_, app)| {
+            app.upgrade().is_some_and(|app| {
+                app.read(cx).ssh_test.as_ref().is_some_and(|test| {
+                    test.result.is_none()
+                        && (RemoteTarget::Profile { id: test.profile }).host_id() == host
+                })
+            })
         })
-    }).or_else(|| windows.iter().find(|(workspace, _)| {
-        WorkspaceStore::remote_ref(cx, *workspace).is_some_and(|remote| remote.host_id() == host)
-    }));
+        .or_else(|| {
+            windows.iter().find(|(_, app)| {
+                app.upgrade().is_some_and(|app| {
+                    matches!(&app.read(cx).connect, Some(ConnectFlow::Connecting { choice }) if choice.target.host_id() == host)
+                })
+            })
+        })
+        .or_else(|| {
+            windows.iter().find(|(workspace, _)| {
+                WorkspaceStore::remote_ref(cx, *workspace).is_some_and(|remote| remote.host_id() == host)
+            })
+        });
     let Some((workspace, app)) = target else {
-        return SheetOutcome::GiveBack(pending);
-    };
-    let Some(handle) = crate::ui::windows::WindowRegistry::window_for(cx, *workspace) else {
         return SheetOutcome::GiveBack(pending);
     };
     let Some(app) = app.upgrade() else {
         return SheetOutcome::GiveBack(pending);
+    };
+    let handle = match app.read(cx).ssh_test.as_ref() {
+        Some(test)
+            if test.result.is_none()
+                && (RemoteTarget::Profile { id: test.profile }).host_id() == host =>
+        {
+            test.window
+        }
+        _ => {
+            let Some(handle) = crate::ui::windows::WindowRegistry::window_for(cx, *workspace)
+            else {
+                return SheetOutcome::GiveBack(pending);
+            };
+            handle
+        }
     };
     handle
         .update(cx, move |_, window, cx| {

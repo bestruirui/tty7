@@ -32,7 +32,7 @@ clap = { version = "4", features = ["derive"] }
 
 # Column alignment in the tables. Byte length is not display width: a CJK
 # workspace name or cwd is two columns per char, and padding by len() puts
-# every column after it out of line. Already in the tree via alacritty.
+# every column after it out of line.
 unicode-width = "0.2"
 
 # The VT parser behind `capture --plain`. A pane's replay is a byte stream, and
@@ -41,7 +41,7 @@ unicode-width = "0.2"
 # meant "overwrite this line", or which cell a wide char and its spacer share.
 # The same crate the GUI renders with, at the same rev, so the two agree about
 # what a pane says.
-alacritty_terminal.workspace = true
+tty7-ghostty = { path = "../tty7-ghostty" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

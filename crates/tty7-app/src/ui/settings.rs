@@ -4,7 +4,7 @@ use gpui::component::color_picker::{ColorPicker, ColorPickerState};
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::component::link::Link;
 use gpui::component::notification::{Notification, NotificationType};
-use gpui::component::{Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui::component::{Icon, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui::{
     AnyElement, App, Background, Context, Div, ElementId, Entity, Focusable as _, FontWeight,
     KeyDownEvent, MouseButton, SharedString, Stateful, Subscription, Window, div, prelude::*, px,
@@ -12,12 +12,12 @@ use gpui::{
 };
 use std::cell::{Cell, RefCell};
 
+use tty7_client::v1::CursorShape;
 use uuid::Uuid;
 
 use crate::core::config::{
-    BellMode, Config, ConfirmClose, CursorStyle, MouseRightClick, MouseZoomModifier,
-    NewTabPosition, NotifyMode, PromptCursorStyle, UI_FONT_SIZE_DEFAULT, UpdateChannel,
-    WindowBackdrop,
+    BellMode, Config, ConfirmClose, MouseRightClick, MouseZoomModifier, NewTabPosition, NotifyMode,
+    UI_FONT_SIZE_DEFAULT, WindowBackdrop,
 };
 use crate::core::keychain::{
     CredentialRef, CredentialStore as _, OsCredentialStore, key_account_from_contents,
@@ -121,7 +121,7 @@ const NOTIFY_THRESHOLD_LABELS: [&str; 4] = ["5s", "10s", "30s", "1m"];
 /// for the trailing cell that names it.
 ///
 /// The match is exact on purpose. Matching a *range* is what made
-/// `scrollback_limit: 5000` light up "10,000" and `notify_threshold_secs: 20`
+/// `max_scrollback_lines: 5000` light up "10,000" and `notify_threshold_secs: 20`
 /// light up "30s", with no digits anywhere on the row to correct the
 /// impression, and clicking the cell that was wrongly lit overwrote the real
 /// value with the bucket's (#550).
@@ -259,16 +259,16 @@ impl SettingsSection {
         }
     }
 
-    fn icon_path(self) -> &'static str {
+    fn icon(self) -> gpui::assets::IconName {
         match self {
-            Self::General => "icons/settings/general.svg",
-            Self::Appearance => "icons/settings/appearance.svg",
-            Self::Terminal => "icons/settings/terminal.svg",
-            Self::KeyboardMouse | Self::Keybindings => "icons/settings/keyboard.svg",
-            Self::Ssh => "icons/settings/ssh.svg",
-            Self::Mobile => "icons/settings/mobile.svg",
-            Self::Agents => "icons/settings/integrations.svg",
-            Self::About => "icons/settings/about.svg",
+            Self::General => gpui::assets::IconName::SlidersHorizontal,
+            Self::Appearance => gpui::assets::IconName::Palette,
+            Self::Terminal => gpui::assets::IconName::Terminal,
+            Self::KeyboardMouse | Self::Keybindings => gpui::assets::IconName::Keyboard,
+            Self::Ssh => gpui::assets::IconName::Globe,
+            Self::Mobile => gpui::assets::IconName::Smartphone,
+            Self::Agents => gpui::assets::IconName::Plug,
+            Self::About => gpui::assets::IconName::Info,
         }
     }
 
@@ -291,642 +291,510 @@ struct SearchEntry {
     section: SettingsSection,
     title: L10nKey,
     keywords: L10nKey,
+    config_key: &'static str,
+    description: Option<L10nKey>,
+    aliases: &'static str,
 }
 
 use crate::core::update::{localized_update_install_hint, localized_update_phase};
 
-fn settings_search_entries() -> &'static [SearchEntry] {
-    use L10nKey::*;
-    use SettingsSection::*;
-    &[
-        SearchEntry {
-            section: Appearance,
-            title: SettingsUiFontSize,
-            keywords: SettingsSearchFontSizeKeywords,
+// Entry attributes control search visibility; reset attributes control setter availability.
+macro_rules! settings_catalog {
+    (
+        |$cfg:ident, $defaults:ident, $server:ident, $app:ident, $window:ident, $cx:ident|
+        $(
+            $(#[$attr:meta])*
+            $title:ident => $section:ident, $keywords:ident {
+                $(key: $key:literal,)?
+                $(description: $description:ident,)?
+                $(aliases: $aliases:literal,)?
+                $(modified: $modified:expr,)?
+                $($(#[$reset_attr:meta])* reset: $reset:expr,)?
+            }
+        )*
+    ) => {
+        fn settings_search_entries() -> &'static [SearchEntry] {
+            &[
+                $(
+                    $(#[$attr])*
+                    SearchEntry {
+                        section: SettingsSection::$section,
+                        title: L10nKey::$title,
+                        keywords: L10nKey::$keywords,
+                        config_key: concat!($($key)?),
+                        description: settings_catalog!(@description $($description)?),
+                        aliases: concat!($($aliases)?),
+                    },
+                )*
+            ]
+        }
+
+        impl SearchEntry {
+            fn modified(&self, $cfg: &Config, $server: Option<&tty7_client::v1::ServerSettings>) -> bool {
+                let $defaults = Config::default();
+                match self.title {
+                    $($(L10nKey::$title => $modified,)?)*
+                    _ => false,
+                }
+            }
+        }
+
+        impl Tty7App {
+            pub(crate) fn reset_settings_value(
+                &mut self,
+                title: L10nKey,
+                $window: &mut Window,
+                $cx: &mut Context<Self>,
+            ) {
+                let $defaults = Config::default();
+                let $app = self;
+                match title {
+                    $($(
+                        $(#[$reset_attr])*
+                        L10nKey::$title => $reset,
+                    )?)*
+                    _ => return,
+                }
+                $app.refresh_settings_controls(title, $window, $cx);
+            }
+        }
+    };
+    (@description $key:ident) => { Some(L10nKey::$key) };
+    (@description) => { None };
+}
+
+settings_catalog! {
+    |cfg, defaults, server, app, window, cx|
+    SettingsUiFontSize => Appearance, SettingsSearchFontSizeKeywords {
+        key: "ui_font_size",
+        description: SettingsUiFontSizeDesc,
+        modified: cfg.ui_font_size != defaults.ui_font_size,
+        reset: app.reset_ui_font_size(cx),
+    }
+    SettingsMouseZoom => KeyboardMouse, SettingsSearchScrollSpeedKeywords {
+        key: "mouse_zoom_modifier",
+        description: SettingsMouseZoomDesc,
+        aliases: "zoom modifier scroll wheel 缩放 滚轮 修饰键 ズーム",
+        modified: cfg.mouse_zoom_modifier != defaults.mouse_zoom_modifier,
+        reset: app.set_mouse_zoom_modifier(defaults.mouse_zoom_modifier, cx),
+    }
+    SettingsCustomPath => Terminal, SettingsSearchStartInKeywords {
+        key: "working_directory.path",
+        description: SettingsCustomPathDesc,
+        modified: server
+            .is_some_and(|config| !config.working_directory.as_ref().unwrap().path.is_empty()),
+        reset: app.update_server_config(cx, |cfg| {
+            cfg.working_directory.as_mut().unwrap().path.clear()
+        }),
+    }
+    #[cfg(target_os = "macos")]
+    SettingsDefaultTerminal => General, SettingsSearchAboutKeywords {
+        description: SettingsDefaultTerminalDesc,
+    }
+    SettingsServer => About, SettingsSearchAboutKeywords {
+        description: SettingsServerDesc,
+        aliases: "daemon server background service 后台 服务",
+    }
+    SettingsLanguage => General, SettingsSearchLanguageKeywords {
+        key: "gui_language",
+        description: SettingsLanguageDesc,
+        modified: cfg.gui_language != defaults.gui_language,
+        reset: app.set_gui_language(
+            Self::normalize_gui_language(&defaults.gui_language),
+            window,
+            cx,
+        ),
+    }
+    SettingsThemeIntroTitle => Appearance, SettingsSearchThemeKeywords {
+        key: "theme_preset",
+        modified: {
+            cfg.theme_preset != defaults.theme_preset
+                || cfg.theme_preset_light != defaults.theme_preset_light
+                || cfg.theme_preset_dark != defaults.theme_preset_dark
         },
-        SearchEntry {
-            section: KeyboardMouse,
-            title: SettingsMouseZoom,
-            keywords: SettingsSearchScrollSpeedKeywords,
+    }
+    SettingsSyncWithSystem => Appearance, SettingsSearchSyncWithSystemKeywords {
+        key: "theme_follow_system",
+        description: SettingsSyncWithSystemDesc,
+        modified: cfg.theme_follow_system != defaults.theme_follow_system,
+        reset: app.set_theme_follow_system(defaults.theme_follow_system, window, cx),
+    }
+    SettingsLegiblePalette => Appearance, SettingsSearchLegiblePaletteKeywords {
+        key: "theme_legible_palette",
+        description: SettingsLegiblePaletteDesc,
+        modified: cfg.theme_legible_palette != defaults.theme_legible_palette,
+        reset: app.set_theme_legible_palette(defaults.theme_legible_palette, window, cx),
+    }
+    SettingsCustomThemes => Appearance, SettingsSearchCustomThemesKeywords {}
+    SettingsOpacity => Appearance, SettingsSearchOpacityKeywords {
+        key: "window_opacity",
+        description: SettingsOpacityDesc,
+        modified: cfg.window_opacity != defaults.window_opacity,
+        reset: {
+            app.update_config(cx, |cfg| cfg.window_opacity = None);
+            crate::ui::theme::apply_theme(Some(window), cx);
         },
-        SearchEntry {
-            section: Terminal,
-            title: SettingsCustomPath,
-            keywords: SettingsSearchStartInKeywords,
+    }
+    SettingsBlur => Appearance, SettingsSearchBlurKeywords {
+        key: "window_blur",
+        description: SettingsBlurDesc,
+        modified: cfg.window_blur != defaults.window_blur,
+        reset: {
+            app.update_config(cx, |cfg| cfg.window_blur = None);
+            crate::ui::theme::apply_theme(Some(window), cx);
         },
-        #[cfg(target_os = "macos")]
-        SearchEntry {
-            section: General,
-            title: SettingsDefaultTerminal,
-            keywords: SettingsSearchAboutKeywords,
-        },
-        SearchEntry {
-            section: About,
-            title: SettingsServer,
-            keywords: SettingsSearchAboutKeywords,
-        },
-        SearchEntry {
-            section: General,
-            title: SettingsLanguage,
-            keywords: SettingsSearchLanguageKeywords,
-        },
-        SearchEntry {
-            section: Appearance,
-            title: SettingsThemeIntroTitle,
-            keywords: SettingsSearchThemeKeywords,
-        },
-        SearchEntry {
-            section: Appearance,
-            title: SettingsSyncWithSystem,
-            keywords: SettingsSearchSyncWithSystemKeywords,
-        },
-        SearchEntry {
-            section: Appearance,
-            title: SettingsLegiblePalette,
-            keywords: SettingsSearchLegiblePaletteKeywords,
-        },
-        SearchEntry {
-            section: Appearance,
-            title: SettingsCustomThemes,
-            keywords: SettingsSearchCustomThemesKeywords,
-        },
-        SearchEntry {
-            section: Appearance,
-            title: SettingsOpacity,
-            keywords: SettingsSearchOpacityKeywords,
-        },
-        SearchEntry {
-            section: Appearance,
-            title: SettingsBlur,
-            keywords: SettingsSearchBlurKeywords,
-        },
+    }
+    #[cfg(target_os = "windows")]
+    SettingsBackdrop => Appearance, SettingsSearchBackdropKeywords {
+        key: "window_backdrop",
+        description: SettingsBackdropDesc,
+        modified: cfg.window_backdrop != defaults.window_backdrop,
         #[cfg(target_os = "windows")]
-        SearchEntry {
-            section: Appearance,
-            title: SettingsBackdrop,
-            keywords: SettingsSearchBackdropKeywords,
-        },
-        SearchEntry {
-            section: Appearance,
-            title: SettingsDimInactivePanes,
-            keywords: SettingsSearchDimInactivePanesKeywords,
-        },
-        SearchEntry {
-            section: Appearance,
-            title: SettingsAutoHideTitlebarButtons,
-            keywords: SettingsSearchAutoHideTitlebarButtonsKeywords,
-        },
-        SearchEntry {
-            section: Appearance,
-            title: SettingsShowContentTitle,
-            keywords: SettingsSearchShowContentTitleKeywords,
-        },
-        SearchEntry {
-            section: Appearance,
-            title: SettingsFontSize,
-            keywords: SettingsSearchFontSizeKeywords,
-        },
-        SearchEntry {
-            section: Appearance,
-            title: SettingsUiFontFamily,
-            keywords: SettingsSearchUiFontFamilyKeywords,
-        },
-        SearchEntry {
-            section: Appearance,
-            title: SettingsLineHeight,
-            keywords: SettingsSearchLineHeightKeywords,
-        },
-        SearchEntry {
-            section: Appearance,
-            title: SettingsFontFamily,
-            keywords: SettingsSearchFontFamilyKeywords,
-        },
-        SearchEntry {
-            section: Appearance,
-            title: SettingsBoldFont,
-            keywords: SettingsSearchBoldFontKeywords,
-        },
-        SearchEntry {
-            section: Appearance,
-            title: SettingsItalicFont,
-            keywords: SettingsSearchItalicFontKeywords,
-        },
-        SearchEntry {
-            section: Appearance,
-            title: SettingsFontLigatures,
-            keywords: SettingsSearchFontLigaturesKeywords,
-        },
-        #[cfg(target_os = "macos")]
-        SearchEntry {
-            section: Appearance,
-            title: SettingsFontThicken,
-            keywords: SettingsSearchFontThickenKeywords,
-        },
-        SearchEntry {
-            section: Appearance,
-            title: SettingsCursorShape,
-            keywords: SettingsSearchCursorShapeKeywords,
-        },
-        SearchEntry {
-            section: Appearance,
-            title: SettingsPromptCursorShape,
-            keywords: SettingsSearchPromptCursorShapeKeywords,
-        },
-        SearchEntry {
-            section: Appearance,
-            title: SettingsCursorBlink,
-            keywords: SettingsSearchCursorBlinkKeywords,
-        },
-        SearchEntry {
-            section: Appearance,
-            title: SettingsAnsiColors,
-            keywords: SettingsSearchAnsiColorsKeywords,
-        },
-        SearchEntry {
-            section: Appearance,
-            title: SettingsBackgroundImage,
-            keywords: SettingsSearchBackgroundImageKeywords,
-        },
-        SearchEntry {
-            section: Appearance,
-            title: SettingsImageOpacity,
-            keywords: SettingsSearchImageOpacityKeywords,
-        },
-        SearchEntry {
-            section: Terminal,
-            title: SettingsProgram,
-            keywords: SettingsSearchProgramKeywords,
-        },
-        SearchEntry {
-            section: Terminal,
-            title: SettingsArguments,
-            keywords: SettingsSearchArgumentsKeywords,
-        },
-        SearchEntry {
-            section: Terminal,
-            title: SettingsStartIn,
-            keywords: SettingsSearchStartInKeywords,
-        },
-        SearchEntry {
-            section: Terminal,
-            title: SettingsScrollback,
-            keywords: SettingsSearchScrollbackKeywords,
-        },
-        SearchEntry {
-            section: Terminal,
-            title: SettingsScrollSpeed,
-            keywords: SettingsSearchScrollSpeedKeywords,
-        },
-        SearchEntry {
-            section: Terminal,
-            title: SettingsSmoothScroll,
-            keywords: SettingsSearchSmoothScrollKeywords,
-        },
-        SearchEntry {
-            section: KeyboardMouse,
-            title: SettingsFocusFollowsMouse,
-            keywords: SettingsSearchFocusFollowsMouseKeywords,
-        },
-        SearchEntry {
-            section: KeyboardMouse,
-            title: SettingsHideMouseWhileTyping,
-            keywords: SettingsSearchHideMouseWhileTypingKeywords,
-        },
-        SearchEntry {
-            section: KeyboardMouse,
-            title: SettingsReportMouseToApps,
-            keywords: SettingsSearchReportMouseToAppsKeywords,
-        },
-        SearchEntry {
-            section: KeyboardMouse,
-            title: SettingsMouseRightClick,
-            keywords: SettingsMouseRightClickDesc,
-        },
-        SearchEntry {
-            section: Terminal,
-            title: SettingsTerminalBell,
-            keywords: SettingsSearchTerminalBellKeywords,
-        },
-        SearchEntry {
-            section: Terminal,
-            title: DetectUrls,
-            keywords: SettingsSearchDetectUrlsKeywords,
-        },
-        SearchEntry {
-            section: Terminal,
-            title: ForwardSshLoopbackLinks,
-            keywords: SettingsSearchForwardSshLoopbackLinksKeywords,
-        },
-        #[cfg(target_os = "macos")]
-        SearchEntry {
-            section: KeyboardMouse,
-            title: SettingsOptionAsMeta,
-            keywords: SettingsSearchOptionAsMetaKeywords,
-        },
-        SearchEntry {
-            section: KeyboardMouse,
-            title: SettingsSmartSelection,
-            keywords: SettingsSearchSmartSelectionKeywords,
-        },
-        SearchEntry {
-            section: KeyboardMouse,
-            title: SettingsCopyOnSelect,
-            keywords: SettingsSearchCopyOnSelectKeywords,
-        },
-        SearchEntry {
-            section: KeyboardMouse,
-            title: SettingsTrimTrailingSpaces,
-            keywords: SettingsSearchTrimTrailingSpacesKeywords,
-        },
-        SearchEntry {
-            section: KeyboardMouse,
-            title: SettingsCopyJoinWrapped,
-            keywords: SettingsSearchCopyJoinWrappedKeywords,
-        },
-        SearchEntry {
-            section: Ssh,
-            title: SettingsHosts,
-            keywords: SettingsSearchHostsKeywords,
-        },
-        SearchEntry {
-            section: Ssh,
-            title: SettingsVerifyHostKeys,
-            keywords: SettingsSearchVerifyHostKeysKeywords,
-        },
-        SearchEntry {
-            section: Ssh,
-            title: WarnBeforeClosing,
-            keywords: SettingsSearchWarnBeforeClosingKeywords,
-        },
-        SearchEntry {
-            section: Agents,
-            title: SettingsAgentClaudeCode,
-            keywords: SettingsSearchClaudeCodeKeywords,
-        },
-        SearchEntry {
-            section: Agents,
-            title: SettingsAgentCodex,
-            keywords: SettingsSearchCodexKeywords,
-        },
-        SearchEntry {
-            section: Agents,
-            title: SettingsAgentTraeCode,
-            keywords: SettingsSearchTraeCodeKeywords,
-        },
-        SearchEntry {
-            section: Agents,
-            title: SettingsAgentCopilotCli,
-            keywords: SettingsSearchCopilotCliKeywords,
-        },
-        SearchEntry {
-            section: Agents,
-            title: SettingsAgentOpencode,
-            keywords: SettingsSearchOpencodeKeywords,
-        },
-        SearchEntry {
-            section: Agents,
-            title: SettingsAgentPi,
-            keywords: SettingsSearchPiKeywords,
-        },
-        SearchEntry {
-            section: Agents,
-            title: SettingsAgentGrokBuild,
-            keywords: SettingsSearchGrokBuildKeywords,
-        },
-        SearchEntry {
-            section: Agents,
-            title: SettingsAgentOhMyPi,
-            keywords: SettingsSearchOhMyPiKeywords,
-        },
-        SearchEntry {
-            section: Agents,
-            title: SettingsAgentGemini,
-            keywords: SettingsSearchGeminiKeywords,
-        },
-        SearchEntry {
-            section: Agents,
-            title: SettingsAgentDroid,
-            keywords: SettingsSearchDroidKeywords,
-        },
-        SearchEntry {
-            section: Agents,
-            title: SettingsAgentQwenCode,
-            keywords: SettingsSearchQwenCodeKeywords,
-        },
-        SearchEntry {
-            section: Agents,
-            title: SettingsAgentGoose,
-            keywords: SettingsSearchGooseKeywords,
-        },
-        SearchEntry {
-            section: Agents,
-            title: SettingsAgentKimiCode,
-            keywords: SettingsSearchKimiCodeKeywords,
-        },
-        SearchEntry {
-            section: Agents,
-            title: SettingsAgentQoderCLI,
-            keywords: SettingsSearchQoderCLIKeywords,
-        },
-        SearchEntry {
-            section: Agents,
-            title: SettingsAgentQoderCn,
-            keywords: SettingsSearchQoderCnKeywords,
-        },
-        SearchEntry {
-            section: Agents,
-            title: SettingsAgentCrush,
-            keywords: SettingsSearchCrushKeywords,
-        },
-        SearchEntry {
-            section: Agents,
-            title: SettingsAgentCodeBuddy,
-            keywords: SettingsSearchCodeBuddyKeywords,
-        },
-        SearchEntry {
-            section: Agents,
-            title: SettingsAgentCursorCli,
-            keywords: SettingsSearchCursorCliKeywords,
-        },
-        SearchEntry {
-            section: Agents,
-            title: SettingsAgentPrimeAgent,
-            keywords: SettingsSearchPrimeAgentKeywords,
-        },
-        SearchEntry {
-            section: Agents,
-            title: SettingsAgentAntigravity,
-            keywords: SettingsSearchAntigravityKeywords,
-        },
-        SearchEntry {
-            section: Agents,
-            title: SettingsAgentEmpryo,
-            keywords: SettingsSearchEmpryoKeywords,
-        },
-        SearchEntry {
-            section: Agents,
-            title: SettingsAgentJcode,
-            keywords: SettingsSearchJcodeKeywords,
-        },
-        SearchEntry {
-            section: Agents,
-            title: SettingsAgentMuse,
-            keywords: SettingsSearchMuseKeywords,
-        },
-        SearchEntry {
-            section: General,
-            title: SettingsStartupWindow,
-            keywords: SettingsSearchStartupWindowKeywords,
-        },
-        SearchEntry {
-            section: General,
-            title: SettingsRememberWindowSize,
-            keywords: SettingsSearchRememberWindowSizeKeywords,
-        },
-        SearchEntry {
-            section: General,
-            title: SettingsRestoreLastLayout,
-            keywords: SettingsSearchRestoreLastLayoutKeywords,
-        },
-        SearchEntry {
-            section: General,
-            title: SettingsShowTrayIcon,
-            keywords: SettingsSearchShowTrayIconKeywords,
-        },
-        SearchEntry {
-            section: General,
-            title: SettingsNewTabPosition,
-            keywords: SettingsSearchNewTabPositionKeywords,
-        },
-        SearchEntry {
-            section: General,
-            title: SettingsConfirmClose,
-            keywords: SettingsSearchConfirmCloseKeywords,
-        },
-        SearchEntry {
-            section: General,
-            title: SettingsSidebarGrouping,
-            keywords: SettingsSearchSidebarGroupingKeywords,
-        },
-        SearchEntry {
-            section: General,
-            title: SettingsNotifyOnCommandFinish,
-            keywords: SettingsSearchNotifyOnCommandFinishKeywords,
-        },
-        SearchEntry {
-            section: General,
-            title: SettingsNotifyThreshold,
-            keywords: SettingsSearchNotifyThresholdKeywords,
-        },
-        SearchEntry {
-            section: KeyboardMouse,
-            title: SettingsSearchKeybindingsTitle,
-            keywords: SettingsSearchKeybindingsKeywords,
-        },
-        SearchEntry {
-            section: About,
-            title: SettingsNavAbout,
-            keywords: SettingsSearchAboutKeywords,
-        },
-        SearchEntry {
-            section: About,
-            title: SettingsAppHttpProxy,
-            keywords: SettingsSearchAppHttpProxyKeywords,
-        },
-        SearchEntry {
-            section: About,
-            title: SettingsUpdateChannel,
-            keywords: SettingsSearchUpdateChannelKeywords,
-        },
-        SearchEntry {
-            section: About,
-            title: SettingsCheckUpdatesOnLaunch,
-            keywords: SettingsSearchCheckUpdatesOnLaunchKeywords,
-        },
-        SearchEntry {
-            section: About,
-            title: SettingsAutoDownload,
-            keywords: SettingsSearchAutoDownloadKeywords,
-        },
-        SearchEntry {
-            section: Agents,
-            title: SettingsInstallCliOnPath,
-            keywords: SettingsSearchCommandLineToolKeywords,
-        },
-        SearchEntry {
-            section: Mobile,
-            title: SettingsMobileAccess,
-            keywords: SettingsSearchMobileKeywords,
-        },
-        SearchEntry {
-            section: Mobile,
-            title: SettingsMobilePair,
-            keywords: SettingsSearchMobileKeywords,
-        },
-    ]
+        reset: app.set_window_backdrop(defaults.window_backdrop, window, cx),
+    }
+    SettingsDimInactivePanes => Appearance, SettingsSearchDimInactivePanesKeywords {
+        key: "dim_inactive_panes",
+        description: SettingsDimInactivePanesDesc,
+        modified: cfg.dim_inactive_panes != defaults.dim_inactive_panes,
+        reset: app.set_dim_inactive_panes(defaults.dim_inactive_panes, cx),
+    }
+    SettingsAutoHideTitlebarButtons => Appearance, SettingsSearchAutoHideTitlebarButtonsKeywords {
+        key: "auto_hide_titlebar_buttons",
+        description: SettingsAutoHideTitlebarButtonsDesc,
+        modified: cfg.auto_hide_titlebar_buttons != defaults.auto_hide_titlebar_buttons,
+        reset: app.set_auto_hide_titlebar_buttons(defaults.auto_hide_titlebar_buttons, cx),
+    }
+    SettingsShowContentTitle => Appearance, SettingsSearchShowContentTitleKeywords {
+        key: "show_content_title",
+        description: SettingsShowContentTitleDesc,
+        modified: cfg.show_content_title != defaults.show_content_title,
+        reset: app.set_show_content_title(defaults.show_content_title, cx),
+    }
+    SettingsFontSize => Appearance, SettingsSearchFontSizeKeywords {
+        key: "font_size",
+        description: SettingsFontSizeDesc,
+        modified: cfg.font_size != defaults.font_size,
+        reset: app.reset_font_size(cx),
+    }
+    SettingsUiFontFamily => Appearance, SettingsSearchUiFontFamilyKeywords {
+        key: "ui_font_family",
+        description: SettingsUiFontFamilyDesc,
+        modified: cfg.ui_font_family != defaults.ui_font_family,
+        reset: app.commit_ui_font_family(
+            ui_font_default_label().to_string(),
+            window,
+            cx,
+        ),
+    }
+    SettingsLineHeight => Appearance, SettingsSearchLineHeightKeywords {
+        key: "line_height",
+        description: SettingsLineHeightDesc,
+        modified: cfg.line_height != defaults.line_height,
+        reset: app.reset_line_height(cx),
+    }
+    SettingsFontFamily => Appearance, SettingsSearchFontFamilyKeywords {
+        key: "font_family",
+        description: SettingsFontFamilyDesc,
+        modified: cfg.font_family != defaults.font_family,
+        reset: app.commit_font_family(defaults.font_family.clone(), cx),
+    }
+    SettingsBoldFont => Appearance, SettingsSearchBoldFontKeywords {
+        key: "font_family_bold",
+        description: SettingsBoldFontDesc,
+        modified: cfg.font_family_bold != defaults.font_family_bold,
+        reset: app.commit_font_family_emphasis(
+            true,
+            font_default_label().to_string(),
+            cx,
+        ),
+    }
+    SettingsItalicFont => Appearance, SettingsSearchItalicFontKeywords {
+        key: "font_family_italic",
+        description: SettingsItalicFontDesc,
+        modified: cfg.font_family_italic != defaults.font_family_italic,
+        reset: app.commit_font_family_emphasis(
+            false,
+            font_default_label().to_string(),
+            cx,
+        ),
+    }
+    SettingsFontLigatures => Appearance, SettingsSearchFontLigaturesKeywords {
+        key: "font_features",
+        description: SettingsFontLigaturesDesc,
+        modified: cfg.font_features != defaults.font_features,
+        reset: app.set_font_ligatures(
+            defaults
+                .font_features
+                .as_ref()
+                .is_some_and(|f| f.is_calt_enabled() == Some(true)),
+            cx,
+        ),
+    }
+    #[cfg(target_os = "macos")]
+    SettingsFontThicken => Appearance, SettingsSearchFontThickenKeywords {
+        key: "font_thicken",
+        description: SettingsFontThickenDesc,
+        modified: cfg.font_thicken != defaults.font_thicken,
+    }
+    SettingsCursorShape => Appearance, SettingsSearchCursorShapeKeywords {
+        key: "terminal.cursor_shape",
+        description: SettingsCursorShapeDesc,
+        modified: server.is_some_and(|settings| settings.terminal.as_ref().unwrap().cursor_shape() != CursorShape::Block),
+        reset: app.set_cursor_shape(CursorShape::Block, cx),
+    }
+    SettingsCursorBlink => Appearance, SettingsSearchCursorBlinkKeywords {
+        key: "terminal.cursor_blink",
+        description: SettingsCursorBlinkDesc,
+        modified: server.is_some_and(|settings| !settings.terminal.as_ref().unwrap().cursor_blink),
+        reset: app.set_cursor_blink(true, cx),
+    }
+    SettingsAnsiColors => Appearance, SettingsSearchAnsiColorsKeywords {}
+    SettingsBackgroundImage => Appearance, SettingsSearchBackgroundImageKeywords {
+        description: SettingsBackgroundImageDesc,
+    }
+    SettingsImageOpacity => Appearance, SettingsSearchImageOpacityKeywords {
+        description: SettingsImageOpacityDesc,
+    }
+    SettingsProgram => Terminal, SettingsSearchProgramKeywords {
+        key: "shell.program",
+        description: SettingsProgramDesc,
+        modified: server.is_some_and(|config| config.shell.is_some()),
+        reset: app.update_server_config(cx, |cfg| cfg.shell = None),
+    }
+    SettingsArguments => Terminal, SettingsSearchArgumentsKeywords {
+        key: "shell.args",
+        description: SettingsArgumentsDesc,
+        modified: server.is_some_and(|config| {
+            config
+                .shell
+                .as_ref()
+                .is_some_and(|shell| !shell.args.is_empty())
+        }),
+        reset: app.update_server_config(cx, |cfg| {
+            if let Some(shell) = &mut cfg.shell {
+                shell.args.clear();
+            }
+        }),
+    }
+    SettingsStartIn => Terminal, SettingsSearchStartInKeywords {
+        key: "working_directory.strategy",
+        description: SettingsStartInDesc,
+        modified: server.is_some_and(|config| {
+            config.working_directory.as_ref().unwrap().strategy()
+                != crate::core::config::WdStrategy::Inherit
+        }),
+        reset: app.update_server_config(cx, |cfg| {
+            cfg.working_directory.as_mut().unwrap().strategy = Default::default()
+        }),
+    }
+    SettingsScrollback => Terminal, SettingsSearchScrollbackKeywords {
+        key: "terminal.max_scrollback_lines",
+        description: SettingsScrollbackDesc,
+        modified: server.is_some_and(|settings| settings.terminal.as_ref().unwrap().max_scrollback_lines != 10_000),
+        reset: app.set_scrollback_limit(10_000, cx),
+    }
+    SettingsScrollSpeed => Terminal, SettingsSearchScrollSpeedKeywords {
+        key: "mouse_scroll_multiplier",
+        description: SettingsScrollSpeedDesc,
+        modified: cfg.mouse_scroll_multiplier != defaults.mouse_scroll_multiplier,
+        reset: app.set_mouse_scroll_multiplier(defaults.mouse_scroll_multiplier, cx),
+    }
+    SettingsSmoothScroll => Terminal, SettingsSearchSmoothScrollKeywords {
+        key: "smooth_scroll",
+        description: SettingsSmoothScrollDesc,
+        modified: cfg.smooth_scroll != defaults.smooth_scroll,
+        reset: app.set_smooth_scroll(defaults.smooth_scroll, cx),
+    }
+    SettingsFocusFollowsMouse => KeyboardMouse, SettingsSearchFocusFollowsMouseKeywords {
+        key: "focus_follows_mouse",
+        description: SettingsFocusFollowsMouseDesc,
+        modified: cfg.focus_follows_mouse != defaults.focus_follows_mouse,
+        reset: app.set_focus_follows_mouse(defaults.focus_follows_mouse, cx),
+    }
+    SettingsHideMouseWhileTyping => KeyboardMouse, SettingsSearchHideMouseWhileTypingKeywords {
+        key: "mouse_hide_while_typing",
+        description: SettingsHideMouseWhileTypingDesc,
+        modified: cfg.mouse_hide_while_typing != defaults.mouse_hide_while_typing,
+        reset: app.set_mouse_hide_while_typing(defaults.mouse_hide_while_typing, cx),
+    }
+    SettingsReportMouseToApps => KeyboardMouse, SettingsSearchReportMouseToAppsKeywords {
+        key: "mouse_reporting",
+        description: SettingsReportMouseToAppsDesc,
+        modified: cfg.mouse_reporting != defaults.mouse_reporting,
+        reset: app.set_mouse_reporting(defaults.mouse_reporting, cx),
+    }
+    SettingsMouseRightClick => KeyboardMouse, SettingsMouseRightClickDesc {
+        key: "mouse_right_click",
+        description: SettingsMouseRightClickDesc,
+        modified: cfg.mouse_right_click != defaults.mouse_right_click,
+        reset: app.update_config(cx, |cfg| cfg.mouse_right_click = defaults.mouse_right_click),
+    }
+    SettingsTerminalBell => Terminal, SettingsSearchTerminalBellKeywords {
+        key: "bell",
+        description: SettingsTerminalBellDesc,
+        modified: cfg.bell != defaults.bell,
+        reset: app.set_bell_mode(defaults.bell, cx),
+    }
+    DetectUrls => Terminal, SettingsSearchDetectUrlsKeywords {
+        key: "link_url",
+        description: SettingsDetectUrlsDesc,
+        modified: cfg.link_url != defaults.link_url,
+        reset: app.set_link_url(defaults.link_url, cx),
+    }
+    ForwardSshLoopbackLinks => Terminal, SettingsSearchForwardSshLoopbackLinksKeywords {
+        key: "ssh_loopback_forward",
+        description: SettingsForwardSshLoopbackLinksDesc,
+        modified: cfg.ssh_loopback_forward != defaults.ssh_loopback_forward,
+        reset: app.set_ssh_loopback_forward(defaults.ssh_loopback_forward, cx),
+    }
+    #[cfg(target_os = "macos")]
+    SettingsOptionAsMeta => KeyboardMouse, SettingsSearchOptionAsMetaKeywords {
+        key: "macos_option_as_alt",
+        description: SettingsOptionAsMetaDesc,
+        modified: cfg.macos_option_as_alt != defaults.macos_option_as_alt,
+        reset: app.set_macos_option_as_alt(defaults.macos_option_as_alt, cx),
+    }
+    SettingsCopyOnSelect => KeyboardMouse, SettingsSearchCopyOnSelectKeywords {
+        key: "copy_on_select",
+        description: SettingsCopyOnSelectDesc,
+        modified: cfg.copy_on_select != defaults.copy_on_select,
+        reset: app.set_copy_on_select(defaults.copy_on_select, cx),
+    }
+    SettingsTrimTrailingSpaces => KeyboardMouse, SettingsSearchTrimTrailingSpacesKeywords {
+        key: "clipboard_trim_trailing_spaces",
+        description: SettingsTrimTrailingSpacesDesc,
+        modified: cfg.clipboard_trim_trailing_spaces != defaults.clipboard_trim_trailing_spaces,
+        reset: app.set_clipboard_trim(defaults.clipboard_trim_trailing_spaces, cx),
+    }
+    SettingsHosts => Ssh, SettingsSearchHostsKeywords {
+        key: "ssh_profiles",
+    }
+    SettingsVerifyHostKeys => Ssh, SettingsSearchVerifyHostKeysKeywords {
+        key: "verify_host_keys",
+        description: SettingsVerifyHostKeysDesc,
+        modified: cfg.verify_host_keys != defaults.verify_host_keys,
+        reset: app.set_verify_host_keys(defaults.verify_host_keys, cx),
+    }
+    WarnBeforeClosing => Ssh, SettingsSearchWarnBeforeClosingKeywords {
+        key: "ssh_warn_on_close",
+        modified: cfg.ssh_warn_on_close != defaults.ssh_warn_on_close,
+        reset: app.set_ssh_warn_on_close(defaults.ssh_warn_on_close, cx),
+    }
+    SettingsAgentClaudeCode => Agents, SettingsSearchClaudeCodeKeywords {}
+    SettingsAgentCodex => Agents, SettingsSearchCodexKeywords {}
+    SettingsAgentTraeCode => Agents, SettingsSearchTraeCodeKeywords {}
+    SettingsAgentCopilotCli => Agents, SettingsSearchCopilotCliKeywords {}
+    SettingsAgentOpencode => Agents, SettingsSearchOpencodeKeywords {}
+    SettingsAgentPi => Agents, SettingsSearchPiKeywords {}
+    SettingsAgentGrokBuild => Agents, SettingsSearchGrokBuildKeywords {}
+    SettingsAgentOhMyPi => Agents, SettingsSearchOhMyPiKeywords {}
+    SettingsAgentDroid => Agents, SettingsSearchDroidKeywords {}
+    SettingsAgentQwenCode => Agents, SettingsSearchQwenCodeKeywords {}
+    SettingsAgentGoose => Agents, SettingsSearchGooseKeywords {}
+    SettingsAgentKimiCode => Agents, SettingsSearchKimiCodeKeywords {}
+    SettingsAgentQoderCLI => Agents, SettingsSearchQoderCLIKeywords {}
+    SettingsAgentQoderCn => Agents, SettingsSearchQoderCnKeywords {}
+    SettingsAgentCrush => Agents, SettingsSearchCrushKeywords {}
+    SettingsAgentCodeBuddy => Agents, SettingsSearchCodeBuddyKeywords {}
+    SettingsAgentCursorCli => Agents, SettingsSearchCursorCliKeywords {}
+    SettingsAgentAntigravity => Agents, SettingsSearchAntigravityKeywords {}
+    SettingsStartupWindow => General, SettingsSearchStartupWindowKeywords {
+        key: "startup_mode",
+        description: SettingsStartupWindowDesc,
+        modified: cfg.startup_mode != defaults.startup_mode,
+        reset: app.set_startup_mode(defaults.startup_mode, cx),
+    }
+    SettingsRememberWindowSize => General, SettingsSearchRememberWindowSizeKeywords {
+        key: "remember_window_size",
+        description: SettingsRememberWindowSizeDesc,
+        modified: cfg.remember_window_size != defaults.remember_window_size,
+        reset: app.set_remember_window_size(defaults.remember_window_size, cx),
+    }
+    SettingsRestoreLastLayout => General, SettingsSearchRestoreLastLayoutKeywords {
+        key: "restore_session",
+        description: SettingsRestoreLastLayoutDesc,
+        modified: server.is_some_and(|config| !config.restore_session.unwrap()),
+        reset: app.set_restore_session(true, cx),
+    }
+    SettingsShowTrayIcon => General, SettingsSearchShowTrayIconKeywords {
+        key: "show_tray_icon",
+        description: SettingsShowTrayIconDesc,
+        modified: cfg.show_tray_icon != defaults.show_tray_icon,
+        reset: app.set_show_tray_icon(defaults.show_tray_icon, cx),
+    }
+    SettingsNewTabPosition => General, SettingsSearchNewTabPositionKeywords {
+        key: "new_tab_position",
+        description: SettingsNewTabPositionDesc,
+        modified: cfg.new_tab_position != defaults.new_tab_position,
+        reset: app.set_new_tab_position(defaults.new_tab_position, cx),
+    }
+    SettingsConfirmClose => General, SettingsSearchConfirmCloseKeywords {
+        key: "confirm_close",
+        description: SettingsConfirmCloseDesc,
+        modified: cfg.confirm_close != defaults.confirm_close,
+        reset: app.set_confirm_close(defaults.confirm_close, cx),
+    }
+    SettingsSidebarGrouping => General, SettingsSearchSidebarGroupingKeywords {
+        key: "sidebar_auto_grouping",
+        description: SettingsSidebarGroupingDesc,
+        modified: cfg.sidebar_auto_grouping != defaults.sidebar_auto_grouping,
+        reset: app.set_sidebar_auto_grouping(defaults.sidebar_auto_grouping, cx),
+    }
+    SettingsNotifyOnCommandFinish => General, SettingsSearchNotifyOnCommandFinishKeywords {
+        key: "notify_on_command_finish",
+        description: SettingsNotifyOnCommandFinishDesc,
+        modified: cfg.notify_on_command_finish != defaults.notify_on_command_finish,
+        reset: app.set_notify_mode(defaults.notify_on_command_finish, cx),
+    }
+    SettingsNotifyThreshold => General, SettingsSearchNotifyThresholdKeywords {
+        key: "notify_threshold_secs",
+        description: SettingsNotifyThresholdDesc,
+        modified: cfg.notify_threshold_secs != defaults.notify_threshold_secs,
+        reset: app.set_notify_threshold(defaults.notify_threshold_secs, cx),
+    }
+    SettingsSearchKeybindingsTitle => KeyboardMouse, SettingsSearchKeybindingsKeywords {
+        key: "keybindings",
+        modified: {
+            cfg.keybindings != defaults.keybindings
+                || cfg.keybinding_preset != defaults.keybinding_preset
+                || cfg.prefix != defaults.prefix
+        },
+    }
+    SettingsNavAbout => About, SettingsSearchAboutKeywords {}
+    SettingsAppHttpProxy => About, SettingsSearchAppHttpProxyKeywords {
+        key: "http_proxy",
+        description: SettingsAppHttpProxyDesc,
+        modified: cfg.http_proxy != defaults.http_proxy,
+        reset: app.update_config(cx, |cfg| cfg.http_proxy = defaults.http_proxy.clone()),
+    }
+    SettingsCheckUpdatesOnLaunch => About, SettingsSearchCheckUpdatesOnLaunchKeywords {
+        key: "check_for_updates",
+        modified: cfg.check_for_updates != defaults.check_for_updates,
+        reset: app.set_check_for_updates(defaults.check_for_updates, cx),
+    }
+    SettingsAutoDownload => About, SettingsSearchAutoDownloadKeywords {
+        key: "auto_download_updates",
+        description: SettingsAutoDownloadDesc,
+        modified: cfg.auto_download_updates != defaults.auto_download_updates,
+        reset: app.set_auto_download_updates(defaults.auto_download_updates, cx),
+    }
+    SettingsInstallCliOnPath => Agents, SettingsSearchCommandLineToolKeywords {
+        key: "install_cli_on_path",
+    }
+    SettingsMobileAccess => Mobile, SettingsSearchMobileKeywords {
+        reset: app.set_mobile_access(false, cx),
+    }
+    SettingsMobilePair => Mobile, SettingsSearchMobileKeywords {}
 }
-
-/// The cursor shapes' labels: block, bar, underline.
-pub(crate) fn cursor_shape_labels() -> Vec<String> {
-    [
-        L10nKey::CursorShapeBlock,
-        L10nKey::CursorShapeBar,
-        L10nKey::CursorShapeUnderline,
-    ]
-    .into_iter()
-    .map(|key| t(key).to_string())
-    .collect()
-}
-
-/// The prompt cursor shape choices' labels, in `PROMPT_CURSOR_SHAPES` order:
-/// follow, then the shapes.
-pub(crate) fn prompt_cursor_shape_labels() -> Vec<String> {
-    let mut rows = vec![t(L10nKey::PromptCursorShapeFollow).to_string()];
-    rows.extend(cursor_shape_labels());
-    rows
-}
-
-pub(crate) const PROMPT_CURSOR_SHAPES: [PromptCursorStyle; 4] = [
-    PromptCursorStyle::Follow,
-    PromptCursorStyle::Block,
-    PromptCursorStyle::Bar,
-    PromptCursorStyle::Underline,
-];
 
 impl SearchEntry {
-    fn config_key(&self) -> &'static str {
-        match self.title {
-            L10nKey::SettingsDimInactivePanes => "dim_inactive_panes",
-            L10nKey::SettingsAutoHideTitlebarButtons => "auto_hide_titlebar_buttons",
-            L10nKey::SettingsShowContentTitle => "show_content_title",
-            L10nKey::SettingsCursorBlink => "cursor_blink",
-            L10nKey::SettingsCursorShape => "cursor_style",
-            L10nKey::SettingsPromptCursorShape => "prompt_cursor_style",
-            L10nKey::SettingsScrollback => "scrollback_limit",
-            L10nKey::SettingsNewTabPosition => "new_tab_position",
-            L10nKey::SettingsConfirmClose => "confirm_close",
-            L10nKey::SettingsSidebarGrouping => "sidebar_auto_grouping",
-            L10nKey::SettingsNotifyOnCommandFinish => "notify_on_command_finish",
-            L10nKey::SettingsNotifyThreshold => "notify_threshold_secs",
-            L10nKey::SettingsTerminalBell => "bell",
-            L10nKey::SettingsRestoreLastLayout => "restore_session",
-            L10nKey::SettingsShowTrayIcon => "show_tray_icon",
-            L10nKey::SettingsOptionAsMeta => "macos_option_as_alt",
-            L10nKey::SettingsHideMouseWhileTyping => "mouse_hide_while_typing",
-            L10nKey::SettingsFocusFollowsMouse => "focus_follows_mouse",
-            L10nKey::SettingsReportMouseToApps => "mouse_reporting",
-            L10nKey::SettingsScrollSpeed => "mouse_scroll_multiplier",
-            L10nKey::SettingsSmoothScroll => "smooth_scroll",
-            L10nKey::SettingsMouseZoom => "mouse_zoom_modifier",
-            L10nKey::SettingsMouseRightClick => "mouse_right_click",
-            L10nKey::SettingsTrimTrailingSpaces => "clipboard_trim_trailing_spaces",
-            L10nKey::SettingsCopyJoinWrapped => "copy_join_wrapped",
-            L10nKey::SettingsCopyOnSelect => "copy_on_select",
-            L10nKey::SettingsSmartSelection => "smart_select",
-            L10nKey::SettingsStartupWindow => "startup_mode",
-            L10nKey::SettingsRememberWindowSize => "remember_window_size",
-            L10nKey::SettingsCheckUpdatesOnLaunch => "check_for_updates",
-            L10nKey::SettingsAutoDownload => "auto_download_updates",
-            L10nKey::SettingsUpdateChannel => "update_channel",
-            L10nKey::DetectUrls => "link_url",
-            L10nKey::ForwardSshLoopbackLinks => "ssh_loopback_forward",
-            L10nKey::SettingsVerifyHostKeys => "verify_host_keys",
-            L10nKey::WarnBeforeClosing => "ssh_warn_on_close",
-            L10nKey::SettingsLanguage => "gui_language",
-            L10nKey::SettingsProgram => "shell.program",
-            L10nKey::SettingsArguments => "shell.args",
-            L10nKey::SettingsStartIn => "working_directory.strategy",
-            L10nKey::SettingsCustomPath => "working_directory.path",
-            L10nKey::SettingsFontSize => "font_size",
-            L10nKey::SettingsUiFontSize => "ui_font_size",
-            L10nKey::SettingsLineHeight => "line_height",
-            L10nKey::SettingsFontFamily => "font_family",
-            L10nKey::SettingsBoldFont => "font_family_bold",
-            L10nKey::SettingsItalicFont => "font_family_italic",
-            L10nKey::SettingsUiFontFamily => "ui_font_family",
-            L10nKey::SettingsFontLigatures => "font_features",
-            L10nKey::SettingsFontThicken => "font_thicken",
-            L10nKey::SettingsOpacity => "window_opacity",
-            L10nKey::SettingsBlur => "window_blur",
-            L10nKey::SettingsBackdrop => "window_backdrop",
-            L10nKey::SettingsSyncWithSystem => "theme_follow_system",
-            L10nKey::SettingsLegiblePalette => "theme_legible_palette",
-            L10nKey::SettingsThemeIntroTitle => "theme_preset",
-            L10nKey::SettingsAppHttpProxy => "http_proxy",
-            L10nKey::SettingsInstallCliOnPath => "install_cli_on_path",
-            L10nKey::SettingsSearchKeybindingsTitle => "keybindings",
-            L10nKey::SettingsHosts => "ssh_profiles",
-            _ => "",
-        }
-    }
     fn description(&self) -> &'static str {
-        match self.title {
-            L10nKey::SettingsUiFontSize => t(L10nKey::SettingsUiFontSizeDesc),
-            L10nKey::SettingsMouseZoom => t(L10nKey::SettingsMouseZoomDesc),
-            L10nKey::SettingsCustomPath => t(L10nKey::SettingsCustomPathDesc),
-            L10nKey::SettingsDefaultTerminal => t(L10nKey::SettingsDefaultTerminalDesc),
-            L10nKey::SettingsServer => t(L10nKey::SettingsServerDesc),
-            L10nKey::SettingsLanguage => t(L10nKey::SettingsLanguageDesc),
-            L10nKey::SettingsSyncWithSystem => t(L10nKey::SettingsSyncWithSystemDesc),
-            L10nKey::SettingsLegiblePalette => t(L10nKey::SettingsLegiblePaletteDesc),
-            L10nKey::SettingsOpacity => t(L10nKey::SettingsOpacityDesc),
-            L10nKey::SettingsBlur => t(L10nKey::SettingsBlurDesc),
-            L10nKey::SettingsBackdrop => t(L10nKey::SettingsBackdropDesc),
-            L10nKey::SettingsDimInactivePanes => t(L10nKey::SettingsDimInactivePanesDesc),
-            L10nKey::SettingsAutoHideTitlebarButtons => {
-                t(L10nKey::SettingsAutoHideTitlebarButtonsDesc)
-            }
-            L10nKey::SettingsShowContentTitle => t(L10nKey::SettingsShowContentTitleDesc),
-            L10nKey::SettingsFontSize => t(L10nKey::SettingsFontSizeDesc),
-            L10nKey::SettingsUiFontFamily => t(L10nKey::SettingsUiFontFamilyDesc),
-            L10nKey::SettingsLineHeight => t(L10nKey::SettingsLineHeightDesc),
-            L10nKey::SettingsFontFamily => t(L10nKey::SettingsFontFamilyDesc),
-            L10nKey::SettingsBoldFont => t(L10nKey::SettingsBoldFontDesc),
-            L10nKey::SettingsItalicFont => t(L10nKey::SettingsItalicFontDesc),
-            L10nKey::SettingsFontLigatures => t(L10nKey::SettingsFontLigaturesDesc),
-            L10nKey::SettingsFontThicken => t(L10nKey::SettingsFontThickenDesc),
-            L10nKey::SettingsCursorShape => t(L10nKey::SettingsCursorShapeDesc),
-            L10nKey::SettingsPromptCursorShape => t(L10nKey::SettingsPromptCursorShapeDesc),
-            L10nKey::SettingsCursorBlink => t(L10nKey::SettingsCursorBlinkDesc),
-            L10nKey::SettingsBackgroundImage => t(L10nKey::SettingsBackgroundImageDesc),
-            L10nKey::SettingsImageOpacity => t(L10nKey::SettingsImageOpacityDesc),
-            L10nKey::SettingsProgram => t(L10nKey::SettingsProgramDesc),
-            L10nKey::SettingsArguments => t(L10nKey::SettingsArgumentsDesc),
-            L10nKey::SettingsStartIn => t(L10nKey::SettingsStartInDesc),
-            L10nKey::SettingsScrollback => t(L10nKey::SettingsScrollbackDesc),
-            L10nKey::SettingsScrollSpeed => t(L10nKey::SettingsScrollSpeedDesc),
-            L10nKey::SettingsSmoothScroll => t(L10nKey::SettingsSmoothScrollDesc),
-            L10nKey::SettingsFocusFollowsMouse => t(L10nKey::SettingsFocusFollowsMouseDesc),
-            L10nKey::SettingsHideMouseWhileTyping => t(L10nKey::SettingsHideMouseWhileTypingDesc),
-            L10nKey::SettingsReportMouseToApps => t(L10nKey::SettingsReportMouseToAppsDesc),
-            L10nKey::SettingsMouseRightClick => t(L10nKey::SettingsMouseRightClickDesc),
-            L10nKey::SettingsTerminalBell => t(L10nKey::SettingsTerminalBellDesc),
-            L10nKey::SettingsOptionAsMeta => t(L10nKey::SettingsOptionAsMetaDesc),
-            L10nKey::SettingsSmartSelection => t(L10nKey::SettingsSmartSelectionDesc),
-            L10nKey::SettingsCopyOnSelect => t(L10nKey::SettingsCopyOnSelectDesc),
-            L10nKey::SettingsTrimTrailingSpaces => t(L10nKey::SettingsTrimTrailingSpacesDesc),
-            L10nKey::SettingsCopyJoinWrapped => t(L10nKey::SettingsCopyJoinWrappedDesc),
-            L10nKey::SettingsVerifyHostKeys => t(L10nKey::SettingsVerifyHostKeysDesc),
-            L10nKey::SettingsStartupWindow => t(L10nKey::SettingsStartupWindowDesc),
-            L10nKey::SettingsRememberWindowSize => t(L10nKey::SettingsRememberWindowSizeDesc),
-            L10nKey::SettingsRestoreLastLayout => t(L10nKey::SettingsRestoreLastLayoutDesc),
-            L10nKey::SettingsShowTrayIcon => t(L10nKey::SettingsShowTrayIconDesc),
-            L10nKey::SettingsNewTabPosition => t(L10nKey::SettingsNewTabPositionDesc),
-            L10nKey::SettingsConfirmClose => t(L10nKey::SettingsConfirmCloseDesc),
-            L10nKey::SettingsSidebarGrouping => t(L10nKey::SettingsSidebarGroupingDesc),
-            L10nKey::SettingsNotifyOnCommandFinish => t(L10nKey::SettingsNotifyOnCommandFinishDesc),
-            L10nKey::SettingsNotifyThreshold => t(L10nKey::SettingsNotifyThresholdDesc),
-            L10nKey::SettingsAppHttpProxy => t(L10nKey::SettingsAppHttpProxyDesc),
-            L10nKey::SettingsUpdateChannel => t(L10nKey::SettingsUpdateChannelDesc),
-            L10nKey::SettingsAutoDownload => t(L10nKey::SettingsAutoDownloadDesc),
-            L10nKey::DetectUrls => t(L10nKey::SettingsDetectUrlsDesc),
-            L10nKey::ForwardSshLoopbackLinks => t(L10nKey::SettingsForwardSshLoopbackLinksDesc),
-            _ => "",
-        }
+        self.description.map_or("", t)
     }
+
     fn rank(&self, query: &str) -> u8 {
         let label = t(self.title).to_lowercase();
-        let key = self.config_key();
+        let key = self.config_key;
         if label == query || key == query {
             0
         } else if label.starts_with(query) || (!key.is_empty() && key.starts_with(query)) {
@@ -940,143 +808,16 @@ impl SearchEntry {
             3
         }
     }
-    fn modified(&self, cfg: &Config, server: Option<&tty7_client::v1::ServerConfig>) -> bool {
-        let defaults = Config::default();
-        match self.title {
-            L10nKey::SettingsDimInactivePanes => {
-                cfg.dim_inactive_panes != defaults.dim_inactive_panes
-            }
-            L10nKey::SettingsAutoHideTitlebarButtons => {
-                cfg.auto_hide_titlebar_buttons != defaults.auto_hide_titlebar_buttons
-            }
-            L10nKey::SettingsShowContentTitle => {
-                cfg.show_content_title != defaults.show_content_title
-            }
-            L10nKey::SettingsCursorBlink => cfg.cursor_blink != defaults.cursor_blink,
-            L10nKey::SettingsCursorShape => cfg.cursor_style != defaults.cursor_style,
-            L10nKey::SettingsPromptCursorShape => {
-                cfg.prompt_cursor_style != defaults.prompt_cursor_style
-            }
-            L10nKey::SettingsScrollback => cfg.scrollback_limit != defaults.scrollback_limit,
-            L10nKey::SettingsNewTabPosition => cfg.new_tab_position != defaults.new_tab_position,
-            L10nKey::SettingsConfirmClose => cfg.confirm_close != defaults.confirm_close,
-            L10nKey::SettingsSidebarGrouping => {
-                cfg.sidebar_auto_grouping != defaults.sidebar_auto_grouping
-            }
-            L10nKey::SettingsNotifyOnCommandFinish => {
-                cfg.notify_on_command_finish != defaults.notify_on_command_finish
-            }
-            L10nKey::SettingsNotifyThreshold => {
-                cfg.notify_threshold_secs != defaults.notify_threshold_secs
-            }
-            L10nKey::SettingsTerminalBell => cfg.bell != defaults.bell,
-            L10nKey::SettingsRestoreLastLayout => {
-                server.is_some_and(|config| !config.restore_session.unwrap())
-            }
-            L10nKey::SettingsShowTrayIcon => cfg.show_tray_icon != defaults.show_tray_icon,
-            L10nKey::SettingsOptionAsMeta => {
-                cfg.macos_option_as_alt != defaults.macos_option_as_alt
-            }
-            L10nKey::SettingsHideMouseWhileTyping => {
-                cfg.mouse_hide_while_typing != defaults.mouse_hide_while_typing
-            }
-            L10nKey::SettingsFocusFollowsMouse => {
-                cfg.focus_follows_mouse != defaults.focus_follows_mouse
-            }
-            L10nKey::SettingsReportMouseToApps => cfg.mouse_reporting != defaults.mouse_reporting,
-            L10nKey::SettingsScrollSpeed => {
-                cfg.mouse_scroll_multiplier != defaults.mouse_scroll_multiplier
-            }
-            L10nKey::SettingsSmoothScroll => cfg.smooth_scroll != defaults.smooth_scroll,
-            L10nKey::SettingsMouseZoom => cfg.mouse_zoom_modifier != defaults.mouse_zoom_modifier,
-            L10nKey::SettingsMouseRightClick => cfg.mouse_right_click != defaults.mouse_right_click,
-            L10nKey::SettingsTrimTrailingSpaces => {
-                cfg.clipboard_trim_trailing_spaces != defaults.clipboard_trim_trailing_spaces
-            }
-            L10nKey::SettingsCopyJoinWrapped => cfg.copy_join_wrapped != defaults.copy_join_wrapped,
-            L10nKey::SettingsCopyOnSelect => cfg.copy_on_select != defaults.copy_on_select,
-            L10nKey::SettingsSmartSelection => cfg.smart_select != defaults.smart_select,
-            L10nKey::SettingsStartupWindow => cfg.startup_mode != defaults.startup_mode,
-            L10nKey::SettingsRememberWindowSize => {
-                cfg.remember_window_size != defaults.remember_window_size
-            }
-            L10nKey::SettingsCheckUpdatesOnLaunch => {
-                cfg.check_for_updates != defaults.check_for_updates
-            }
-            L10nKey::SettingsAutoDownload => {
-                cfg.auto_download_updates != defaults.auto_download_updates
-            }
-            L10nKey::SettingsUpdateChannel => cfg.update_channel != defaults.update_channel,
-            L10nKey::DetectUrls => cfg.link_url != defaults.link_url,
-            L10nKey::ForwardSshLoopbackLinks => {
-                cfg.ssh_loopback_forward != defaults.ssh_loopback_forward
-            }
-            L10nKey::SettingsVerifyHostKeys => cfg.verify_host_keys != defaults.verify_host_keys,
-            L10nKey::WarnBeforeClosing => cfg.ssh_warn_on_close != defaults.ssh_warn_on_close,
-            L10nKey::SettingsLanguage => cfg.gui_language != defaults.gui_language,
-            L10nKey::SettingsFontSize => cfg.font_size != defaults.font_size,
-            L10nKey::SettingsUiFontSize => cfg.ui_font_size != defaults.ui_font_size,
-            L10nKey::SettingsLineHeight => cfg.line_height != defaults.line_height,
-            L10nKey::SettingsFontFamily => cfg.font_family != defaults.font_family,
-            L10nKey::SettingsBoldFont => cfg.font_family_bold != defaults.font_family_bold,
-            L10nKey::SettingsItalicFont => cfg.font_family_italic != defaults.font_family_italic,
-            L10nKey::SettingsUiFontFamily => cfg.ui_font_family != defaults.ui_font_family,
-            L10nKey::SettingsOpacity => cfg.window_opacity != defaults.window_opacity,
-            L10nKey::SettingsBlur => cfg.window_blur != defaults.window_blur,
-            L10nKey::SettingsBackdrop => cfg.window_backdrop != defaults.window_backdrop,
-            L10nKey::SettingsSyncWithSystem => {
-                cfg.theme_follow_system != defaults.theme_follow_system
-            }
-            L10nKey::SettingsLegiblePalette => {
-                cfg.theme_legible_palette != defaults.theme_legible_palette
-            }
-            L10nKey::SettingsThemeIntroTitle => {
-                cfg.theme_preset != defaults.theme_preset
-                    || cfg.theme_preset_light != defaults.theme_preset_light
-                    || cfg.theme_preset_dark != defaults.theme_preset_dark
-            }
-            L10nKey::SettingsAppHttpProxy => cfg.http_proxy != defaults.http_proxy,
-            L10nKey::SettingsSearchKeybindingsTitle => {
-                cfg.keybindings != defaults.keybindings
-                    || cfg.keybinding_preset != defaults.keybinding_preset
-                    || cfg.prefix != defaults.prefix
-            }
-            L10nKey::SettingsProgram => server.is_some_and(|config| config.shell.is_some()),
-            L10nKey::SettingsArguments => server.is_some_and(|config| {
-                config
-                    .shell
-                    .as_ref()
-                    .is_some_and(|shell| !shell.args.is_empty())
-            }),
-            L10nKey::SettingsStartIn => server.is_some_and(|config| {
-                config.working_directory.as_ref().unwrap().strategy()
-                    != crate::core::config::WdStrategy::Inherit
-            }),
-            L10nKey::SettingsCustomPath => server
-                .is_some_and(|config| !config.working_directory.as_ref().unwrap().path.is_empty()),
-            L10nKey::SettingsFontLigatures => cfg.font_features != defaults.font_features,
-            L10nKey::SettingsFontThicken => cfg.font_thicken != defaults.font_thicken,
-            _ => false,
-        }
-    }
 }
 
 fn entry_matches(entry: &SearchEntry, query: &str) -> bool {
     let query = query.trim().to_lowercase();
     query.split_whitespace().all(|word| {
         t(entry.title).to_lowercase().contains(word)
-            || match entry.title {
-                L10nKey::SettingsMouseZoom => {
-                    "zoom modifier scroll wheel 缩放 滚轮 修饰键 ズーム".contains(word)
-                }
-                L10nKey::SettingsServer => {
-                    "daemon server background service 后台 服务".contains(word)
-                }
-                _ => false,
-            }
+            || entry.aliases.contains(word)
             || t(entry.keywords).to_lowercase().contains(word)
             || entry.description().to_lowercase().contains(word)
-            || entry.config_key().contains(word)
+            || entry.config_key.contains(word)
             || crate::ui::i18n::alias_translations(entry.title)
                 .iter()
                 .any(|s| s.to_lowercase().contains(word))
@@ -1089,8 +830,8 @@ fn entry_matches(entry: &SearchEntry, query: &str) -> bool {
 /// Whether one keybinding row answers the query.
 ///
 /// The label is what the page shows and what someone searching for a feature
-/// will type; the action name is what the docs and `keybindings.json` spell, so
-/// `ToggleComposer` finds the row a reader arrived from the configuration page with.
+/// will type; the action name is what the docs and `keybindings.json` spell,
+/// so either can find the row.
 pub(crate) fn keybinding_matches_query(action: &str, query: &str) -> bool {
     if query.is_empty() {
         return false;
@@ -1191,6 +932,8 @@ pub(crate) struct SettingsState {
     pub(crate) reveal_first_hit: Cell<bool>,
     /// The families the font menus list, read once when the page opens.
     pub(crate) font_names: std::rc::Rc<Vec<String>>,
+    /// The shell behind the input's displayed label, including pending selections.
+    pub(crate) shell_selection: Option<tty7_client::v1::ShellInfo>,
     pub(crate) shell_program_input: Entity<InputState>,
     pub(crate) shell_args_input: Entity<InputState>,
     pub(crate) wd_path_input: Entity<InputState>,
@@ -1217,8 +960,6 @@ pub(crate) struct SettingsState {
     pub(crate) ssh_form: Option<SshProfileForm>,
     /// The host whose row is expanded to show its details.
     pub(crate) ssh_open: Option<Uuid>,
-    /// Every saved host, grouped by its assigned group, rather than the recent few.
-    pub(crate) ssh_show_all: bool,
     /// Remove was pressed once on the host being edited; the second press
     /// removes it.
     pub(crate) ssh_confirm_remove: bool,
@@ -1238,7 +979,6 @@ pub(crate) struct SettingsState {
     pub(crate) mobile_error: Option<String>,
     pub(crate) mobile_pair_pending: bool,
     pub(crate) ssh_filter: Entity<InputState>,
-    pub(crate) ssh_collapsed_groups: std::collections::HashSet<String>,
     pub(crate) ssh_list_scroll: gpui::ScrollHandle,
     pub(crate) agent_hooks_host: HostId,
     pub(crate) agent_hooks_states: AgentHooksView,
@@ -1286,26 +1026,6 @@ pub(crate) enum ThemeMode {
     System,
 }
 
-fn ssh_group_key(p: &SshProfile) -> &str {
-    p.group.as_deref().unwrap_or("")
-}
-
-fn ssh_group_label(key: &str) -> &str {
-    match key {
-        crate::core::ssh::config::IMPORTED_GROUP => "~/.ssh/config",
-        "" => t(L10nKey::SettingsInTty7),
-        other => other,
-    }
-}
-
-fn ssh_group_rank(key: &str) -> u8 {
-    match key {
-        crate::core::ssh::config::IMPORTED_GROUP => 0,
-        "" => 2,
-        _ => 1,
-    }
-}
-
 fn ssh_row_matches(p: &SshProfile, query: &str) -> bool {
     if query.is_empty() {
         return true;
@@ -1337,7 +1057,6 @@ fn profiles_sharing_endpoint(cfg: &Config, id: Uuid) -> usize {
 
 pub(crate) struct SshProfileForm {
     editing: Uuid,
-    carry_group: Option<String>,
     carry_credential_ref: Option<CredentialRef>,
 
     name: Entity<InputState>,
@@ -1378,7 +1097,6 @@ pub(crate) struct SshProfileForm {
     keepalive_count: Entity<InputState>,
     connect_timeout: Entity<InputState>,
 
-    skip_banner: bool,
     remote_clipboard_write: bool,
     verify_host_keys: Option<bool>,
     warn_on_close: Option<bool>,
@@ -1416,7 +1134,7 @@ impl SshProfileForm {
     }
 
     /// Which credential boxes the method actually uses — the same split
-    /// `ssh_connect::build_spec_inner` makes when it decides what to hand the
+    /// `ssh_connect::load_ssh_credentials` makes when it decides what to hand the
     /// daemon. A password box under "Agent" would be a secret that is stored
     /// and then never offered.
     fn wants_password(&self) -> bool {
@@ -1466,28 +1184,19 @@ pub(crate) struct ForwardRuleForm {
 
 impl ForwardRuleForm {
     fn collect(&self, cx: &App) -> Option<SshForwardRule> {
-        let val = |e: &Entity<InputState>| e.read(cx).value().trim().to_string();
-        let bind_port: u16 = val(&self.bind_port).parse().ok().filter(|p| *p > 0)?;
-        let (target_host, target_port) = if self.kind == SshForwardKind::Dynamic {
-            (String::new(), 0)
-        } else {
-            let port: u16 = val(&self.target_port).parse().ok().filter(|p| *p > 0)?;
-            let host = val(&self.target_host);
-            if host.is_empty() {
-                return None;
-            }
-            (host, port)
-        };
-        let description = val(&self.description);
-        Some(SshForwardRule {
+        let val = |input: &Entity<InputState>| input.read(cx).value().to_string();
+        let mut rule = crate::ui::forwards::ForwardFields {
+            advanced: true,
             kind: self.kind,
             bind_host: val(&self.bind_host),
-            bind_port,
-            target_host,
-            target_port,
-            description: (!description.is_empty()).then_some(description),
-            enabled: self.enabled,
-        })
+            bind_port: val(&self.bind_port),
+            target_host: val(&self.target_host),
+            target_port: val(&self.target_port),
+            description: val(&self.description),
+        }
+        .collect("")?;
+        rule.enabled = self.enabled;
+        Some(rule)
     }
 }
 
@@ -1645,7 +1354,6 @@ impl SshFormErrors {
 pub(crate) struct SshFormDraft {
     id: Uuid,
     name: String,
-    group: Option<String>,
     host: String,
     port: String,
     user: String,
@@ -1661,7 +1369,6 @@ pub(crate) struct SshFormDraft {
     keepalive_count: String,
     connect_timeout: String,
     warn_on_close: Option<bool>,
-    skip_banner: bool,
     remote_clipboard_write: bool,
     kex: String,
     cipher: String,
@@ -1739,7 +1446,6 @@ fn validate_ssh_draft(draft: SshFormDraft, profiles: &[SshProfile]) -> (SshProfi
     let profile = SshProfile {
         id: draft.id,
         name: draft.name.trim().to_string(),
-        group: draft.group,
         host,
         port,
         user: draft.user.trim().to_string(),
@@ -1755,7 +1461,6 @@ fn validate_ssh_draft(draft: SshFormDraft, profiles: &[SshProfile]) -> (SshProfi
         keepalive_count_max: draft.keepalive_count.trim().parse().ok(),
         connect_timeout_s: draft.connect_timeout.trim().parse().ok(),
         warn_on_close: draft.warn_on_close,
-        skip_banner: draft.skip_banner,
         remote_clipboard_write: draft.remote_clipboard_write,
         algorithms: SshAlgorithms {
             kex: split_list(&draft.kex),
@@ -1824,11 +1529,12 @@ fn seed_input(window: &mut Window, cx: &mut Context<Tty7App>, value: &str) -> En
 /// keeps meaning the right file on another machine, or after the account is
 /// renamed; the absolute path the system picker hands back does not.
 fn tildify(path: &str) -> String {
-    #[cfg(windows)]
-    let home = std::env::var("USERPROFILE").ok();
-    #[cfg(not(windows))]
-    let home = std::env::var("HOME").ok();
-    tildify_with(path, home.as_deref().filter(|h| !h.is_empty()))
+    tildify_with(
+        path,
+        std::env::home_dir()
+            .as_deref()
+            .and_then(std::path::Path::to_str),
+    )
 }
 
 fn tildify_with(path: &str, home: Option<&str>) -> String {
@@ -1888,7 +1594,7 @@ fn first_readable_key_in(files: &[String], host: &str, user: &str) -> Option<Str
     )
 }
 
-/// An empty key field is not "no key": `build_spec_inner` offers the `~/.ssh`
+/// An empty key field is not "no key": `ssh_connect::load_ssh_credentials` offers the `~/.ssh`
 /// defaults then, and looks their passphrases up by those exact strings. The
 /// box has to follow the same list, or the most common setup — no key named,
 /// an encrypted `id_ed25519` — could never be given a passphrase here.
@@ -2088,16 +1794,6 @@ impl Tty7App {
             .collect()
     }
 
-    fn toggle_ssh_group(&mut self, key: String, cx: &mut Context<Self>) {
-        if let Some(s) = self.active_settings_mut() {
-            if !s.ssh_collapsed_groups.remove(&key) {
-                s.ssh_collapsed_groups.insert(key);
-            }
-        }
-        // Collapsing the list never discards the profile being edited.
-        cx.notify();
-    }
-
     fn ssh_form_mut(&mut self) -> Option<&mut SshProfileForm> {
         self.active_settings_mut().and_then(|s| s.ssh_form.as_mut())
     }
@@ -2252,7 +1948,6 @@ impl Tty7App {
 
         let form = SshProfileForm {
             editing: profile.id,
-            carry_group: profile.group.clone(),
             carry_credential_ref: profile.credential_ref.clone(),
             name,
             host,
@@ -2279,7 +1974,6 @@ impl Tty7App {
             keepalive_interval,
             keepalive_count,
             connect_timeout,
-            skip_banner: profile.skip_banner,
             remote_clipboard_write: profile.remote_clipboard_write,
             verify_host_keys: profile.verify_host_keys,
             warn_on_close: profile.warn_on_close,
@@ -2306,15 +2000,11 @@ impl Tty7App {
     /// would save; the errors are what stands in the way.
     fn ssh_form_collect(&self, cx: &App) -> Option<(SshProfile, SshFormErrors)> {
         let form = self.active_settings()?.ssh_form.as_ref()?;
-        let val = |e: &Entity<InputState>| e.read(cx).value().trim().to_string();
-        // The multi-line and comma-separated fields do their own splitting, so
-        // they travel whole rather than trimmed.
-        let raw = |e: &Entity<InputState>| e.read(cx).value().to_string();
+        let val = |e: &Entity<InputState>| e.read(cx).value().to_string();
 
         let draft = SshFormDraft {
             id: form.editing,
             name: val(&form.name),
-            group: form.carry_group.clone(),
             host: val(&form.host),
             port: val(&form.port),
             user: val(&form.user),
@@ -2323,20 +2013,19 @@ impl Tty7App {
             socks: val(&form.socks),
             http: val(&form.http),
             auth: form.auth,
-            identity_files: raw(&form.identity_files).replace(',', "\n"),
+            identity_files: val(&form.identity_files).replace(',', "\n"),
             credential_ref: form.carry_credential_ref.clone(),
             forwards: form.forwards.iter().filter_map(|r| r.collect(cx)).collect(),
             keepalive_interval: val(&form.keepalive_interval),
             keepalive_count: val(&form.keepalive_count),
             connect_timeout: val(&form.connect_timeout),
             warn_on_close: form.warn_on_close,
-            skip_banner: form.skip_banner,
             remote_clipboard_write: form.remote_clipboard_write,
-            kex: raw(&form.kex),
-            cipher: raw(&form.cipher),
-            mac: raw(&form.mac),
-            hostkey: raw(&form.hostkey),
-            compression: raw(&form.compression),
+            kex: val(&form.kex),
+            cipher: val(&form.cipher),
+            mac: val(&form.mac),
+            hostkey: val(&form.hostkey),
+            compression: val(&form.compression),
             verify_host_keys: form.verify_host_keys,
         };
         Some(validate_ssh_draft(
@@ -2391,13 +2080,17 @@ impl Tty7App {
             return None;
         }
         let id = profile.id;
-        self.update_config(cx, |cfg| {
-            if let Some(slot) = cfg.ssh_profiles.iter_mut().find(|p| p.id == id) {
-                *slot = profile.clone();
-            } else {
-                cfg.ssh_profiles.push(profile.clone());
-            }
-        });
+        let mut profiles = cx.global::<Config>().ssh_profiles.clone();
+        if let Some(slot) = profiles.iter_mut().find(|p| p.id == id) {
+            *slot = profile.clone();
+        } else {
+            profiles.push(profile.clone());
+        }
+        if let Err(error) = crate::core::ssh::profile::validate_profiles(&mut profiles) {
+            window.push_notification(Notification::error(error), cx);
+            return None;
+        }
+        self.update_config(cx, |cfg| cfg.ssh_profiles = profiles);
         if self
             .active_settings()
             .is_some_and(|s| s.save_error.is_some())
@@ -2654,7 +2347,11 @@ impl Tty7App {
         }
         self.update_config(cx, |cfg| {
             cfg.ssh_profiles.retain(|p| p.id != id);
-            cfg.ssh_profile_frecency.remove(&id);
+            for profile in &mut cfg.ssh_profiles {
+                if profile.jump_host == Some(id) {
+                    profile.jump_host = None;
+                }
+            }
         });
         if let Some(s) = self.active_settings_mut() {
             if s.ssh_form.as_ref().is_some_and(|f| f.editing == id) {
@@ -2714,23 +2411,33 @@ impl Tty7App {
 
         let read = report.profiles.len();
         let ignored = report.ignored;
-        let mut stats = crate::core::ssh::config::MergeStats::default();
-        self.update_config(cx, |cfg| {
-            stats =
-                crate::core::ssh::config::merge_imported(&mut cfg.ssh_profiles, report.profiles);
-        });
+        let mut profiles = cx.global::<Config>().ssh_profiles.clone();
+        let stats = match crate::core::ssh::config::merge_imported(&mut profiles, report.profiles) {
+            Ok(stats) => stats,
+            Err(error) => {
+                window.push_notification(Notification::error(error), cx);
+                return;
+            }
+        };
+        if let Err(error) = crate::core::ssh::config::import_host_keys(
+            &report.source,
+            &profiles[cx.global::<Config>().ssh_profiles.len()..],
+        ) {
+            window.push_notification(Notification::error(error), cx);
+            return;
+        }
+        self.update_config(cx, |cfg| cfg.ssh_profiles = profiles);
 
         let dropped: Vec<String> = ignored
             .iter()
             .map(|opt| format!("{} ({})", opt.option, opt.hosts.join(", ")))
             .collect();
         log::info!(
-            "imported {read} alias(es) from {source} ({} file(s) read): {} added, {} updated, \
-             {} unchanged; no tty7 setting for: [{}]",
+            "imported {read} alias(es) from {source} ({} file(s) read): {} added, {} skipped; \
+             no tty7 setting for: [{}]",
             report.files_read,
             stats.added,
-            stats.updated,
-            stats.unchanged,
+            stats.skipped,
             dropped.join("; ")
         );
 
@@ -2739,10 +2446,7 @@ impl Tty7App {
             .title(t_plural(
                 L10nKey::SettingsImportSummary,
                 stats.added,
-                &[
-                    ("updated", &stats.updated.to_string()),
-                    ("unchanged", &stats.unchanged.to_string()),
-                ],
+                &[("skipped", &stats.skipped.to_string())],
             ))
             .id1::<Self>(NOTIFICATION);
         if !ignored.is_empty() {
@@ -2776,7 +2480,6 @@ impl Tty7App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::agent_display::AgentDisplay as _;
 
     #[test]
     fn the_catalog_has_unique_titles_and_default_values_are_unmodified() {
@@ -2923,7 +2626,7 @@ mod tests {
 
         // The action name is what the docs and `keybindings.json` spell, so a
         // reader arriving from either finds the row they read about.
-        assert!(keybinding_matches_query("ToggleComposer", "togglecomposer"));
+        assert!(keybinding_matches_query("SplitRight", "splitright"));
 
         // An empty query matches no row, or clearing the box would filter the
         // page down to nothing rather than back to every row. (The count above
@@ -3089,11 +2792,7 @@ mod tests {
     fn a_preset_row_highlights_only_the_bucket_the_value_actually_is() {
         // The default lands on a bucket, so the common case still reads as a
         // plain radio row.
-        let (sel, custom) = preset_choice(
-            &SCROLLBACK_BUCKETS,
-            Config::default().scrollback_limit,
-            group_thousands,
-        );
+        let (sel, custom) = preset_choice(&SCROLLBACK_BUCKETS, 10_000, group_thousands);
         assert_eq!((sel, custom), (Some(1), None));
 
         // 50,000 is the value `docs/reference/configuration.mdx` puts in its
@@ -3274,8 +2973,6 @@ mod tests {
             // group, and Smooth scrolling between two rows that were both
             // findable.
             ("smooth", Terminal),
-            ("nightly", About),
-            ("channel", About),
             ("metered", About),
             ("automatic", About),
             // A headline feature the index had never heard of: "background
@@ -3384,34 +3081,6 @@ mod tests {
         p.host = "Example.COM".to_string();
         assert!(ssh_row_matches(&p, "prod"));
         assert!(ssh_row_matches(&p, "example.com"));
-    }
-
-    #[test]
-    fn group_buckets_sort_imported_first_and_ungrouped_last() {
-        let mut keys = vec!["", "Work", crate::core::ssh::config::IMPORTED_GROUP];
-        keys.sort_by_key(|k| ssh_group_rank(k));
-        assert_eq!(
-            keys,
-            vec![crate::core::ssh::config::IMPORTED_GROUP, "Work", ""]
-        );
-    }
-
-    #[test]
-    fn group_labels_name_the_file_and_the_app() {
-        assert_eq!(
-            ssh_group_label(crate::core::ssh::config::IMPORTED_GROUP),
-            "~/.ssh/config"
-        );
-        assert_eq!(ssh_group_label(""), "tty7 settings");
-        assert_eq!(ssh_group_label("Work"), "Work");
-    }
-
-    #[test]
-    fn group_key_falls_back_to_the_ungrouped_bucket() {
-        let mut p = SshProfile::new("a");
-        assert_eq!(ssh_group_key(&p), "");
-        p.group = Some("Work".to_string());
-        assert_eq!(ssh_group_key(&p), "Work");
     }
 
     #[test]
@@ -3632,7 +3301,7 @@ mod tests {
 
 #[cfg(test)]
 mod gpui_tests {
-    use super::{SettingsSection, SshAuthMode};
+    use super::{SettingsSection, SshAuthMode, SshProfile};
     use crate::core::config::{Config, MouseZoomModifier};
     use crate::ui::app::Tty7App;
     use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext, px, size};
@@ -3643,6 +3312,7 @@ mod gpui_tests {
         cx.update(|cx| {
             gpui::component::init(cx);
             cx.set_global(Config::default());
+            crate::core::session::WorkspaceStore::init(cx);
             crate::ui::keymap::init(cx);
         });
         let window = cx.add_window(|window, cx| {
@@ -3664,7 +3334,7 @@ mod gpui_tests {
 
     #[gpui::test]
     fn agent_list_scroll_hands_off_only_when_event_starts_at_edge(cx: &mut TestAppContext) {
-        use crate::ui::agent_display::{AgentDisplay as _, CLIAgent};
+        use crate::ui::agent_display::CLIAgent;
         use gpui::{ScrollDelta, ScrollEvent, point};
         use tty7_client::v1::HookStatus;
 
@@ -3764,7 +3434,7 @@ mod gpui_tests {
         assert_eq!(inner.offset().y, px(0.));
     }
 
-    /// #1221: the SSH page's "Show all" list scrolls on its own, and only an
+    /// The SSH host list scrolls on its own, and only an
     /// event that starts at its edge moves the page.
     #[gpui::test]
     fn ssh_host_list_scroll_stays_inside_the_list(cx: &mut TestAppContext) {
@@ -3781,7 +3451,6 @@ mod gpui_tests {
                 .collect();
             app.open_settings_section(SettingsSection::Ssh, window, cx);
             let s = app.active_settings_mut().unwrap();
-            s.ssh_show_all = true;
             cx.notify();
             (s.ssh_list_scroll.clone(), s.content_scroll.clone())
         });
@@ -3905,7 +3574,9 @@ mod gpui_tests {
             input.update(cx, |input, cx| {
                 input.set_value("edited.example.com", window, cx)
             });
-            app.open_ssh_profile_new_from_target("new.example.com".into(), window, cx);
+            let mut profile = SshProfile::new("new.example.com");
+            profile.host = "new.example.com".into();
+            app.open_ssh_profile_form(profile, window, cx);
         });
         vcx.run_until_parked();
         assert!(vcx.has_pending_prompt());
@@ -3924,7 +3595,9 @@ mod gpui_tests {
                 id
             );
             assert!(app.ssh_form_dirty(cx));
-            app.open_ssh_profile_new_from_target("new.example.com".into(), window, cx);
+            let mut profile = SshProfile::new("new.example.com");
+            profile.host = "new.example.com".into();
+            app.open_ssh_profile_form(profile, window, cx);
         });
         vcx.run_until_parked();
         assert!(vcx.has_pending_prompt());

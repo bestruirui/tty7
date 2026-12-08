@@ -92,8 +92,14 @@ impl Render for SettingsWindow {
             let page = app.update(cx, |this, cx| {
                 // The state can be gone for a frame between closing and the
                 // window being removed.
-                this.has_settings()
-                    .then(|| this.render_settings(window, cx).into_any_element())
+                this.has_settings().then(|| {
+                    gpui::div()
+                        .relative()
+                        .size_full()
+                        .child(this.render_settings(window, cx))
+                        .children(this.render_ssh_prompt_overlay(window, cx))
+                        .into_any_element()
+                })
             });
             if page.is_none() {
                 // Closed without passing through `close_settings` — nothing

@@ -229,60 +229,16 @@ async fn socks5_connect(
     target: &str,
     target_port: u16,
 ) -> anyhow::Result<TcpStream> {
-    let mut s = TcpStream::connect((proxy_host, proxy_port))
+    let socket = TcpStream::connect((proxy_host, proxy_port))
         .await
         .map_err(|e| {
             anyhow::anyhow!("connect to SOCKS proxy {proxy_host}:{proxy_port} failed: {e}")
         })?;
-    socks5_handshake(&mut s, target, target_port).await?;
-    Ok(s)
-}
-
-/// The SOCKS5 exchange itself, over a stream that is already connected.
-///
-/// Generic over the stream rather than taking a `TcpStream`, which is what
-/// lets a test drive it from an in-memory duplex instead of standing up a
-/// proxy. This is hand-rolled wire format with length prefixes in it; it
-/// deserves to be exercised.
-async fn socks5_handshake<S>(s: &mut S, target: &str, target_port: u16) -> anyhow::Result<()>
-where
-    S: AsyncRead + AsyncWrite + Unpin,
-{
-    s.write_all(&[0x05, 0x01, 0x00]).await?;
-    let mut reply = [0u8; 2];
-    s.read_exact(&mut reply).await?;
-    if reply[0] != 0x05 || reply[1] != 0x00 {
-        anyhow::bail!("SOCKS5 proxy refused no-auth (got {reply:?})");
-    }
-    let host_bytes = target.as_bytes();
-    if host_bytes.len() > 255 {
-        anyhow::bail!("SOCKS5 target host too long");
-    }
-    let mut req = vec![0x05, 0x01, 0x00, 0x03, host_bytes.len() as u8];
-    req.extend_from_slice(host_bytes);
-    req.extend_from_slice(&target_port.to_be_bytes());
-    s.write_all(&req).await?;
-    let mut head = [0u8; 4];
-    s.read_exact(&mut head).await?;
-    if head[0] != 0x05 || head[2] != 0 {
-        anyhow::bail!("invalid SOCKS5 CONNECT reply");
-    }
-    if head[1] != 0x00 {
-        anyhow::bail!("SOCKS5 CONNECT failed (reply code {})", head[1]);
-    }
-    let addr_len = match head[3] {
-        0x01 => 4,
-        0x04 => 16,
-        0x03 => {
-            let mut l = [0u8; 1];
-            s.read_exact(&mut l).await?;
-            l[0] as usize
-        }
-        other => anyhow::bail!("SOCKS5 unexpected bound ATYP {other}"),
-    };
-    let mut discard = vec![0u8; addr_len + 2];
-    s.read_exact(&mut discard).await?;
-    Ok(())
+    Ok(
+        tokio_socks::tcp::Socks5Stream::connect_with_socket(socket, (target, target_port))
+            .await?
+            .into_inner(),
+    )
 }
 
 async fn http_connect(
@@ -300,7 +256,7 @@ async fn http_connect(
     Ok(s)
 }
 
-/// See [`socks5_handshake`] — same split, same reason.
+/// Exchange HTTP CONNECT over an existing stream, including an in-memory test peer.
 async fn http_connect_handshake<S>(s: &mut S, target: &str, target_port: u16) -> anyhow::Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -382,41 +338,33 @@ fn build_preferred(
         let v: Vec<russh::kex::Name> = a
             .kex
             .iter()
-            .filter_map(|s| russh::kex::Name::try_from(s.as_str()).ok())
+            .map(|s| russh::kex::Name::try_from(s.as_str()).unwrap())
             .collect();
-        if !v.is_empty() {
-            p.kex = Cow::Owned(v);
-        }
+        p.kex = Cow::Owned(v);
     }
     if !a.cipher.is_empty() {
         let v: Vec<russh::cipher::Name> = a
             .cipher
             .iter()
-            .filter_map(|s| russh::cipher::Name::try_from(s.as_str()).ok())
+            .map(|s| russh::cipher::Name::try_from(s.as_str()).unwrap())
             .collect();
-        if !v.is_empty() {
-            p.cipher = Cow::Owned(v);
-        }
+        p.cipher = Cow::Owned(v);
     }
     if !a.mac.is_empty() {
         let v: Vec<russh::mac::Name> = a
             .mac
             .iter()
-            .filter_map(|s| russh::mac::Name::try_from(s.as_str()).ok())
+            .map(|s| russh::mac::Name::try_from(s.as_str()).unwrap())
             .collect();
-        if !v.is_empty() {
-            p.mac = Cow::Owned(v);
-        }
+        p.mac = Cow::Owned(v);
     }
     if !a.host_key.is_empty() {
         let v: Vec<russh::keys::Algorithm> = a
             .host_key
             .iter()
-            .filter_map(|s| s.parse::<russh::keys::Algorithm>().ok())
+            .map(|s| s.parse::<russh::keys::Algorithm>().unwrap())
             .collect();
-        if !v.is_empty() {
-            p.key = Cow::Owned(v);
-        }
+        p.key = Cow::Owned(v);
     } else if !known_host_keys.is_empty() {
         // What OpenSSH's `order_hostkeyalgs()` does: offer the algorithms this
         // host already has entries for ahead of the rest, so a server that has
@@ -437,11 +385,9 @@ fn build_preferred(
         let v: Vec<russh::compression::Name> = a
             .compression
             .iter()
-            .filter_map(|s| russh::compression::Name::try_from(s.as_str()).ok())
+            .map(|s| russh::compression::Name::try_from(s.as_str()).unwrap())
             .collect();
-        if !v.is_empty() {
-            p.compression = Cow::Owned(v);
-        }
+        p.compression = Cow::Owned(v);
     }
     p
 }
@@ -522,14 +468,11 @@ mod tests {
     }
 
     #[test]
-    fn build_preferred_drops_unknown_and_applies_known_entries() {
-        let a = SshAlgorithms {
-            cipher: vec!["totally-not-a-cipher".into(), "aes256-ctr".into()],
-            ..Default::default()
-        };
-        let p = build_preferred(&a, &[]);
-        let aes = russh::cipher::Name::try_from("aes256-ctr").unwrap();
-        assert_eq!(p.cipher.as_ref(), &[aes]);
+    fn unknown_algorithms_are_rejected_before_connecting() {
+        let mut profile = super::super::profile::SshProfile::new("host");
+        profile.host = "example.com".into();
+        profile.algorithms.cipher = vec!["totally-not-a-cipher".into(), "aes256-ctr".into()];
+        assert!(super::super::profile::validate_profiles(&mut [profile]).is_err());
     }
 
     /// The default order leads with ed25519, so a host known only by an
@@ -729,15 +672,14 @@ mod proxy_handshake_tests {
 
     /// Drive a handshake against a scripted peer.
     ///
-    /// `script` is what the fake proxy says, in order; the bytes the handshake
-    /// sent come back for inspection. An in-memory duplex stands in for the
-    /// socket, which is the whole reason the handshakes take a generic stream.
+    /// `script` is what the fake proxy says, in order; the bytes the client
+    /// sent come back for inspection.
     async fn run_socks5(script: &[u8], target: &str, port: u16) -> (anyhow::Result<()>, Vec<u8>) {
-        let (mut client, mut proxy) = duplex(4096);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_port = listener.local_addr().unwrap().port();
         let script = script.to_vec();
         let peer = tokio::spawn(async move {
-            // Answer first so a handshake that reads before writing cannot
-            // deadlock against a duplex nobody is draining.
+            let (mut proxy, _) = listener.accept().await.unwrap();
             let _ = proxy.write_all(&script).await;
             let mut seen = Vec::new();
             let mut chunk = [0u8; 512];
@@ -749,8 +691,9 @@ mod proxy_handshake_tests {
             }
             seen
         });
-        let out = socks5_handshake(&mut client, target, port).await;
-        drop(client);
+        let out = socks5_connect("127.0.0.1", proxy_port, target, port)
+            .await
+            .map(drop);
         let sent = peer.await.unwrap_or_default();
         (out, sent)
     }
@@ -795,27 +738,29 @@ mod proxy_handshake_tests {
     #[tokio::test]
     async fn socks5_refuses_a_proxy_that_wants_authentication() {
         let (out, _) = run_socks5(&[0x05, 0x02], "example.com", 22).await;
-        let msg = out
-            .expect_err("a proxy demanding auth must fail")
-            .to_string();
-        assert!(msg.contains("no-auth"), "{msg}");
+        assert!(matches!(
+            out.unwrap_err().downcast_ref::<tokio_socks::Error>(),
+            Some(tokio_socks::Error::AuthorizationRequired)
+        ));
     }
 
     #[tokio::test]
-    async fn socks5_surfaces_the_connect_reply_code() {
+    async fn socks5_reports_connection_refusal() {
         let (out, _) = run_socks5(&[0x05, 0x00, 0x05, 0x05, 0x00, 0x01], "example.com", 22).await;
-        let msg = out.expect_err("reply code 5 is a refusal").to_string();
-        assert!(msg.contains("reply code 5"), "{msg}");
+        assert!(matches!(
+            out.unwrap_err().downcast_ref::<tokio_socks::Error>(),
+            Some(tokio_socks::Error::ConnectionRefused)
+        ));
     }
 
     #[tokio::test]
     async fn socks5_rejects_a_host_too_long_for_its_length_byte() {
         let long = "a".repeat(256);
         let (out, _) = run_socks5(&[0x05, 0x00], &long, 22).await;
-        let msg = out
-            .expect_err("256 bytes will not fit in one byte")
-            .to_string();
-        assert!(msg.contains("too long"), "{msg}");
+        assert!(matches!(
+            out.unwrap_err().downcast_ref::<tokio_socks::Error>(),
+            Some(tokio_socks::Error::InvalidTargetAddress(_))
+        ));
     }
 
     async fn run_http(script: &str, target: &str, port: u16) -> (anyhow::Result<()>, String) {

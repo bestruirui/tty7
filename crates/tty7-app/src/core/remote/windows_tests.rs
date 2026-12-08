@@ -494,9 +494,7 @@ fn when_nothing_answers_the_uname_failure_is_reported() {
     }
 }
 
-/// A Windows host whose OpenSSH `DefaultShell` is WSL's bash answers `uname`
-/// as Linux while SFTP writes to `C:\`. A Linux server installed at `/C:/…`
-/// would be a file no Linux path reaches.
+/// The login shell and SFTP must agree on the target platform before deployment.
 #[test]
 fn a_linux_shell_over_windows_sftp_is_refused() {
     let host = FakeWindows::new("AMD64").with_uname("Linux x86_64\n");

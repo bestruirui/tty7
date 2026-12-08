@@ -4,7 +4,7 @@
 ;
 ;   /DAppVersion=<semver>   display version parsed from Cargo.toml
 ;   /DVersionInfoVersion=<numeric version> PE-compatible file version
-;   /DStageDir=<abs path>   staged payload (app, CLI, updater, marker, resources)
+;   /DStageDir=<abs path>   staged payload (GUI, CLI, server, marker, resources)
 ;   /DOutputDir=<abs path>  where the setup exe is written
 ;   /DOutputName=<basename> setup exe filename, without ".exe"
 ;   /DArchitectures=<id>    Inno architecture: x64compatible or arm64
@@ -92,7 +92,6 @@ Source: "{#StageDir}\tty7-server.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; installer to do it, and one code path serving both is one behaviour to debug.
 ; The uninstaller takes that entry back out; see RemoveAppDirFromUserPath below.
 Source: "{#StageDir}\tty7.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#StageDir}\tty7-updater.exe"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 ; This installer-only marker is the authority for enabling automatic Windows
 ; updates. The portable archive is created before the marker enters the stage.
 Source: "{#StageDir}\.tty7-inno-install"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
@@ -106,29 +105,9 @@ Source: "{#StageDir}\OpenConsole.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\LICENSE-ConPTY.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
-; The Linux musl tty7-server, for serving WSL distros without a download.
-; `skipifsourcedoesntexist` because a build whose server-musl leg was skipped
-; still has to produce an installer. See bundle-windows.ps1.
-Source: "{#StageDir}\server\*"; DestDir: "{app}\server"; Flags: ignoreversion recursesubdirs skipifsourcedoesntexist
-
-; AppUserModelID is what lets toast notifications carry the tty7 name and icon
-; instead of the notify-rust PowerShell fallback: Windows only honors an
-; unpackaged app's toast identity when a shortcut stamps it. Must match
-; `core::aumid::AUMID` (crates/tty7-app/src/core/aumid.rs), which at startup stamps the
-; per-user shortcut below if some older installer left it unstamped, and
-; writes one from scratch for the portable zip. It deliberately leaves an
-; all-users install alone — it cannot write {commonprograms} unelevated, and a
-; per-user twin would both duplicate the Start Menu entry and outlive this
-; uninstaller — so an elevated install depends on the stamp right here.
-;
-; AppUserModelToastActivatorCLSID names the COM class a click on a toast in
-; notification history activates; without it that click goes nowhere (#1179).
-; Must match `core::aumid::TOAST_ACTIVATOR_CLSID`. The app registers the class
-; itself (HKCU, at every launch, so it always names the running exe); the
-; uninstaller below removes that registration.
 [Icons]
-Name: "{autoprograms}\tty7"; Filename: "{app}\tty7-app.exe"; AppUserModelID: "com.github.tty7"; AppUserModelToastActivatorCLSID: "4E1F6381-E90B-4BED-9156-A9013F718FE6"
-Name: "{autodesktop}\tty7"; Filename: "{app}\tty7-app.exe"; Tasks: desktopicon; AppUserModelID: "com.github.tty7"; AppUserModelToastActivatorCLSID: "4E1F6381-E90B-4BED-9156-A9013F718FE6"
+Name: "{autoprograms}\tty7"; Filename: "{app}\tty7-app.exe"
+Name: "{autodesktop}\tty7"; Filename: "{app}\tty7-app.exe"; Tasks: desktopicon
 
 [Run]
 ; The registry shape lives in core::explorer_context_menu, not here: the app
@@ -142,6 +121,7 @@ Name: "{autodesktop}\tty7"; Filename: "{app}\tty7-app.exe"; Tasks: desktopicon; 
 ; a ticked first install wrote still point at the right executable.
 Filename: "{app}\tty7-app.exe"; Parameters: "--register-explorer-menu"; Tasks: explorermenu; Flags: runhidden waituntilterminated skipifsilent
 Filename: "{app}\tty7-app.exe"; Description: "{cm:LaunchProgram,tty7}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\tty7-app.exe"; Parameters: "--relaunch-after-update"; Flags: nowait runasoriginaluser; Check: RestartAfterUpdate
 
 [UninstallRun]
 ; Stop the server before removing the installed executable.
@@ -153,6 +133,11 @@ Filename: "{app}\tty7-server.exe"; Parameters: "--stop"; Flags: runhidden waitun
 Filename: "{app}\tty7-app.exe"; Parameters: "--unregister-explorer-menu"; Flags: runhidden waituntilterminated; RunOnceId: "UnregisterExplorerMenu"
 
 [Code]
+function RestartAfterUpdate: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:RESTARTAPP|0}') = '1');
+end;
+
 (* Stop the server before replacing its executable. *)
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
@@ -239,15 +224,11 @@ begin
     HKEY_CURRENT_USER, 'Software\Classes\Directory\Background\shell\tty7');
 end;
 
-(* Remove the toast activator's COM registration.
-
-  `core::aumid` writes HKCU\Software\Classes\CLSID\{…}\LocalServer32 at launch
-  so that a click on a toast in notification history can start tty7. Left
-  behind, it would point COM at a deleted exe. Only the class's own key is
-  deleted; a missing key is a no-op. HKCU for the same reason as the PATH
-  entry above: that is the only hive the app writes. *)
+(* Remove the per-user notification registration written by the application. *)
 procedure RemoveToastActivator();
 begin
+  RegDeleteKeyIncludingSubkeys(
+    HKEY_CURRENT_USER, 'Software\Classes\AppUserModelId\com.github.tty7');
   RegDeleteKeyIncludingSubkeys(
     HKEY_CURRENT_USER, 'Software\Classes\CLSID\{4E1F6381-E90B-4BED-9156-A9013F718FE6}');
 end;

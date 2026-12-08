@@ -13,7 +13,7 @@
 use std::rc::Rc;
 
 use gpui::component::input::{Input, InputState};
-use gpui::component::{ActiveTheme as _, Icon, h_flex, v_flex};
+use gpui::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
 use gpui::{
     AnyElement, App, BoxShadow, ClickEvent, Div, ElementId, FontWeight, Hsla, IntoElement,
     MouseButton, Rems, SharedString, Stateful, Window, div, point, prelude::*, px, rems,
@@ -284,7 +284,7 @@ pub(crate) struct Btn {
     kind: BtnKind,
     disabled: bool,
     dimmed: bool,
-    icon: Option<SharedString>,
+    icon: Option<Icon>,
     size: Option<Rems>,
     handler: Option<ClickHandler>,
 }
@@ -316,8 +316,8 @@ impl Btn {
         self.dimmed = dimmed;
         self
     }
-    pub(crate) fn icon(mut self, path: impl Into<SharedString>) -> Self {
-        self.icon = Some(path.into());
+    pub(crate) fn icon(mut self, icon: impl Into<Icon>) -> Self {
+        self.icon = Some(icon.into());
         self
     }
     pub(crate) fn text_size(mut self, size: Rems) -> Self {
@@ -394,8 +394,8 @@ impl RenderOnce for Btn {
         let fades = kind != BtnKind::Primary;
         el.when(fades && self.disabled, |b| b.opacity(0.45))
             .when(fades && self.dimmed && !self.disabled, |b| b.opacity(0.55))
-            .when_some(self.icon, |b, path| {
-                b.child(Icon::empty().path(path).size(px(10.)).text_color(tk.k6))
+            .when_some(self.icon, |b, icon| {
+                b.child(icon.size(px(12.)).text_color(tk.k6))
             })
             .child(self.label)
             .when_some(self.handler.filter(|_| !self.disabled), |b, handler| {
@@ -431,8 +431,7 @@ pub(crate) fn keycap(key: impl Into<SharedString>, tk: &Tk) -> Div {
 
 /// A search glass the size the design draws it beside a field.
 pub(crate) fn search_glass(size: f32, tk: &Tk) -> Icon {
-    Icon::empty()
-        .path("icons/settings/search.svg")
+    Icon::new(IconName::Search)
         .size(px(size))
         .text_color(tk.k35)
 }
@@ -613,20 +612,14 @@ pub(crate) fn select_trigger(
 }
 
 pub(crate) fn chevron_down(tk: &Tk) -> Icon {
-    Icon::empty()
-        .path("icons/settings/chevron-down.svg")
-        .size(px(10.))
+    Icon::new(IconName::ChevronDown)
+        .size(px(12.))
         .text_color(tk.k45)
 }
 
 pub(crate) fn check_mark(visible: bool, tk: &Tk) -> Div {
     div().size(px(12.)).flex_shrink_0().when(visible, |d| {
-        d.child(
-            Icon::empty()
-                .path("icons/settings/check.svg")
-                .size(px(12.))
-                .text_color(tk.fg),
-        )
+        d.child(Icon::new(IconName::Check).size(px(12.)).text_color(tk.fg))
     })
 }
 

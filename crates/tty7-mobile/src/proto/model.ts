@@ -25,18 +25,10 @@ export enum LayoutSide {
   UNRECOGNIZED = "UNRECOGNIZED",
 }
 
-export enum RemoteKind {
-  REMOTE_KIND_UNSPECIFIED = "REMOTE_KIND_UNSPECIFIED",
-  REMOTE_KIND_SSH = "REMOTE_KIND_SSH",
-  REMOTE_KIND_WSL = "REMOTE_KIND_WSL",
-  UNRECOGNIZED = "UNRECOGNIZED",
-}
-
 export enum AgentKind {
   AGENT_KIND_UNSPECIFIED = "AGENT_KIND_UNSPECIFIED",
   AGENT_KIND_CLAUDE = "AGENT_KIND_CLAUDE",
   AGENT_KIND_CODEX = "AGENT_KIND_CODEX",
-  AGENT_KIND_GEMINI = "AGENT_KIND_GEMINI",
   AGENT_KIND_AIDER = "AGENT_KIND_AIDER",
   AGENT_KIND_AMP = "AGENT_KIND_AMP",
   AGENT_KIND_OPEN_CODE = "AGENT_KIND_OPEN_CODE",
@@ -57,11 +49,7 @@ export enum AgentKind {
   AGENT_KIND_QODER_CLI = "AGENT_KIND_QODER_CLI",
   AGENT_KIND_CRUSH = "AGENT_KIND_CRUSH",
   AGENT_KIND_CODE_BUDDY = "AGENT_KIND_CODE_BUDDY",
-  AGENT_KIND_EMPRYO = "AGENT_KIND_EMPRYO",
-  AGENT_KIND_PRIME_AGENT = "AGENT_KIND_PRIME_AGENT",
   AGENT_KIND_QODER_CLI_CN = "AGENT_KIND_QODER_CLI_CN",
-  AGENT_KIND_MUSE = "AGENT_KIND_MUSE",
-  AGENT_KIND_JCODE = "AGENT_KIND_JCODE",
   UNRECOGNIZED = "UNRECOGNIZED",
 }
 
@@ -95,6 +83,14 @@ export enum AgentEventKind {
   UNRECOGNIZED = "UNRECOGNIZED",
 }
 
+export enum CursorShape {
+  CURSOR_SHAPE_UNSPECIFIED = "CURSOR_SHAPE_UNSPECIFIED",
+  CURSOR_SHAPE_BLOCK = "CURSOR_SHAPE_BLOCK",
+  CURSOR_SHAPE_BAR = "CURSOR_SHAPE_BAR",
+  CURSOR_SHAPE_UNDERLINE = "CURSOR_SHAPE_UNDERLINE",
+  UNRECOGNIZED = "UNRECOGNIZED",
+}
+
 export enum WorkingDirectoryStrategy {
   WORKING_DIRECTORY_STRATEGY_UNSPECIFIED = "WORKING_DIRECTORY_STRATEGY_UNSPECIFIED",
   WORKING_DIRECTORY_STRATEGY_INHERIT = "WORKING_DIRECTORY_STRATEGY_INHERIT",
@@ -120,21 +116,14 @@ export enum ShellMark {
   UNRECOGNIZED = "UNRECOGNIZED",
 }
 
-export enum ImageFormat {
-  IMAGE_FORMAT_UNSPECIFIED = "IMAGE_FORMAT_UNSPECIFIED",
-  IMAGE_FORMAT_RGB = "IMAGE_FORMAT_RGB",
-  IMAGE_FORMAT_RGBA = "IMAGE_FORMAT_RGBA",
-  IMAGE_FORMAT_PNG = "IMAGE_FORMAT_PNG",
-  UNRECOGNIZED = "UNRECOGNIZED",
-}
-
 export interface State {
   workspaces?: Workspace[] | undefined;
   tabs?: Tab[] | undefined;
   panes?: Pane[] | undefined;
-  config?: ServerConfig | undefined;
+  settings?: ServerSettings | undefined;
   access?: RemoteAccessState | undefined;
   revision?: string | undefined;
+  serverInstanceId?: string | undefined;
 }
 
 export interface Workspace {
@@ -179,7 +168,6 @@ export interface TabGroup {
 }
 
 export interface AutoGroupKey {
-  sshHost?: string | undefined;
   repo?: string | undefined;
   cwd?: string | undefined;
 }
@@ -187,18 +175,12 @@ export interface AutoGroupKey {
 export interface Pane {
   id?: string | undefined;
   cwd?: string | undefined;
-  shell?: ShellLaunch | undefined;
+  shell?: ShellInfo | undefined;
   terminalTitle?: string | undefined;
   busy?: boolean | undefined;
-  remote?: RemoteSession | undefined;
   git?: GitState | undefined;
   agent?: AgentState | undefined;
-}
-
-export interface ShellLaunch {
-  program?: string | undefined;
-  args?: string[] | undefined;
-  argsAreTty7Defaults?: boolean | undefined;
+  displayCwd?: string | undefined;
 }
 
 export interface TerminalSize {
@@ -206,12 +188,6 @@ export interface TerminalSize {
   rows?: number | undefined;
   cellW?: number | undefined;
   cellH?: number | undefined;
-}
-
-export interface RemoteSession {
-  kind?: RemoteKind | undefined;
-  argv?: string[] | undefined;
-  target?: string | undefined;
 }
 
 export interface PaneProcesses {
@@ -268,14 +244,7 @@ export interface AgentState {
   hookReported?: boolean | undefined;
   toolCompletions?: string | undefined;
   completedTurns?: string | undefined;
-  settings?: AgentSettings | undefined;
   statusSince?: string | undefined;
-}
-
-export interface AgentSettings {
-  permissionMode?: string | undefined;
-  model?: string | undefined;
-  effort?: string | undefined;
 }
 
 export interface AgentHook {
@@ -284,7 +253,7 @@ export interface AgentHook {
   target?: string | undefined;
 }
 
-export interface ServerConfig {
+export interface ServerSettings {
   shell?: ShellConfig | undefined;
   customShells?: CustomShell[] | undefined;
   workingDirectory?: WorkingDirectory | undefined;
@@ -294,21 +263,37 @@ export interface ServerConfig {
   httpProxy?: string | undefined;
   restoreSession?: boolean | undefined;
   restoreAgentSessions?: boolean | undefined;
+  terminal?: TerminalSettings | undefined;
 }
 
-export interface ServerConfig_EnvEntry {
+export interface ServerSettings_EnvEntry {
   key: string;
   value: string;
 }
 
-export interface ServerConfig_AgentCommandsEntry {
+export interface ServerSettings_AgentCommandsEntry {
   key: string;
   value: string;
 }
 
-export interface ServerConfig_AgentLaunchEntry {
+export interface ServerSettings_AgentLaunchEntry {
   key: string;
   value: string;
+}
+
+export interface TerminalSettings {
+  maxScrollbackLines?: number | undefined;
+  colors?: TerminalColors | undefined;
+  cursorShape?: CursorShape | undefined;
+  cursorBlink?: boolean | undefined;
+}
+
+export interface TerminalColors {
+  dark?: boolean | undefined;
+  foreground?: number | undefined;
+  background?: number | undefined;
+  cursor?: number | undefined;
+  ansiPalette?: number[] | undefined;
 }
 
 export interface ShellConfig {
@@ -331,24 +316,12 @@ export interface ShellInfo {
   label?: string | undefined;
   program?: string | undefined;
   args?: string[] | undefined;
-  argsAreTty7Defaults?: boolean | undefined;
-  userAuthored?: boolean | undefined;
+  isDefault?: boolean | undefined;
 }
 
 export interface ServerInfo {
-  instance?: string | undefined;
-  build?: string | undefined;
   apiVersion?: number | undefined;
-  features?: string[] | undefined;
-  home?: string | undefined;
-  separator?: string | undefined;
-}
-
-export interface ServerStats {
-  pid?: number | undefined;
-  uptime?: string | undefined;
-  paneCount?: string | undefined;
-  socket?: string | undefined;
+  version?: string | undefined;
 }
 
 export interface RemoteAccessState {
@@ -422,34 +395,9 @@ export interface TerminalNotification {
 }
 
 export interface TerminalSnapshot {
-  events?: TerminalReplayEvent[] | undefined;
-}
-
-export interface TerminalReplayEvent {
-  size?: TerminalSize | undefined;
-  output?: string | undefined;
-  image?: TerminalImage | undefined;
-  deleteImage?: ImageSelector | undefined;
-  shellMark?: ShellMark | undefined;
-}
-
-export interface TerminalImage {
-  id?: number | undefined;
-  number?: number | undefined;
-  placement?: number | undefined;
-  width?: number | undefined;
-  height?: number | undefined;
-  cols?: number | undefined;
-  rows?: number | undefined;
   data?: string | undefined;
-  format?: ImageFormat | undefined;
-  compressed?: boolean | undefined;
-}
-
-export interface ImageSelector {
-  target?: number | undefined;
-  id?: number | undefined;
-  placement?: number | undefined;
+  generation?: string | undefined;
+  records?: number | undefined;
 }
 
 export interface ClipboardWrite {

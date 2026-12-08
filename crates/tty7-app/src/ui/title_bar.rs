@@ -222,13 +222,10 @@ impl Tty7App {
             .child(
                 div().occlude().flex_shrink_0().child(
                     chrome_tile(
-                        Button::new("titlebar-right-panel")
-                            // Keep the outline fixed; only the panel region's
-                            // fill changes to show whether the panel is visible.
-                            .icon(Icon::empty().path(match panel_open {
-                                true => "icons/panel-right.svg",
-                                false => "icons/panel-right-collapsed.svg",
-                            })),
+                        Button::new("titlebar-right-panel").icon(match panel_open {
+                            true => IconName::PanelRightClose,
+                            false => IconName::PanelRightOpen,
+                        }),
                         cx,
                     )
                     .rounded_lg()
@@ -311,8 +308,7 @@ impl Tty7App {
                     )
                     .child(
                         chrome_tile(
-                            Button::new("titlebar-settings")
-                                .icon(Icon::empty().path("icons/setting.svg")),
+                            Button::new("titlebar-settings").icon(IconName::Settings),
                             cx,
                         )
                         .rounded_lg()
@@ -335,8 +331,7 @@ impl Tty7App {
                     )
                     .child(
                         chrome_tile(
-                            Button::new("titlebar-expand-sidebar")
-                                .icon(Icon::empty().path("icons/panel-left-collapsed.svg")),
+                            Button::new("titlebar-expand-sidebar").icon(IconName::PanelLeftOpen),
                             cx,
                         )
                         .rounded_lg()

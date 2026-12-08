@@ -1,24 +1,23 @@
-//! One set of rules for putting a real path onto a command line, shared by
-//! everything that inserts one.
+//! Shared quoting rules for shell literals and paths inserted into command lines.
 //!
-//! Three shells, three rules:
+//! The quoting rules depend on the interpreter:
 //!
 //! - cmd.exe treats only double quotes as quoting. A single quote is an
 //!   ordinary character there, so the POSIX form splits the path at its first
 //!   space. Windows paths cannot contain `"`, so there is nothing to escape
 //!   inside the quotes.
-//! - PowerShell takes `'...'`, and writes an embedded `'` twice. The POSIX
-//!   `'\''` seam is not a seam there — PowerShell does not join a quoted
+//! - PowerShell takes `'...'`, doubling ASCII and typographic single quotes.
+//!   The POSIX `'\''` seam is not a seam there — PowerShell does not join a quoted
 //!   string to the bare word beside it — so `C:\Users\O'Brien` came out as
 //!   something PowerShell reads as three tokens.
 //! - Every POSIX shell takes `'...'` too, and breaks out for an embedded `'`
 //!   via `'\''`.
 //!
-//! Backslash escaping is not used to quote anywhere. Only POSIX shells
-//! understand it, and on Windows it collides head-on with the path separator.
+//! For an SSH login shell that may be POSIX or fish, backslashes are escaped
+//! outside single quotes so both interpreters preserve them.
 //!
-//! A leading `~/` stays outside the quotes: quoting it would make it a literal
-//! and lose the home expansion the user is asking for.
+//! When inserting a path, a leading `~/` stays outside the quotes so the shell
+//! can expand it. Literal quoting keeps `~` inside the quotes.
 
 /// Characters that need no quoting in any shell we target.
 fn is_bare(c: char) -> bool {
@@ -30,10 +29,12 @@ fn is_bare(c: char) -> bool {
 pub enum Quoting {
     /// cmd.exe: `"..."`, and a Windows path cannot hold a `"` to escape.
     Cmd,
-    /// PowerShell and pwsh: `'...'`, with an embedded `'` written `''`.
+    /// PowerShell and pwsh: `'...'`, doubling ASCII and typographic single quotes.
     PowerShell,
-    /// Everything else: `'...'`, with an embedded `'` written `'\''`.
+    /// POSIX: `'...'`, with an embedded `'` written `'\''`.
     Posix,
+    /// POSIX and fish: backslashes are escaped outside the single quotes.
+    PosixOrFish,
 }
 
 /// The shell binary's name, without a directory and without a `.exe` suffix.
@@ -51,8 +52,7 @@ fn base_name(program: &str) -> &str {
 /// `shell_program` is the pane's shell binary as `ShellSpec::program` reports
 /// it. `None` means the pane has not resolved one yet, and the platform is the
 /// only evidence there is: a Windows pane is overwhelmingly PowerShell, and
-/// everywhere else it is something POSIX. (WSL panes get their paths rewritten
-/// to `/mnt/...` before they reach here.)
+/// everywhere else it is something POSIX.
 pub fn quoting_for(shell_program: Option<&str>) -> Quoting {
     let Some(base) = shell_program.map(base_name) else {
         return if cfg!(windows) {
@@ -77,8 +77,7 @@ pub fn quoting_for(shell_program: Option<&str>) -> Quoting {
 /// they refuse the whole line, `a` included. Windows PowerShell 5.1 calls it an
 /// invalid statement separator (pwsh 7 added it), nu and elvish have no such
 /// operator, and fish only gained it in 3.0 — anything older is long past its
-/// end of life, so a bare `fish` counts. `wsl` is out: which shell it lands in
-/// is the distro's business.
+/// end of life, so a bare `fish` counts.
 pub fn runs_or_list(shell_program: &str) -> bool {
     const OR_LIST: &[&str] = &[
         "sh", "bash", "zsh", "dash", "ash", "ksh", "mksh", "oksh", "yash", "fish", "pwsh", "cmd",
@@ -96,10 +95,7 @@ pub fn quote_for_shell(path: &str, shell_program: Option<&str>) -> String {
 /// [`quote_for_shell`] with the dialect already decided.
 fn quote_as(path: &str, quoting: Quoting) -> String {
     if path.is_empty() {
-        return match quoting {
-            Quoting::Cmd => "\"\"".to_string(),
-            _ => "''".to_string(),
-        };
+        return quote_literal(path, quoting);
     }
     // `~/` has to stay unquoted for the shell to expand it, so quote only the
     // rest. A bare `~` is already covered by `is_bare`.
@@ -112,10 +108,42 @@ fn quote_as(path: &str, quoting: Quoting) -> String {
     if path.chars().all(is_bare) {
         return path.to_string();
     }
+    quote_literal(path, quoting)
+}
+
+/// Always wraps the value in quotes, without home expansion or bare-word shortcuts.
+/// `Cmd` retains the Windows-path contract: embedded double quotes are unsupported,
+/// and cmd.exe may still expand percent signs or delayed-expansion exclamation marks.
+pub fn quote_literal(value: &str, quoting: Quoting) -> String {
     match quoting {
-        Quoting::Cmd => format!("\"{path}\""),
-        Quoting::PowerShell => format!("'{}'", path.replace('\'', "''")),
-        Quoting::Posix => format!("'{}'", path.replace('\'', r"'\''")),
+        Quoting::Cmd => format!("\"{value}\""),
+        Quoting::PowerShell => {
+            let mut out = String::with_capacity(value.len() + 2);
+            out.push('\'');
+            for c in value.chars() {
+                if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+                    out.push(c);
+                }
+                out.push(c);
+            }
+            out.push('\'');
+            out
+        }
+        Quoting::Posix | Quoting::PosixOrFish => {
+            let mut out = String::with_capacity(value.len() + 2);
+            out.push('\'');
+            for c in value.chars() {
+                match c {
+                    '\'' => out.push_str(r"'\''"),
+                    // POSIX preserves backslashes inside single quotes; fish can
+                    // consume them. Outside the quotes, both read \\ as one.
+                    '\\' if quoting == Quoting::PosixOrFish => out.push_str(r"'\\'"),
+                    c => out.push(c),
+                }
+            }
+            out.push('\'');
+            out
+        }
     }
 }
 
@@ -140,7 +168,6 @@ mod tests {
             r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
             "nu",
             "/usr/local/bin/elvish",
-            "wsl.exe",
             "",
         ] {
             assert!(!runs_or_list(no), "{no}");

@@ -37,18 +37,13 @@ pub struct Host {
         Option<(
             std::time::Instant,
             Vec<i32>,
-            tty7_client::v1::ListShellsResponse,
+            Vec<tty7_client::v1::ShellInfo>,
         )>,
     >,
     task: tokio::task::JoinHandle<()>,
 }
 
 impl Host {
-    pub async fn connect(id: HostId, mut client: Client) -> Result<Arc<Self>, tonic::Status> {
-        let info = client.server_info().await?;
-        Self::subscribe(id, client, info).await
-    }
-
     pub async fn subscribe(
         id: HostId,
         mut client: Client,
@@ -88,13 +83,9 @@ impl Host {
         !self.task.is_finished()
     }
 
-    pub async fn invalidate_inventory(&self) {
-        *self.inventory.lock().await = None;
-    }
-
     pub async fn shell_inventory(
         &self,
-    ) -> Result<(Vec<i32>, tty7_client::v1::ListShellsResponse), tonic::Status> {
+    ) -> Result<(Vec<i32>, Vec<tty7_client::v1::ShellInfo>), tonic::Status> {
         let requested = std::time::Instant::now();
         let mut cached = self.inventory.lock().await;
         if let Some((at, agents, shells)) = cached.as_ref()
@@ -102,18 +93,20 @@ impl Host {
         {
             return Ok((agents.clone(), shells.clone()));
         }
+        let started = std::time::Instant::now();
         let mut agents_rpc = self.client.rpc.clone();
         let mut shells_rpc = self.client.rpc.clone();
         let (agents, shells) = tokio::try_join!(
             agents_rpc.list_installed_agents(tty7_client::v1::ListInstalledAgentsRequest {}),
             shells_rpc.list_shells(tty7_client::v1::ListShellsRequest {}),
         )?;
-        let result = (agents.into_inner().agents, shells.into_inner());
-        *cached = Some((
-            std::time::Instant::now(),
-            result.0.clone(),
-            result.1.clone(),
-        ));
+        let mut stream = shells.into_inner();
+        let mut entries = Vec::new();
+        while let Some(shell) = stream.message().await? {
+            entries.push(shell);
+        }
+        let result = (agents.into_inner().agents, entries);
+        *cached = Some((started, result.0.clone(), result.1.clone()));
         Ok(result)
     }
 }

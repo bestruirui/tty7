@@ -1,7 +1,7 @@
 //! Integrations: the agent hooks that put each agent's live status in the
 //! sidebar, per machine, and the `tty7` command on PATH.
 
-use crate::ui::agent_display::AgentDisplay as _;
+use crate::ui::agent_display;
 use tty7_client::v1::{AgentKind as HookAgent, HookStatus as HooksState};
 
 use super::kit::{self, BtnKind, Tk, fs};
@@ -101,15 +101,14 @@ impl Tty7App {
                 t_plural(L10nKey::SettingsOfflineMachines, offline, &[]).into(),
             ));
         }
-        let machine_icon = Icon::empty()
-            .path(if selected.is_local() {
-                "icons/settings/machine-local.svg"
-            } else {
-                "icons/settings/machine-remote.svg"
-            })
-            .size(px(12.))
-            .text_color(tk.k5)
-            .into_any_element();
+        let machine_icon = Icon::new(if selected.is_local() {
+            gpui::assets::IconName::Monitor
+        } else {
+            gpui::assets::IconName::Server
+        })
+        .size(px(12.))
+        .text_color(tk.k5)
+        .into_any_element();
         let machine = self.settings_dropdown(
             "agent-hooks-machine",
             current.clone(),
@@ -373,9 +372,9 @@ impl Tty7App {
                     false,
                     move |_this, _w, cx| {
                         let path = crate::core::ssh::profile::expand_tilde(&target);
-                        cx.reveal_path(&crate::ui::path_display::native_separators(
-                            std::path::Path::new(&path),
-                        ));
+                        cx.reveal_path(&tty7_common::path::local_spelling(std::path::Path::new(
+                            &path,
+                        )));
                     },
                 ));
             }
@@ -406,8 +405,7 @@ impl Tty7App {
                         .when(open, |d| d.bg(tk.k05))
                         .hover(move |s| s.bg(tk.k05))
                         .child(
-                            Icon::empty()
-                                .path("icons/settings/more.svg")
+                            Icon::new(IconName::Ellipsis)
                                 .size(px(12.))
                                 .text_color(tk.k5),
                         )
@@ -437,25 +435,13 @@ impl Tty7App {
                     .gap(px(12.))
                     .items_center()
                     .child(
-                        // The tab bar's agent disc: the brand field, the mark
-                        // on it, and a hairline where the field is the page.
                         div()
                             .size(px(20.))
                             .flex_shrink_0()
-                            .rounded_full()
-                            .bg(rgb(mark.accent_rgb()))
-                            .when(presets::needs_edge(mark.accent_rgb(), tk.page), |d| {
-                                d.shadow(vec![kit::ring(tk.k15, 0.5, false)])
-                            })
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(
-                                gpui::svg()
-                                    .path(mark.icon_path())
-                                    .size(px(11.))
-                                    .text_color(rgb(mark.icon_rgb())),
-                            ),
+                            .child(agent_display::agent_icon(mark, 18., tk.fg)),
                     )
                     .child(
                         v_flex()

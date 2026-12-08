@@ -54,17 +54,18 @@ npm run tauri ios init       # once: generates src-tauri/gen/apple
 npm run tauri ios dev        # simulator, or pick a connected device
 ```
 
-Releases go to TestFlight from CI (see [Releasing](#releasing)). To send one from this
-machine instead, signed in to Xcode with an account on the team, or with an App Store
-Connect API key in `ASC_KEY_ID`, `ASC_ISSUER_ID` and `ASC_KEY_PATH`:
+CI builds unsigned IPAs for users to sign with their own Apple ID. To build one locally
+after initializing the iOS project:
 
 ```sh
-scripts/testflight.sh              # archive, sign for the App Store, upload
-scripts/testflight.sh --no-upload  # a signed .ipa in build/testflight/ instead
+cp src-tauri/icons/ios/*.png src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset/
+npm run tauri ios build -- --no-sign --target aarch64
 ```
 
-The build is `<version>.<n>`; `n` defaults to the time, so each upload is higher than the
-last. `--build-number 7` picks it.
+The IPA is written to `src-tauri/gen/apple/build/arm64/tty7.ipa`. Use
+[Sideloadly](https://sideloadly.io/) on Windows or macOS to sign and install it with your
+own Apple ID. Free accounts require renewing the signature every seven days. Enable
+Developer Mode on the iPhone if prompted.
 
 ### Android
 
@@ -95,32 +96,32 @@ keyPassword=…
 
 ### Releasing
 
-Both platforms ship at one version, apart from the desktop's:
+Desktop, Android and iOS share one release version:
 
-1. Raise `version` in `src-tauri/tauri.conf.json` and merge it. Each version must be higher
-   than the last: Android installs over a build only when its versionCode, which Tauri
-   derives from the version, is higher.
-2. Tag that commit `mobile-v<version>` and push the tag.
+1. Raise `workspace.package.version` in the root `Cargo.toml` and update the workspace
+   package versions in `Cargo.lock`.
+   Increase the version for each release so Android's derived versionCode also increases.
+2. Tag that commit `v<version>` and push the tag.
 
-`.github/workflows/mobile.yml` then:
+`.github/workflows/release.yml` then:
 
-- **Android:** builds a signed arm64 APK and attaches it to a draft release, which you
-  publish. The release is never marked latest, because the desktop updater reads
-  `/releases/latest`.
-- **iOS:** uploads a build to TestFlight. It reaches testers once App Store Connect has
-  processed it, and, for the external group, once Beta App Review passes.
-- **Checks:** a tag that doesn't match `tauri.conf.json` fails the run.
+- **Android:** builds a signed arm64 APK.
+- **iOS:** builds an unsigned arm64 IPA for users to sign themselves.
+- **Version:** copies `workspace.package.version` into the mobile configuration before
+  building each mobile package.
+- **Release:** collects the desktop and mobile packages, generates `checksums.txt`, and
+  publishes them together after all platform builds succeed.
 
-Running the workflow by hand builds both platforms but uploads nothing.
+Running the workflow by hand on a branch keeps the packages as workflow artifacts
+without creating a release.
 
 Secrets:
 
 | Secret | What |
 |---|---|
 | `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` | the Android release key |
-| `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8` | an App Store Connect API key with the Admin role, which signs and uploads iOS builds (App Manager keys may not sign in the cloud) |
 
-Keep both keys outside GitHub as well; secrets can't be read back. A phone feature that
+Keep the signing key outside GitHub as well; secrets can't be read back. A phone feature that
 needs a newer desktop says so when the desktop is older, so the release notes should name
 the desktop version a release needs.
 

@@ -92,22 +92,12 @@ pub(crate) fn waiting_for(secs: u64) -> String {
     t_fmt(L10nKey::AgentWaitingFor, &[("age", &compact_age(secs))])
 }
 
-/// `home` belongs to the machine the workspace is on — every row here can
-/// name a directory on another one, and this machine's home says nothing
-/// about those (#580). `None` shows the path in full.
-pub(crate) fn display_path(path: &std::path::Path, home: Option<&std::path::Path>) -> String {
-    let text = path.to_string_lossy();
-    let text = crate::ui::path_display::readable_path(&text);
-    // Same home-abbreviation the Info panel and sidebar use: separators
-    // normalized, case folded (#544).
-    let shortened = crate::ui::path_display::abbreviate_home(&text, home).into_owned();
-    if shortened.chars().count() <= PICKER_PATH_MAX {
-        return shortened;
+pub(crate) fn display_path(path: &str) -> String {
+    let count = path.chars().count();
+    if count <= PICKER_PATH_MAX {
+        return path.to_owned();
     }
-    let tail: String = shortened
-        .chars()
-        .skip(shortened.chars().count() - PICKER_PATH_MAX)
-        .collect();
+    let tail: String = path.chars().skip(count - PICKER_PATH_MAX).collect();
     format!("…{}", snap_to_separator(&tail))
 }
 
@@ -335,11 +325,9 @@ mod strip_layout_tests {
     use crate::ui::remote_workspace::ConnectFlow;
     use gpui::{TestAppContext, VisualTestContext, px, size};
 
-    fn box_at(port: u16) -> RemoteTarget {
-        RemoteTarget::Direct {
-            user: "hw".into(),
-            host: "build-box".into(),
-            port,
+    fn box_at(id: u16) -> RemoteTarget {
+        RemoteTarget::Profile {
+            id: uuid::Uuid::from_u128(u128::from(id)),
         }
     }
 
@@ -353,10 +341,17 @@ mod strip_layout_tests {
     ) -> VisualTestContext {
         let (app, mut vcx) = crate::ui::app::test_window::harness(cx);
         let workspace = app.read_with(&vcx, |app, _| app.workspace);
-        // A port per case: the install progress table is a process-wide static
+        // A host ID per case: the install progress table is a process-wide static
         // keyed by machine, and these tests share a process.
         let target = box_at(if installing.is_some() { 22 } else { 2222 });
         vcx.update(|_, cx| {
+            let RemoteTarget::Profile { id } = &target;
+            let mut profile = crate::core::ssh::profile::SshProfile::new("build-box");
+            profile.id = *id;
+            profile.host = "build-box".into();
+            cx.global_mut::<crate::core::config::Config>()
+                .ssh_profiles
+                .push(profile);
             WorkspaceStore::install_for_test(
                 cx,
                 WindowViews {
@@ -542,43 +537,17 @@ mod tests {
     }
 
     #[test]
-    fn display_path_collapses_home_and_elides_from_the_front() {
-        // The home is handed in rather than set in the environment: the row
-        // being drawn may belong to a workspace on another machine, so the
-        // caller names the home and nothing here reads `$HOME` (#580).
-        let home = Some(std::path::Path::new("/Users/tester"));
-        let shown = |p: &str| display_path(std::path::Path::new(p), home);
-
-        assert_eq!(shown("/Users/tester/repo/tty7"), "~/repo/tty7");
-        assert_eq!(shown("/opt/work"), "/opt/work");
-
-        let long = shown("/Users/tester/very/deeply/nested/projects/area/thing");
-        assert!(long.starts_with('…'), "{long} should be front-elided");
-        assert!(long.ends_with("thing"), "{long} must keep the tail");
-        // Snapping to a separator can only shorten what the char budget kept.
+    fn display_path_elides_from_the_front() {
+        assert_eq!(display_path("~/repo/tty7"), "~/repo/tty7");
+        assert_eq!(display_path("/opt/work"), "/opt/work");
+        let long = display_path("~/very/deeply/nested/projects/area/thing");
+        assert!(long.starts_with('…'));
+        assert!(long.ends_with("thing"));
         assert!(long.chars().count() <= PICKER_PATH_MAX + 1);
-
-        // A cut that lands mid-name drops the fragment rather than passing it
-        // off as a directory.
-        let midname = shown("/Users/tester/verylongish/deeply/nested/projects/area/thing");
-        assert_eq!(midname, "…/deeply/nested/projects/area/thing");
-    }
-
-    /// A workspace on another machine is elided the same way, but only its
-    /// own host's home may put a `~` on it (#580).
-    #[test]
-    fn display_path_does_not_measure_another_machine_by_this_one() {
-        let remote = std::path::Path::new("/home/deploy/app");
         assert_eq!(
-            display_path(remote, Some(std::path::Path::new("/home/deploy"))),
-            "~/app"
+            display_path("~/verylongish/deeply/nested/projects/area/thing"),
+            "…/deeply/nested/projects/area/thing"
         );
-        assert_eq!(
-            display_path(remote, Some(std::path::Path::new("/Users/tester"))),
-            "/home/deploy/app"
-        );
-        // No link to that host yet, so nothing here knows what `~` is there.
-        assert_eq!(display_path(remote, None), "/home/deploy/app");
     }
 
     /// The fragment only goes when the rest of the path can stand without it.
