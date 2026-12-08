@@ -1,0 +1,26 @@
+[package]
+name = "tty7-ghostty"
+version.workspace = true
+edition.workspace = true
+license = "Apache-2.0"
+publish = false
+links = "ghostty-vt"
+
+[package.metadata.ghostty]
+version = "1.0.2"
+app-version = "1.4.1-dev"
+sha256 = "c5c138c4a5673999b6678a4c7b48791c195ea86376cbb2221460a826eeaa16fc"
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[build-dependencies]
+bindgen = "0.72"
+flate2 = "1"
+reqwest.workspace = true
+sha2 = "0.11"
+tar = "0.4"
+toml_edit = "0.25"
+
+[lints]
+workspace = true

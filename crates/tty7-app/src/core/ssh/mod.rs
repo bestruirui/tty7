@@ -49,8 +49,7 @@ pub enum SshAuthMode {
     KeyboardInteractive,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum SshProxy {
     #[default]
     None,
@@ -66,6 +65,7 @@ pub enum SshProxy {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct SshAlgorithms {
     #[serde(default)]
     pub kex: Vec<String>,
@@ -89,6 +89,7 @@ pub enum SshForwardKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SshForwardRule {
     pub kind: SshForwardKind,
     pub bind_host: String,
@@ -103,86 +104,48 @@ pub struct SshForwardRule {
     pub enabled: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ForwardStatus {
     Listening,
     Error(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManagedForward {
     pub id: u64,
-    pub kind: SshForwardKind,
-    pub bind_host: String,
+    pub rule: SshForwardRule,
     pub bind_port: u16,
-    #[serde(default)]
-    pub target_host: String,
-    #[serde(default)]
-    pub target_port: u16,
-    #[serde(default)]
-    pub description: Option<String>,
     pub status: ForwardStatus,
-    /// Disabled forwards retain their rules but have no listening socket.
-    #[serde(default = "default_true")]
-    pub enabled: bool,
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SshSpec {
     pub host: String,
     pub port: u16,
     pub user: String,
 
     pub auth_mode: SshAuthMode,
-    #[serde(default)]
     pub identity_files: Vec<String>,
 
-    #[serde(default)]
     pub password: Option<String>,
-    #[serde(default)]
     pub key_passphrases: Option<std::collections::HashMap<String, String>>,
 
-    #[serde(default)]
     pub proxy: SshProxy,
-    #[serde(default)]
     pub jump: Option<Box<SshSpec>>,
 
-    #[serde(default)]
     pub forwards: Vec<SshForwardRule>,
 
-    #[serde(default)]
     pub keepalive_interval_s: Option<u32>,
-    #[serde(default)]
     pub keepalive_count_max: Option<u32>,
-    #[serde(default)]
     pub connect_timeout_s: Option<u32>,
 
-    #[serde(default)]
     pub algorithms: SshAlgorithms,
 
-    #[serde(default = "default_true")]
     pub verify_host_keys: bool,
-    #[serde(default)]
-    pub skip_banner: bool,
-    #[serde(default)]
     pub remote_clipboard_write: bool,
 
-    #[serde(default)]
     pub display_name: Option<String>,
-    #[serde(default)]
-    pub profile_id: Option<String>,
-}
-
-impl SshSpec {
-    pub fn without_secrets(&self) -> SshSpec {
-        SshSpec {
-            password: None,
-            key_passphrases: None,
-            jump: self.jump.as_ref().map(|j| Box::new(j.without_secrets())),
-            ..self.clone()
-        }
-    }
+    pub profile_id: Option<uuid::Uuid>,
 }
 
 impl std::fmt::Debug for SshSpec {
@@ -206,7 +169,6 @@ impl std::fmt::Debug for SshSpec {
             .field("connect_timeout_s", &self.connect_timeout_s)
             .field("algorithms", &self.algorithms)
             .field("verify_host_keys", &self.verify_host_keys)
-            .field("skip_banner", &self.skip_banner)
             .field("remote_clipboard_write", &self.remote_clipboard_write)
             .field("display_name", &self.display_name)
             .field("profile_id", &self.profile_id)
@@ -214,20 +176,13 @@ impl std::fmt::Debug for SshSpec {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct KnownHostId {
-    pub host: String,
-    pub key_type: String,
-    pub keyblob: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KiPrompt {
     pub text: String,
     pub echo: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthPromptKind {
     Password {
         user: String,
@@ -236,14 +191,12 @@ pub enum AuthPromptKind {
     KeyPassphrase {
         key_path: String,
         comment: String,
-        #[serde(default)]
         rejected: bool,
     },
     KeyboardInteractive {
         name: String,
         instructions: String,
         prompts: Vec<KiPrompt>,
-        #[serde(default)]
         stored_rejected: bool,
     },
     HostKeyUnknown {
@@ -251,7 +204,6 @@ pub enum AuthPromptKind {
         port: u16,
         algorithm: String,
         fingerprint_sha256: String,
-        #[serde(default)]
         previously_known_as: Option<String>,
     },
     HostKeyChanged {
@@ -266,7 +218,7 @@ pub enum AuthPromptKind {
     },
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum AuthResponse {
     Secret(String),
     Secrets(Vec<String>),
@@ -292,13 +244,6 @@ impl std::fmt::Debug for AuthResponse {
 pub const AUTH_DECLINED: &str = "authentication cancelled";
 
 pub const PROMPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
-
-fn home_dir() -> Option<std::path::PathBuf> {
-    let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-    std::env::var_os(name)
-        .filter(|value| !value.is_empty())
-        .map(Into::into)
-}
 
 fn default_true() -> bool {
     true

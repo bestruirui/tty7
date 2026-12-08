@@ -64,14 +64,10 @@ pub fn query(cwd: &Path) -> io::Result<Option<GitState>> {
     };
     Ok(Some(GitState {
         worktree_root: Some(
-            tty7_common::path_spelling::local_spelling_buf(root)
-                .to_string_lossy()
-                .into_owned(),
+            tty7_common::path::wire_path(&root.to_string_lossy(), cfg!(windows)).into_owned(),
         ),
         repo_root: Some(
-            tty7_common::path_spelling::local_spelling_buf(home)
-                .to_string_lossy()
-                .into_owned(),
+            tty7_common::path::wire_path(&home.to_string_lossy(), cfg!(windows)).into_owned(),
         ),
         branch: Some(branch),
         line_changes: counts.map(|(added, removed)| GitLineChanges { added, removed }),

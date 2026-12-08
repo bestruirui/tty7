@@ -9,7 +9,6 @@ mode: "custom"
 export const AGENTS = {
   claude: { name: "Claude Code", c: "#D97757" },
   codex: { name: "Codex", c: "#000000", edge: true },
-  gemini: { name: "Gemini", c: "#4285F4" },
   cursor: { name: "Cursor", c: "#9AA0A6" },
   opencode: { name: "OpenCode", c: "#6E56CF" },
   copilot: { name: "Copilot", c: "#8957E5" },
@@ -22,7 +21,7 @@ export const GROUPS = [
   ] },
   { name: "northwind", meta: "", items: [
     { a: "cursor", t: "Refactor session auth", b: "feat/session-auth", s: "waiting" },
-    { a: "gemini", t: "Fix pricing fetch timeout", b: "fix/pricing-fetch-timeout", s: "working" },
+    { a: "opencode", t: "Fix pricing fetch timeout", b: "fix/pricing-fetch-timeout", s: "working" },
   ] },
   { name: "orbit", meta: "main  ·  +104 −12", items: [
     { shell: true, t: "~/code/orbit", on: true },
@@ -171,7 +170,7 @@ export const AGENT_ROWS = [
   ["%12", "claude", "working", "Spin up a staging instance"],
   ["%14", "codex", "working", "Inspect CLI error logs"],
   ["%21", "cursor", "working", "Refactor session auth"],
-  ["%22", "gemini", "working", "Fix pricing fetch timeout"],
+  ["%22", "opencode", "working", "Fix pricing fetch timeout"],
   ["%31", "claude", "done", "Optimize route planner"],
 ];
 
@@ -314,7 +313,7 @@ export const TermPersist = ({ t }) => (
   </>} />
 );
 
-export const PERSIST_PANES = [["claude", "Handle empty daily summaries"], ["claude", "Spin up a staging instance"], ["codex", "Inspect CLI error logs"], ["gemini", "Fix pricing fetch timeout"]];
+export const PERSIST_PANES = [["claude", "Handle empty daily summaries"], ["claude", "Spin up a staging instance"], ["codex", "Inspect CLI error logs"], ["opencode", "Fix pricing fetch timeout"]];
 
 export const Frame = ({ ch, t }) => {
   const k = CHAPTERS[ch].key;
@@ -431,7 +430,7 @@ export const FEATURES = [
     p: "Ghost suggestions from your history, tab completion that explains each flag, syntax highlighting, click-to-place caret, real multi-line editing." },
   { t: "Agent-aware", href: "/agents/overview",
     d: "M8 8h8a3 3 0 0 1 3 3v5a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3v-5a3 3 0 0 1 3-3zM12 4v4M9.5 13h.01M14.5 13h.01",
-    p: "28 coding CLIs recognised on sight. Per-pane status dots, a notification when one needs you, and session resume after a reboot." },
+    p: "23 coding CLIs recognised on sight. Per-pane status dots, a notification when one needs you, and session resume after a reboot." },
   { t: "Remote work that feels local", href: "/remote/workspaces",
     d: "M5 4h14a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM5 13h14a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2zM7 7.5h.01M7 16.5h.01",
     p: "A native Rust SSH stack with profiles and port forwarding — plus remote workspaces where panes stay on the far machine." },
@@ -497,7 +496,7 @@ export const Home = () => (
         <h1>A terminal you can leave running.</h1>
         <p className="t7h-lede">Close the window, reboot, walk to a different laptop — the shells you started are still there, and so are the coding agents you left working in them.</p>
         <div className="t7h-ctas">
-          <a className="t7h-btn t7h-btn-primary" href="https://github.com/l0ng-ai/tty7/releases">Download tty7</a>
+          <a className="t7h-btn t7h-btn-primary" href="https://github.com/bestruirui/tty7/releases">Download tty7</a>
           <a className="t7h-btn t7h-btn-ghost" href="/introduction">Read the docs →</a>
         </div>
         <div className="t7h-platforms">macOS · Windows · Linux</div>
@@ -526,10 +525,10 @@ export const Home = () => (
             <li><Tick /><span><b>Back after a reboot.</b> Agent sessions resume where they were, in the pane they were in.</span></li>
           </ul>
           <div className="t7h-chips">
-            {["claude", "codex", "gemini", "cursor", "opencode", "copilot"].map((a) => (
+            {["claude", "codex", "cursor", "opencode", "copilot"].map((a) => (
               <span className="t7h-chip" key={a}><Glyph a={a} />{AGENTS[a].name}</span>
             ))}
-            <a className="t7h-chip is-more" href="/agents/overview">+20 more</a>
+            <a className="t7h-chip is-more" href="/agents/overview">+18 more</a>
           </div>
         </div>
         <AgentPanel />
@@ -547,7 +546,7 @@ export const Home = () => (
           <Bench title="DOOM-fire frame rate" hint="higher is better" big="888" unit="fps" max={888}
             rows={[["tty7", 888], ["Kitty", 617], ["Ghostty", 552], ["Alacritty", 485]]} />
         </div>
-        <p className="t7h-footnote">Apple M1 Pro, macOS 26.3.1, 155×40 grid, five-run averages. <a href="https://github.com/l0ng-ai/tty7/tree/main/scripts/bench">Reproduce it with one command →</a></p>
+        <p className="t7h-footnote">Apple M1 Pro, macOS 26.3.1, 155×40 grid, five-run averages. <a href="https://github.com/bestruirui/tty7/tree/main/scripts/bench">Reproduce it with one command →</a></p>
       </div>
     </section>
 
@@ -573,13 +572,13 @@ export const Home = () => (
         <h2 className="t7h-h2">Your shells will still be there.</h2>
         <p className="t7h-sub">Free and open source. Native on macOS, Windows, and Linux.</p>
         <div className="t7h-ctas">
-          <a className="t7h-btn t7h-btn-primary" href="https://github.com/l0ng-ai/tty7/releases">Download tty7</a>
+          <a className="t7h-btn t7h-btn-primary" href="https://github.com/bestruirui/tty7/releases">Download tty7</a>
           <a className="t7h-btn t7h-btn-ghost" href="/introduction">Read the docs →</a>
         </div>
         <div className="t7h-end-links">
-          <a href="https://github.com/l0ng-ai/tty7">GitHub</a>
+          <a href="https://github.com/bestruirui/tty7">GitHub</a>
           <a href="https://discord.gg/s3dethqz2V">Discord</a>
-          <a href="https://github.com/l0ng-ai/tty7/blob/main/CHANGELOG.md">Changelog</a>
+          <a href="https://github.com/bestruirui/tty7/blob/main/CHANGELOG.md">Changelog</a>
         </div>
       </section>
     </div>

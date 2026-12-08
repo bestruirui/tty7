@@ -10,7 +10,7 @@ pub struct CaptureSegment {
 }
 
 pub async fn connect(machine: Option<&str>) -> Result<(Client, tty7_client::v1::ServerInfo)> {
-    let mut client = match machine {
+    match machine {
         Some(name) => {
             let routes = tty7_client::connection::forwarded_servers()?;
             let found: Vec<&ForwardedServer> = routes
@@ -22,10 +22,8 @@ pub async fn connect(machine: Option<&str>) -> Result<(Client, tty7_client::v1::
                 [] => bail!("no forwarded connection for {name}; connect through the GUI first"),
                 _ => bail!("multiple connections match {name}; use the full connection key"),
             };
-            Client::connect(Loopback(route.port), Some(route.token)).await?
+            Ok(Client::open(Loopback(route.port), Some(route.token)).await?)
         }
-        None => Client::local().await?,
-    };
-    let info = client.server_info().await?;
-    Ok((client, info))
+        None => Ok(Client::open_local().await?),
+    }
 }

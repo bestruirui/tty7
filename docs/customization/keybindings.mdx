@@ -7,7 +7,7 @@ description: "Rebinding anything, chord sequences, and the tmux preset."
 grouped the same way Search Everywhere is. The search box at the top of
 Settings reaches this page too: type what a feature is called — `split`,
 `commit`, `sftp` — and the page narrows to the shortcuts for it. Action names
-work as well as labels, so a binding you read about in `keybindings.json` is
+work as well as labels, so a binding you read about in `app.json` is
 one search away from the row that sets it.
 
 ## Rebinding
@@ -48,7 +48,7 @@ the panel tabs. They are all in Search Everywhere, and all bindable here.
     "NextTab": "ctrl-alt-]",
     "SplitRight": ["cmd-d"],
     "ResizePaneLeft": "ctrl-alt-left",
-    "ToggleFullscreen": ""
+    "ToggleFullscreen": []
   }
 }
 ```
@@ -59,17 +59,12 @@ An action's value takes one of two shapes:
 |---|---|
 | `"ctrl-alt-]"` | **Add** this shortcut. The default keeps working — <kbd>⌃ ⇥</kbd> still opens the tab switcher |
 | `["cmd-d"]` | **Replace**: exactly these shortcuts, nothing else. List several to have several |
-| `""` or `[]` | **Unbind** the action |
+| `[]` | **Unbind** the action |
 
 Recording a shortcut on the Settings page replaces, so it writes the list
 shape. A shortcut you add that another action already uses is the one that
 runs. The exception is the terminal's own shortcuts: copy, paste, find, clear
 scrollback and insert newline keep theirs while a terminal has focus.
-
-Up to 26.9.2 a string replaced the default, and the Settings page wrote
-strings. So a shortcut you recorded in those versions now works *beside* the
-default it was meant to replace. To drop the default again, record the shortcut again
-or wrap it in a list: `"NewTab": ["cmd-shift-n"]`.
 
 The syntax is modifiers joined by `-`, then the key. Chords are separated by a
 space.

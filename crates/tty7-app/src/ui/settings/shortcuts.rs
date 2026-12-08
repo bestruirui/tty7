@@ -8,7 +8,7 @@ use super::*;
 impl Tty7App {
     pub(crate) fn render_settings_keybindings(&self, cx: &mut Context<Self>) -> AnyElement {
         let tk = Tk::of(cx);
-        let Some(s) = self.active_settings() else {
+        let Some(s) = self.settings.as_ref() else {
             return div().into_any_element();
         };
         let search = s.shortcut_search.clone();
@@ -228,11 +228,12 @@ impl Tty7App {
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let already = this
-                            .active_settings()
+                            .settings
+                            .as_ref()
                             .and_then(|s| s.recording.as_ref())
                             .is_some_and(|r| r.action == record_action);
                         if already {
-                            if let Some(s) = this.active_settings_mut() {
+                            if let Some(s) = this.settings.as_mut() {
                                 s.recording = None;
                             }
                             cx.notify();

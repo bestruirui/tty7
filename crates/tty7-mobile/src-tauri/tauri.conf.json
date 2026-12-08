@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "tty7",
-  "version": "0.1.6",
+  "version": "26.12.4",
   "identifier": "dev.tty7.mobile",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -19,7 +19,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src ipc: http://ipc.localhost"
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ipc: http://ipc.localhost"
     }
   },
   "bundle": {
@@ -32,11 +32,13 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "android": {
+      "debugApplicationIdSuffix": ".dev"
+    },
     "iOS": {
       "frameworks": [
         "SystemConfiguration"
       ],
-      "developmentTeam": "78SZC3DQ7B",
       "minimumSystemVersion": "15.0"
     }
   }

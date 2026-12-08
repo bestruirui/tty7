@@ -33,30 +33,13 @@ impl Subscription {
         for update in batch.changes {
             match update.change.unwrap() {
                 state_change::Change::Workspace(workspace) => {
-                    if let Some(current) = self
-                        .state
-                        .workspaces
-                        .iter_mut()
-                        .find(|v| v.id == workspace.id)
-                    {
-                        *current = workspace;
-                    } else {
-                        self.state.workspaces.push(workspace);
-                    }
+                    upsert(&mut self.state.workspaces, workspace, |a, b| a.id == b.id);
                 }
                 state_change::Change::Tab(tab) => {
-                    if let Some(current) = self.state.tabs.iter_mut().find(|v| v.id == tab.id) {
-                        *current = tab;
-                    } else {
-                        self.state.tabs.push(tab);
-                    }
+                    upsert(&mut self.state.tabs, tab, |a, b| a.id == b.id);
                 }
                 state_change::Change::Pane(pane) => {
-                    if let Some(current) = self.state.panes.iter_mut().find(|v| v.id == pane.id) {
-                        *current = pane;
-                    } else {
-                        self.state.panes.push(pane);
-                    }
+                    upsert(&mut self.state.panes, pane, |a, b| a.id == b.id);
                 }
                 state_change::Change::RemovedWorkspaceId(id) => {
                     self.state.workspaces.retain(|v| v.id.as_ref() != Some(&id));
@@ -67,11 +50,19 @@ impl Subscription {
                 state_change::Change::RemovedPaneId(id) => {
                     self.state.panes.retain(|v| v.id.as_ref() != Some(&id));
                 }
-                state_change::Change::Config(config) => self.state.config = Some(config),
+                state_change::Change::Settings(settings) => self.state.settings = Some(settings),
                 state_change::Change::Access(access) => self.state.access = Some(access),
             }
         }
         self.state.revision = batch.revision;
         Ok(())
+    }
+}
+
+fn upsert<T>(values: &mut Vec<T>, value: T, same_id: impl Fn(&T, &T) -> bool) {
+    if let Some(current) = values.iter_mut().find(|current| same_id(current, &value)) {
+        *current = value;
+    } else {
+        values.push(value);
     }
 }

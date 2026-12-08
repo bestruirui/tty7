@@ -1,26 +1,4 @@
-//! What a tab looks like to someone who is not the window showing it.
-//!
-//! A window renders its own tabs from live terminals: OSC titles, agent
-//! chatter, unread counts. Everyone else — the switcher listing a workspace
-//! it does not own, `tty7 tab ls` on the other side of a socket — has only
-//! the machine tree. This is the reading of that tree, kept in one place so
-//! the CLI and the GUI name a tab the same way.
-
-use crate::ui::agent_display::{AgentStatus, CLIAgent};
-use uuid::Uuid as TabId;
-
-/// Deliberately not serialisable: it is a reading of the machine tree, and
-/// both sides that want one have the tree already. Putting it on the wire
-/// would be sending a conclusion where the evidence has already gone.
-#[derive(Debug, Clone, PartialEq)]
-pub struct TabView {
-    pub id: TabId,
-    pub name: Option<String>,
-    pub osc_title: Option<String>,
-    pub cwd: Option<String>,
-    pub agent: Option<CLIAgent>,
-    pub status: Option<AgentStatus>,
-}
+//! Terminal title display helpers.
 
 /// The marks a coding agent writes in front of the title it sets while it
 /// works, and which of them to take back off.
@@ -46,14 +24,6 @@ const STATUS_MARKS: &[char] = &[
     '\u{25D0}', '\u{25D1}', '\u{25D2}', '\u{25D3}', '\u{2733}',
 ];
 
-/// Whether `c` is one of the braille cells the common spinners are built from.
-/// The whole block, because the frame sets differ between agents and every
-/// cell in it is a spinner frame somewhere — none is a character a human puts
-/// at the front of a tab's name.
-fn is_braille_frame(c: char) -> bool {
-    ('\u{2800}'..='\u{28FF}').contains(&c)
-}
-
 /// `title` with any leading status marks taken off.
 ///
 /// A mark only counts with whitespace behind it, which is how every agent
@@ -66,7 +36,8 @@ pub fn strip_status_mark(title: &str) -> &str {
         let Some(first) = chars.next() else {
             return rest;
         };
-        if !STATUS_MARKS.contains(&first) && !is_braille_frame(first) {
+        // Different spinners use different frames across the braille block.
+        if !STATUS_MARKS.contains(&first) && !('\u{2800}'..='\u{28FF}').contains(&first) {
             return rest;
         }
         let after = chars
@@ -94,7 +65,7 @@ pub fn strip_status_mark(title: &str) -> &str {
 ///
 /// Claude Code rewrites its title every few hundred milliseconds while it
 /// works, one quadrant of the circle at a time, and a tab never draws the mark
-/// ([`TabView::label`]). A repaint for such a title would paint the same label
+/// when rendering a tab. A repaint for such a title would paint the same label
 /// again. Trimmed the way `label` trims, so the two agree on what a tab shows.
 pub fn same_title_ignoring_status_mark(a: &str, b: &str) -> bool {
     strip_status_mark(a.trim()) == strip_status_mark(b.trim())

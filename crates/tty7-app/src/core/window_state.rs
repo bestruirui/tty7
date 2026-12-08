@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 const MIN_SIZE: f32 = 200.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WindowState {
     pub x: f32,
     pub y: f32,

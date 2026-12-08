@@ -1,5 +1,5 @@
 #!/bin/bash
-# Usage: bundle-linux.sh <target-triple> <arch-label>
+# Usage: bundle-linux.sh <gui-target> <arch-label> <headless-target>
 # Package the release binary into a tarball:
 #   dist/tty7-<version>-linux-<arch>.tar.gz
 #
@@ -12,6 +12,7 @@ set -euo pipefail
 
 TARGET="$1"
 ARCH="$2"
+HEADLESS_TARGET="$3"
 # Anchored on `= "` — see the note in bundle-macos.sh: the root manifest leads
 # with `version.workspace = true`, which a bare `^version` match would return
 # verbatim as the "version" and bake into every asset filename.
@@ -23,16 +24,16 @@ fi
 NAME="tty7-${VERSION}-linux-${ARCH}"
 STAGE="dist/${NAME}"
 
-rm -rf dist
+rm -rf "$STAGE"
 mkdir -p "$STAGE"
 
 cp "target/${TARGET}/release/tty7-app" "$STAGE/tty7-app"
 chmod +x "$STAGE/tty7-app"
-cp "target/${TARGET}/release/tty7-server" "$STAGE/tty7-server"
+cp "target/${HEADLESS_TARGET}/release/tty7-server" "$STAGE/tty7-server"
 chmod +x "$STAGE/tty7-server"
 # The CLI ships beside the GUI, which symlinks it onto PATH at launch (see
 # core::cli_install) by resolving it relative to its own executable.
-cp "target/${TARGET}/release/tty7" "$STAGE/tty7"
+cp "target/${HEADLESS_TARGET}/release/tty7" "$STAGE/tty7"
 chmod +x "$STAGE/tty7"
 # Release builds keep symbols (thin LTO, no profile strip); drop them here so
 # the archive isn't ~100 MB of debug info.

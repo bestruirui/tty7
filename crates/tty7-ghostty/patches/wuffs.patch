@@ -1,0 +1,10 @@
+--- a/pkg/wuffs/build.zig
++++ b/pkg/wuffs/build.zig
+@@ -97,6 +97,7 @@
+             .optimize = optimize,
+             .include_paths = include_paths,
+             .link_libc = windows,
++            .libc_file = if (b.graph.environ_map.get("ZIG_LIBC")) |path| .{ .direct = .{ .cwd_relative = path } } else .detect_darwin,
+             .extra_args = macro_flags,
+         });
+ 

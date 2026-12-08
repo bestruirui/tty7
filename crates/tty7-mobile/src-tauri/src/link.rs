@@ -9,7 +9,6 @@ use tty7_transport::iroh::{Address, Connection, Endpoint};
 pub struct Session {
     connection: Connection,
     pub client: tty7_client::Client,
-    pub conpty: bool,
 }
 
 impl Session {
@@ -21,13 +20,8 @@ impl Session {
                 addrs: host.addrs.clone(),
             })
             .await?;
-        let mut client = tty7_client::Client::connect(connection.clone(), None).await?;
-        let info = client.server_info().await?;
-        Ok(Self {
-            connection,
-            client,
-            conpty: info.separator.as_deref() == Some("\\"),
-        })
+        let (client, _) = tty7_client::Client::open(connection.clone(), None).await?;
+        Ok(Self { connection, client })
     }
 
     pub fn link(&self) -> LinkInfo {
@@ -39,13 +33,7 @@ impl Session {
                 Some(_) => LinkPath::Relay,
                 None => LinkPath::Connecting,
             } as i32,
-            rtt: path.map(|path| {
-                let rtt = path.rtt();
-                pbjson_types::Duration {
-                    seconds: rtt.as_secs() as i64,
-                    nanos: rtt.subsec_nanos() as i32,
-                }
-            }),
+            rtt: path.map(|path| path.rtt().into()),
         }
     }
 

@@ -1,11 +1,11 @@
 ---
 title: "Updates"
-description: "How tty7 updates itself, and what the two channels mean."
+description: "How tty7 updates its desktop installation and remote servers."
 ---
 
 **Settings → About** shows your current version and lets you check for and
-install updates. **Settings → General → Updates** contains the update channel,
-automatic check and download preferences, and update proxy.
+install updates. **Settings → General → Updates** contains the automatic check
+and download preferences, and update proxy.
 
 ## How it works
 
@@ -24,35 +24,19 @@ automatic check and download preferences, and update proxy.
     (`auto_download_updates: false`)
   </Step>
   <Step title="Update and relaunch">
-    A dedicated `tty7-updater` helper verifies the release checksum, the bundle
-    version, and — on macOS — the code-signing requirement, before replacing the
-    installation. If the relaunch fails, it puts the previous copy back.
+    The GUI verifies the release checksum and replaces the matching GUI, CLI,
+    server and platform resources together. Archive extraction and file replacement
+    use `self_update`; failed file replacements roll back through the library.
+    On macOS, the complete signed application bundle is replaced.
   </Step>
 </Steps>
 
 Declining an update defers it rather than retiring it; it comes back later.
 
-## Channels
-
-**Settings → General → Updates → Update channel.**
-
-| | |
-|---|---|
-| **Stable** *(default)* | Published releases. Reads `/releases/latest`, which excludes prereleases. |
-| **Nightly** | Rebuilt from the latest code every night — newer, but not release-tested. Reads the rolling `nightly` tag. |
-
-The channel is a property of your **installation**, not something inferred from
-how version numbers sort. Neither feed can hand the other an update, so a
-Nightly is never walked back onto Stable by an update it did not ask for, and an
-installation only changes channel when you change it.
-
-Switching channels invalidates what the old feed produced: the staged package,
-the deferred prompt, and any transfer still in flight.
-
-<Note>
-  A stable release outranks every dated build of its core version, which is how
-  switching back to Stable *graduates* rather than downgrades.
-</Note>
+Remote servers are downloaded from the release matching the running GUI's
+exact version and the target machine's operating system and architecture.
+Windows packages contain only Windows programs; Linux servers for remote
+connections are separate release assets.
 
 ## Platform notes
 
@@ -63,16 +47,16 @@ the deferred prompt, and any transfer still in flight.
     its shells too and raises an explicit keep-or-restart prompt.
   </Accordion>
   <Accordion title="Windows">
-    Windows cannot replace a running daemon's image, so the install path stops
-    the service first — and the dialog says so before you agree.
+    Windows updates stop the local service before replacing its executable and
+    loaded runtime files. The dialog explains this before you agree.
 
-    An all-users `C:\Program Files` install cannot be updated in place and keeps
-    the release-page fallback instead. Running Setup as the signed-in user would
-    either install a second copy beside the real one, or put a bare UAC prompt
-    in front of someone whose GUI just vanished.
+    Portable installations are replaced by the running GUI after the local
+    server stops. Setup installations launch the matching installer; all-users
+    installations request administrator approval. The installer relaunches the GUI.
   </Accordion>
   <Accordion title="Linux">
-    AppImage and tarball installs are replaced by downloading the new file.
+    AppImage updates replace the complete image. Tarball installations are updated manually.
+    Linux CLI and server binaries use static musl builds; the GUI uses the system graphics libraries.
   </Accordion>
 </AccordionGroup>
 

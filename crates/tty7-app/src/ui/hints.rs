@@ -75,6 +75,7 @@ mod gpui_tests {
         cx.update(|cx| {
             gpui::component::init(cx);
             cx.set_global(Config::default());
+            crate::core::session::WorkspaceStore::init(cx);
         });
         let window =
             cx.add_window(|window, cx| Tty7App::new_view(uuid::Uuid::new_v4(), window, cx));

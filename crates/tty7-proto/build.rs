@@ -2,14 +2,7 @@ use prost::Message;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=proto");
-    let descriptors = protox::compile(
-        [
-            "proto/model.proto",
-            "proto/service.proto",
-            "proto/google/rpc/status.proto",
-        ],
-        ["proto"],
-    )?;
+    let descriptors = protox::compile(["proto/model.proto", "proto/service.proto"], ["proto"])?;
     let encoded = descriptors.encode_to_vec();
     std::fs::write(
         std::path::PathBuf::from(std::env::var("OUT_DIR")?).join("descriptor.bin"),

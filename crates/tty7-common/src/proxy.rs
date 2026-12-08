@@ -39,6 +39,16 @@ pub fn resolve(target_url: &str, manual: Option<&str>) -> Option<Proxy> {
 
 /// Turn a manual proxy value into a full URL, or `None` if it is unusable.
 pub fn normalize_manual(value: &str) -> Option<String> {
+    manual_url(value)?;
+    let value = value.trim();
+    Some(if value.contains("://") {
+        value.to_owned()
+    } else {
+        format!("http://{value}")
+    })
+}
+
+fn manual_url(value: &str) -> Option<Url> {
     let value = value.trim();
     if value.is_empty() {
         return None;
@@ -59,16 +69,16 @@ pub fn normalize_manual(value: &str) -> Option<String> {
     {
         return None;
     }
-    Some(url)
+    Some(parsed)
 }
 
 /// Whether `value` would be accepted as a manual proxy, for input validation.
 pub fn is_valid_manual(value: &str) -> bool {
-    normalize_manual(value).is_some()
+    manual_url(value).is_some()
 }
 
-fn parse_manual(value: &str) -> Option<Url> {
-    let mut url = Url::parse(&normalize_manual(value)?).ok()?;
+pub fn parse_manual(value: &str) -> Option<Url> {
+    let mut url = manual_url(value)?;
     if url.port().is_none()
         && matches!(
             url.scheme(),
@@ -85,15 +95,10 @@ fn system_proxy(target_url: &str) -> Option<Proxy> {
     proxy_from_url(parse_manual(&url)?, &no_proxy)
 }
 
-#[cfg(windows)]
-fn system_proxy_url(target_url: &str) -> Option<(String, Vec<String>)> {
-    windows::system_proxy_url(target_url)
-}
-
 #[cfg(target_os = "macos")]
-fn system_proxy_url(target_url: &str) -> Option<(String, Vec<String>)> {
-    macos::system_proxy_url(target_url)
-}
+use macos::system_proxy_url;
+#[cfg(windows)]
+use windows::system_proxy_url;
 
 #[cfg(not(any(windows, target_os = "macos")))]
 fn system_proxy_url(_target_url: &str) -> Option<(String, Vec<String>)> {
@@ -356,14 +361,10 @@ mod macos {
 mod tests {
     use super::*;
 
-    fn windows_proxy(server: &str, target: &str) -> Option<String> {
-        parse_windows_proxy_server(server, target)
-    }
-
     #[test]
     fn bare_address_defaults_to_http() {
         assert_eq!(
-            windows_proxy("127.0.0.1:7890", "https"),
+            parse_windows_proxy_server("127.0.0.1:7890", "https"),
             Some("http://127.0.0.1:7890".to_string())
         );
     }
@@ -371,7 +372,7 @@ mod tests {
     #[test]
     fn per_protocol_http_and_https() {
         assert_eq!(
-            windows_proxy("http=127.0.0.1:7890;https=127.0.0.1:7891", "https"),
+            parse_windows_proxy_server("http=127.0.0.1:7890;https=127.0.0.1:7891", "https"),
             Some("http://127.0.0.1:7891".to_string())
         );
     }
@@ -379,7 +380,7 @@ mod tests {
     #[test]
     fn falls_back_to_http_for_unknown_scheme() {
         assert_eq!(
-            windows_proxy("http=127.0.0.1:7890;https=127.0.0.1:7891", "ftp"),
+            parse_windows_proxy_server("http=127.0.0.1:7890;https=127.0.0.1:7891", "ftp"),
             Some("http://127.0.0.1:7890".to_string())
         );
     }
@@ -387,7 +388,7 @@ mod tests {
     #[test]
     fn socks_only_uses_socks5() {
         assert_eq!(
-            windows_proxy("socks=127.0.0.1:1080", "https"),
+            parse_windows_proxy_server("socks=127.0.0.1:1080", "https"),
             Some("socks5://127.0.0.1:1080".to_string())
         );
     }
@@ -398,21 +399,21 @@ mod tests {
     #[test]
     fn stray_parts_do_not_discard_the_setting() {
         assert_eq!(
-            windows_proxy("http=127.0.0.1:7890;", "http"),
+            parse_windows_proxy_server("http=127.0.0.1:7890;", "http"),
             Some("http://127.0.0.1:7890".to_string())
         );
         assert_eq!(
-            windows_proxy("ftp=1.2.3.4:21;http=127.0.0.1:7890;<local>", "http"),
+            parse_windows_proxy_server("ftp=1.2.3.4:21;http=127.0.0.1:7890;<local>", "http"),
             Some("http://127.0.0.1:7890".to_string())
         );
     }
 
     #[test]
     fn empty_or_valueless_settings_resolve_to_nothing() {
-        assert_eq!(windows_proxy("", "http"), None);
-        assert_eq!(windows_proxy("   ", "http"), None);
-        assert_eq!(windows_proxy("http=", "http"), None);
-        assert_eq!(windows_proxy("ftp=1.2.3.4:21", "http"), None);
+        assert_eq!(parse_windows_proxy_server("", "http"), None);
+        assert_eq!(parse_windows_proxy_server("   ", "http"), None);
+        assert_eq!(parse_windows_proxy_server("http=", "http"), None);
+        assert_eq!(parse_windows_proxy_server("ftp=1.2.3.4:21", "http"), None);
     }
 
     #[test]

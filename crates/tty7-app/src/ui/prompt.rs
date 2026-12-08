@@ -27,12 +27,7 @@ use gpui::{
 use crate::ui::dialog::{self, Tone};
 use crate::ui::right_panel::{TAB_TEXT, TEXT};
 
-/// Route every `window.prompt` through [`TextPrompt`].
-pub(crate) fn install(cx: &mut App) {
-    cx.set_prompt_builder(build);
-}
-
-fn build(
+pub(crate) fn build(
     _level: PromptLevel,
     message: &str,
     detail: Option<&str>,
@@ -346,7 +341,7 @@ mod tests {
 
         let (_app, mut vcx) = crate::ui::app::test_window::harness(cx);
         let mut answer = vcx.update(|window, cx| {
-            super::install(cx);
+            cx.set_prompt_builder(super::build);
             window.prompt(
                 gpui::PromptLevel::Warning,
                 t(L10nKey::QuitStopServerTitle),

@@ -15,6 +15,7 @@ path = "src/main.rs"
 tty7-common = { path = "../tty7-common", features = ["download"] }
 tty7-transport = { path = "../tty7-transport", features = ["tcp", "iroh"] }
 tty7-proto = { path = "../tty7-proto" }
+tty7-ghostty = { path = "../tty7-ghostty" }
 anyhow.workspace = true
 log.workspace = true
 serde.workspace = true
@@ -26,8 +27,8 @@ toml_edit = "0.25"
 portable-pty = "0.9"
 memchr = "2"
 base64 = "0.22"
-vte = { version = "0.15", default-features = false, features = ["std"] }
 tonic = "0.14"
+tower = { version = "0.5", features = ["util"] }
 tokio-stream = { version = "0.1", features = ["net", "sync"] }
 pbjson-types = "0.9"
 hostname = "0.4.2"
@@ -39,7 +40,7 @@ sysinfo = { version = "0.40.5", default-features = false, features = ["system"] 
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Registry", "Win32_System_Threading"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Console", "Win32_System_Environment", "Win32_System_JobObjects", "Win32_System_Registry", "Win32_System_Threading"] }
 
 
 [dev-dependencies]
@@ -47,9 +48,6 @@ tty7-client = { path = "../tty7-client", features = ["tcp"] }
 # Sandboxes for the suite: an empty directory per case, removed on drop. The
 # server is on this machine, so a local temp dir is a path in its namespace.
 tempfile = "3"
-# `tests/daemon_stop.rs` probes and, on failure, kills the daemon it spawned;
-# a pid needs `kill(2)`, which `Child` cannot express once ownership has moved
-# to the thread collecting the exit.
-libc = "0.2"
+
 [lints]
 workspace = true

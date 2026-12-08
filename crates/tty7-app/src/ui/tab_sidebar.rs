@@ -1,4 +1,4 @@
-use crate::ui::agent_display::{AgentDisplay as _, StatusDisplay as _};
+use crate::ui::agent_display::StatusDisplay as _;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::{Input, InputEvent};
 use gpui::component::kbd::Kbd;
@@ -26,6 +26,7 @@ use crate::core::actions::{
     SelectWorkspace9, SplitDown, SplitRight,
 };
 use crate::core::config::Config;
+use crate::core::session::WorkspaceStore;
 use crate::ui::agent_display::CLIAgent;
 use crate::ui::app::{SpawnWhere, TitleBarRow as _, Tty7App};
 use crate::ui::groups::{
@@ -36,9 +37,8 @@ use crate::ui::hints::tab_badge_label;
 use crate::ui::i18n::{L10nKey, t, t_fmt};
 use crate::ui::reorder::{self, Reorder, Surface};
 use crate::ui::right_panel::RESIZE_HANDLE_WIDTH;
-use crate::ui::title_bar::{RAIL_TILE_RADIUS, chrome_tile, chrome_tile_variant, hit_target};
+use crate::ui::title_bar::{RAIL_TILE_RADIUS, chrome_tile, chrome_tile_variant_for, hit_target};
 use tty7_client::v1::ShellInfo as DetectedShell;
-use tty7_client::v1::ShellLaunch;
 
 pub(crate) const MIN_SIDEBAR_WIDTH: f32 = 180.;
 
@@ -79,7 +79,6 @@ mod row_metrics {
     pub(super) const LIST_PAD: f32 = 12.;
     /// `pl_2` + `pr_2` on the row.
     pub(super) const ROW_PAD: f32 = 8.;
-    /// The avatar handed to `tab_avatar_plain`.
     pub(super) const AVATAR: f32 = 16.;
     /// `gap_2p5` between the row's children.
     pub(super) const GAP: f32 = 10.;
@@ -151,8 +150,6 @@ struct SidebarInfo {
     title: Option<SharedString>,
     /// Full working directory, when the row's second line was elided.
     cwd: Option<SharedString>,
-    /// Remote host, when the avatar only shows a dot for it.
-    host: Option<SharedString>,
 }
 
 impl Tty7App {
@@ -244,19 +241,6 @@ impl Tty7App {
         // a folded group has to show that row — a box that says nothing
         // matches while the match sits behind a chevron is just lying.
         let folds_apply = query.is_empty();
-
-        // ⌘N runs ActivateTabN, which goes through `activate_visual` — the
-        // Nth row as the sidebar lays it out, not the Nth tab in `self.tabs`.
-        // The badge has to be read off the same order or it names a chord that
-        // opens a different tab, so take it from `visual_tab_order` rather than
-        // flattening `sections` a second time here.
-        let badge_pos: Vec<usize> = {
-            let mut pos = vec![0usize; self.tabs.len()];
-            for (n, i) in self.visual_tab_order().into_iter().enumerate() {
-                pos[i] = n;
-            }
-            pos
-        };
 
         let visible_by_section: Vec<Vec<usize>> = sections
             .iter()
@@ -409,9 +393,10 @@ impl Tty7App {
         let lifted_is_kept = reorder::dragged_sidebar_tab(&self.reorder).is_some_and(|id| {
             self.tabs
                 .iter()
-                .find(|t| t.tree_id.get() == id)
-                .and_then(|t| t.group.get())
-                .is_some_and(|g| groups.contains(g))
+                .find(|t| t.id() == id)
+                .and_then(|t| t.data.group_id.as_ref())
+                .and_then(|id| groups.get(id.parse().unwrap()))
+                .is_some()
         });
         let workspace_is_local = !crate::core::session::WorkspaceStore::all(cx)
             .get(self.workspace)
@@ -462,15 +447,14 @@ impl Tty7App {
                 pointer,
             );
             for (slot, i) in visible.into_iter().enumerate() {
-                let badge_pos = badge_pos[i];
+                let show_badge = show_badges && i < 9;
                 let tab = &self.tabs[i];
-                reveal_drawn |= reveal == Some(tab.tree_id.get());
+                reveal_drawn |= reveal == Some(tab.id());
                 let is_active = i == active;
-                let ssh_dot = self.tab_ssh_dot(tab, cx);
                 let agent = tab.agent(cx);
                 let agent_status = tab.agent_status(cx);
                 let agent_unread = tab.agent_unread_count(cx);
-                let badge_extra = if show_badges && badge_pos < 9 {
+                let badge_extra = if show_badge {
                     row_metrics::BADGE + row_metrics::GAP
                 } else {
                     0.
@@ -483,7 +467,7 @@ impl Tty7App {
                 };
                 // Status rides at the row's trailing end, where the badge
                 // would be; the badge wins while the modifier is held.
-                let status_dot = match show_badges && badge_pos < 9 {
+                let status_dot = match show_badge {
                     true => None,
                     false => self.row_status_dot(agent_status, agent_unread, rail_fill),
                 };
@@ -505,14 +489,8 @@ impl Tty7App {
                 let cwd_full: Option<SharedString> = tab
                     .pane
                     .focused_or_first(window, cx)
-                    .and_then(|leaf| {
-                        let leaf = leaf.read(cx);
-                        Some((leaf.cwd()?, leaf.display_home(cx)))
-                    })
-                    .map(|(cwd, home)| {
-                        let text = cwd.display().to_string();
-                        SharedString::from(abbreviate_home(&text, home.as_deref()).into_owned())
-                    })
+                    .and_then(|leaf| leaf.read(cx).terminal.display_cwd())
+                    .map(SharedString::from)
                     .filter(|full| full.as_ref() != title_text.as_ref());
                 // The path takes what it needs up to half the line and the
                 // title keeps the rest — the same split a group header makes
@@ -554,6 +532,7 @@ impl Tty7App {
                             meta_size,
                             &full,
                             avail,
+                            '/',
                         );
                         cwd_shown = Some((shown, full));
                     }
@@ -561,14 +540,14 @@ impl Tty7App {
                 let rename_input = self
                     .renaming
                     .as_ref()
-                    .filter(|r| r.tab == tab.tree_id.get())
+                    .filter(|r| r.tab == tab.id())
                     .map(|r| r.input.clone());
 
                 let shown = SidebarRowShown {
                     title: full_title.map(|full| (shown_title.clone(), full)),
                     cwd: cwd_shown.clone(),
                 };
-                let info = self.sidebar_info(tab, window, cx, &shown);
+                let info = Self::sidebar_info(&shown);
                 // Colors are captured by value so the tooltip builder (which
                 // borrows no app state) can style the card on its own.
                 let muted = cx.theme().muted_foreground;
@@ -624,23 +603,6 @@ impl Tty7App {
                                                     .text_color(muted)
                                                     .child(cwd),
                                             )
-                                        })
-                                        .when_some(info.host.clone(), |c, host| {
-                                            c.child(
-                                                h_flex()
-                                                    .items_center()
-                                                    .gap_1p5()
-                                                    .text_xs()
-                                                    .text_color(muted)
-                                                    .child(
-                                                        gpui::svg()
-                                                            .path("icons/machine-remote.svg")
-                                                            .flex_shrink_0()
-                                                            .size(px(11.))
-                                                            .text_color(muted),
-                                                    )
-                                                    .child(div().truncate().child(host)),
-                                            )
                                         });
                                     card
                                 })
@@ -691,7 +653,7 @@ impl Tty7App {
                         let state = self.reorder.clone();
                         let slots = row_slots.clone();
                         let group_key = group_key.clone();
-                        let id = tab.tree_id.get();
+                        let id = tab.id();
                         move |_drag, grab, _window, cx| {
                             cx.stop_propagation();
                             *state.borrow_mut() = Some(
@@ -736,7 +698,7 @@ impl Tty7App {
                                 let by_tab = self.sidebar_slots.clone();
                                 let reveal = self.sidebar_reveal.clone();
                                 let scroll = self.sidebar_scroll.clone();
-                                let id = tab.tree_id.get();
+                                let id = tab.id();
                                 // The header sits directly above a group's
                                 // first row, one gap away.
                                 let lead = match slot == 0 && section.name.is_some() {
@@ -781,11 +743,11 @@ impl Tty7App {
                         cx.stop_propagation();
                         this.activate(i, window, cx);
                     }))
-                    .child(self.tab_avatar_plain(
+                    .child(self.tab_avatar(
                         ("sidebar-avatar", i),
                         agent,
                         agent_status,
-                        ssh_dot,
+                        None,
                         row_metrics::AVATAR,
                         cx,
                     ))
@@ -796,7 +758,7 @@ impl Tty7App {
                     })
                     .child(label_region)
                     .children(status_dot)
-                    .when(show_badges && badge_pos < 9, |row| {
+                    .when(show_badge, |row| {
                         row.child(
                             div()
                                 .flex_shrink_0()
@@ -811,10 +773,10 @@ impl Tty7App {
                                 } else {
                                     cx.theme().muted_foreground
                                 })
-                                .child(tab_badge_label(badge_pos)),
+                                .child(tab_badge_label(i)),
                         )
                     })
-                    .when(!(show_badges && badge_pos < 9), |row| {
+                    .when(!show_badge, |row| {
                         let backing: gpui::Hsla = if is_active {
                             gpui::rgb(sf.selected).into()
                         } else {
@@ -946,7 +908,7 @@ impl Tty7App {
                         let leaf = self.tabs[i].pane.focused_or_first(window, cx)?;
                         let view = leaf.read(cx);
                         let state =
-                            crate::ui::machine_mirror::MachineMirrors::machine(cx, view.host_id())?;
+                            crate::ui::machine_mirror::MachineMirrors::machine(cx, view.host_id)?;
                         state
                             .panes
                             .iter()
@@ -1032,7 +994,11 @@ impl Tty7App {
                     .font_features(tabular())
                     .on_click(cx.listener({
                         let key = group_key.clone();
-                        move |this, _, _window, cx| this.toggle_sidebar_group(key.as_ref(), cx)
+                        move |this, _, _window, cx| {
+                            this.edit_groups(cx, Vec::new(), |groups| {
+                                groups.toggle_folded(key.as_ref())
+                            });
+                        }
                     }))
                     .when_some(group_slot, |header, slot| {
                         let (surface, slot, slots) = match slot {
@@ -1083,7 +1049,7 @@ impl Tty7App {
                     .when_some(pinned_id, |header, id| {
                         let mark = div()
                             .flex_shrink_0()
-                            .child(Icon::empty().path("icons/pin.svg").size(px(11.)));
+                            .child(Icon::new(gpui::assets::IconName::Pin).size(px(11.)));
                         header.child(match pinned_folder.is_some() {
                             false => mark.into_any_element(),
                             true => mark
@@ -1263,7 +1229,7 @@ impl Tty7App {
                                 .items_center()
                                 .justify_center()
                                 .size(px(row_metrics::AVATAR))
-                                .child(Icon::empty().path("icons/plus.svg").xsmall()),
+                                .child(Icon::new(IconName::Plus).xsmall()),
                         )
                         .child(t(L10nKey::SidebarGroupNewTab))
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -1359,7 +1325,9 @@ impl Tty7App {
                         menu.min_w(px(200.))
                             .item(PopupMenuItem::new(t(L10nKey::AppMenuNewTab)).on_click(
                                 move |_, window, cx| {
-                                    let _ = new_tab.update(cx, |this, cx| this.new_tab(window, cx));
+                                    let _ = new_tab.update(cx, |this, cx| {
+                                        this.new_tab_with_shell(None, window, cx)
+                                    });
                                 },
                             ))
                             .item(PopupMenuItem::new(t(L10nKey::SidebarNewGroup)).on_click(
@@ -1399,12 +1367,12 @@ impl Tty7App {
             .title_bar_row()
             .justify_end()
             .gap(px(2.))
-            .pr(px(crate::ui::app::tile_trailing_inset()))
+            .pr(px(crate::ui::app::TILE_TRAILING_INSET))
             .when_some(crate::ui::app::window_mark(), |row, mark| {
                 row.child(
                     div()
                         .flex_shrink_0()
-                        .pl(px(crate::ui::app::tile_trailing_inset()))
+                        .pl(px(crate::ui::app::TILE_TRAILING_INSET))
                         .child(
                             div()
                                 .size(px(crate::ui::app::TILE_SIZE))
@@ -1426,30 +1394,27 @@ impl Tty7App {
             .child(
                 crate::ui::app::resting_chrome(div().occlude().flex_shrink_0(), chrome_shown)
                     .child(
-                        chrome_tile(
-                            Button::new("sidebar-settings")
-                                .icon(Icon::empty().path("icons/setting.svg")),
-                            cx,
-                        )
-                        .rounded_lg()
-                        .accessibility_label(t(L10nKey::SettingsWindowTitle))
-                        .tooltip_with_action(
-                            t(L10nKey::SettingsWindowTitle),
-                            &crate::core::actions::OpenSettings,
-                            None,
-                        )
-                        .on_click(|_, window, cx| {
-                            window
-                                .dispatch_action(Box::new(crate::core::actions::OpenSettings), cx);
-                        }),
+                        chrome_tile(Button::new("sidebar-settings").icon(IconName::Settings), cx)
+                            .rounded_lg()
+                            .accessibility_label(t(L10nKey::SettingsWindowTitle))
+                            .tooltip_with_action(
+                                t(L10nKey::SettingsWindowTitle),
+                                &crate::core::actions::OpenSettings,
+                                None,
+                            )
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(
+                                    Box::new(crate::core::actions::OpenSettings),
+                                    cx,
+                                );
+                            }),
                     ),
             )
             .child(
                 crate::ui::app::resting_chrome(div().occlude().flex_shrink_0(), chrome_shown)
                     .child(
                         chrome_tile(
-                            Button::new("sidebar-collapse")
-                                .icon(Icon::empty().path("icons/panel-left.svg")),
+                            Button::new("sidebar-collapse").icon(IconName::PanelLeftClose),
                             cx,
                         )
                         .rounded_lg()
@@ -1621,10 +1586,11 @@ impl Tty7App {
                         cx,
                     ))
                     .child(workspace_head)
-                    .child(crate::ui::scrollbar::with_vertical_scrollbar(
+                    .child(crate::ui::scrollbar::with_inset_vertical_scrollbar(
                         "tab-sidebar-scrollbar",
                         list,
                         &self.sidebar_scroll,
+                        px(0.),
                     )),
             )
             .child(handle)
@@ -1739,8 +1705,7 @@ impl Tty7App {
                     "sidebar-group-pin",
                     // The mark the group will carry once kept, the size of
                     // the icon beside it so the two buttons line up.
-                    Icon::empty()
-                        .path("icons/pin.svg")
+                    Icon::new(gpui::assets::IconName::Pin)
                         .xsmall()
                         .into_any_element(),
                     L10nKey::SidebarPinGroup,
@@ -1749,30 +1714,25 @@ impl Tty7App {
                     MouseButton::Left,
                     cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
                         cx.stop_propagation();
-                        this.pin_auto_group(auto.clone(), cx);
+                        this.pin_auto_group_with(auto.clone(), None, cx);
                     }),
                 ),
             );
         }
-        if !matches!(key, GroupKey::Auto(AutoKey::SshHost(_))) {
-            buttons = buttons.child(
-                button(
-                    "sidebar-group-add",
-                    Icon::empty()
-                        .path("icons/plus.svg")
-                        .xsmall()
-                        .into_any_element(),
-                    L10nKey::SidebarGroupNewTab,
-                )
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                        cx.stop_propagation();
-                        this.new_tab_in_group(key.clone(), window, cx);
-                    }),
-                ),
-            );
-        }
+        buttons = buttons.child(
+            button(
+                "sidebar-group-add",
+                Icon::new(IconName::Plus).xsmall().into_any_element(),
+                L10nKey::SidebarGroupNewTab,
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.new_tab_in_group(key.clone(), window, cx);
+                }),
+            ),
+        );
         Some(
             h_flex()
                 .absolute()
@@ -1791,48 +1751,18 @@ impl Tty7App {
         )
     }
 
-    /// What the sidebar row hid: the full title, the working directory, and
-    /// the remote host the avatar only
-    /// dots. `None` when the row showed everything — a card would add noise,
-    /// not information. The host is included even for an untruncated row,
-    /// because the title strips the `user@host:` prefix the avatar cannot
-    /// spell out.
-    ///
-    /// Every line is decided by comparing what the row rendered against the
-    /// string it was elided from. Both come from the row itself: deriving
-    /// them here a second time is how a renamed tab ended up with a name the
-    /// row shortened and the card refused to expand.
-    fn sidebar_info(
-        &self,
-        tab: &crate::ui::app::Tab,
-        window: &mut Window,
-        cx: &gpui::App,
-        shown: &SidebarRowShown,
-    ) -> Option<SidebarInfo> {
+    /// The full title and working directory when the row elided them.
+    fn sidebar_info(shown: &SidebarRowShown) -> Option<SidebarInfo> {
         let elided = |pair: &Option<(SharedString, SharedString)>| {
             pair.as_ref()
                 .filter(|(shown, full)| shown != full)
                 .map(|(_, full)| full.clone())
         };
-        let mut info = SidebarInfo {
+        let info = SidebarInfo {
             title: elided(&shown.title),
-            // The cwd only earns a card line when it was rendered *and*
-            // elided: a repo row already shows the full path as its title, so
-            // repeating the cwd under it would be noise, not information.
             cwd: elided(&shown.cwd),
-            host: None,
         };
-        // The host is read off the same leaf the title and cwd came from; a
-        // split tab whose panes sit on different machines would otherwise
-        // name whichever one happens to be first.
-        if let Some(target) = tab.pane.focused_or_first(window, cx).and_then(|leaf| {
-            leaf.read(cx)
-                .remote_context()
-                .map(|r| SharedString::from(r.target.clone().unwrap()))
-        }) {
-            info.host = Some(target);
-        }
-        (info.title.is_some() || info.cwd.is_some() || info.host.is_some()).then_some(info)
+        (info.title.is_some() || info.cwd.is_some()).then_some(info)
     }
 
     /// Where a tab being dragged in the sidebar would land if let go now,
@@ -1853,9 +1783,9 @@ impl Tty7App {
         let here = self
             .tabs
             .iter()
-            .find(|t| t.tree_id.get() == dragged)
-            .and_then(|t| t.group.get())
-            .filter(|g| self.sidebar_groups.contains(*g));
+            .find(|t| t.id() == dragged)
+            .and_then(|t| t.data.group_id.as_ref().map(|id| id.parse().unwrap()))
+            .filter(|g| self.sidebar_groups.get(*g).is_some());
         let pointer = window.mouse_position();
         if let Some((id, _)) = self
             .sidebar_group_slots
@@ -1893,7 +1823,7 @@ impl Tty7App {
         edit: impl FnOnce(&mut WorkspaceGroups),
     ) {
         edit(&mut self.sidebar_groups);
-        let host = self.spawn_host(cx);
+        let host = WorkspaceStore::host_of(cx, self.workspace);
         if let Some(client) = crate::ui::tree_sync::control_for(cx, host) {
             let workspace = crate::core::session::WorkspaceStore::remote_ref(cx, self.workspace)
                 .map_or(self.workspace, |remote| remote.workspace);
@@ -1926,7 +1856,7 @@ impl Tty7App {
         target: reorder::Regroup,
         cx: &mut Context<Self>,
     ) {
-        let Some(index) = self.tabs.iter().position(|t| t.tree_id.get() == tab) else {
+        let Some(index) = self.tabs.iter().position(|t| t.id() == tab) else {
             return;
         };
         let group = match target {
@@ -1948,10 +1878,12 @@ impl Tty7App {
             return;
         };
         let request = tty7_client::v1::SetTabGroupRequest {
-            tab_id: Some(tab.tree_id.get().to_string()),
+            tab_id: Some(tab.data.id.clone().unwrap()),
             group_id: group.map(|id| id.to_string()),
         };
-        if let Some(client) = crate::ui::tree_sync::control_for(cx, self.spawn_host(cx)) {
+        if let Some(client) =
+            crate::ui::tree_sync::control_for(cx, WorkspaceStore::host_of(cx, self.workspace))
+        {
             crate::core::server::runtime().spawn(async move {
                 if let Err(error) = client.rpc.clone().set_tab_group(request).await {
                     log::warn!("tab group update failed: {error}");
@@ -2009,7 +1941,7 @@ impl Tty7App {
             .tabs
             .get(index)
             .map(|tab| tty7_client::v1::SetTabGroupRequest {
-                tab_id: Some(tab.tree_id.get().to_string()),
+                tab_id: Some(tab.data.id.clone().unwrap()),
                 group_id: Some(id.to_string()),
             })
             .into_iter()
@@ -2029,21 +1961,19 @@ impl Tty7App {
     ///
     /// A repo group becomes a folder group on the repo's home, so tabs that
     /// walk into the repo later join it too, and it reads the repo's name
-    /// until renamed. A host group has no folder on this workspace's machine
-    /// to keep, so it becomes a label group named after the host.
+    /// until renamed.
     ///
     /// The fold comes along: a group that was shut stays shut, rather than
     /// springing open in its new place.
-    pub(crate) fn pin_auto_group(&mut self, key: AutoKey, cx: &mut Context<Self>) {
-        self.pin_auto_group_with(key, None, cx);
-    }
-
-    /// [`pin_auto_group`](Self::pin_auto_group), taking tab `also` into the
-    /// new group in the same edit.
-    fn pin_auto_group_with(&mut self, key: AutoKey, also: Option<usize>, cx: &mut Context<Self>) {
+    /// When supplied, tab `also` joins the group in the same edit.
+    pub(super) fn pin_auto_group_with(
+        &mut self,
+        key: AutoKey,
+        also: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
         let mut group = match &key {
             AutoKey::Repo(root) | AutoKey::Cwd(root) => PinnedGroup::for_folder(Path::new(root)),
-            AutoKey::SshHost(host) => PinnedGroup::label(host.clone()),
         };
         group.collapsed = self
             .sidebar_groups
@@ -2070,7 +2000,7 @@ impl Tty7App {
             .enumerate()
             .filter(|(i, (_, place))| *place == wanted || also == Some(*i))
             .map(|(_, (tab, _))| tty7_client::v1::SetTabGroupRequest {
-                tab_id: Some(tab.tree_id.get().to_string()),
+                tab_id: Some(tab.data.id.clone().unwrap()),
                 group_id: Some(id.to_string()),
             })
             .collect();
@@ -2162,7 +2092,7 @@ impl Tty7App {
             let Some(group) = groups.get_mut(id) else {
                 return;
             };
-            if folder.is_none() && group.given_name().is_none() {
+            if folder.is_none() && group.name.is_none() {
                 group.name = shown;
             }
             group.folder = folder.map(|f| f.to_string_lossy().into_owned());
@@ -2197,7 +2127,7 @@ impl Tty7App {
             .get(self.active)?
             .pane
             .focused_or_first(window, cx)?;
-        leaf.read(cx).effective_host_cwd()
+        leaf.read(cx).terminal.cwd().map(PathBuf::from)
     }
 
     /// Open a tab in the group drawn under `key` — a header's "+" and its
@@ -2218,16 +2148,10 @@ impl Tty7App {
             GroupKey::Pinned(id) => self
                 .sidebar_groups
                 .get(*id)
-                .and_then(|g| g.folder_path().map(Path::to_path_buf)),
+                .and_then(|g| g.folder.as_deref().map(PathBuf::from)),
             GroupKey::Auto(AutoKey::Repo(root) | AutoKey::Cwd(root)) => Some(PathBuf::from(root)),
-            GroupKey::Auto(AutoKey::SshHost(_)) => None,
         };
-        let cwd = folder.or_else(|| {
-            self.tabs
-                .get(self.active)
-                .and_then(|tab| tab.pane.focused_or_first(window, cx))
-                .and_then(|view| view.read(cx).spawnable_cwd())
-        });
+        let cwd = folder.or_else(|| self.active_tab_folder(window, cx));
         self.create_tab(cwd, None, None, Some(key), window, cx);
     }
 
@@ -2305,14 +2229,6 @@ impl Tty7App {
         cx.notify();
     }
 
-    /// Fold the group drawn under `key` (`None`: Ungrouped), or unfold it if
-    /// it is already shut. Stored with the workspace: a group folded away is a
-    /// statement about work you are done with for now, and every window onto
-    /// the workspace — and the next launch — should still show it shut.
-    pub(crate) fn toggle_sidebar_group(&mut self, key: Option<&GroupKey>, cx: &mut Context<Self>) {
-        self.edit_groups(cx, Vec::new(), |groups| groups.toggle_folded(key));
-    }
-
     /// Where each tab is drawn, in `self.tabs` order: its pinned group, its
     /// auto group, or `None` for Ungrouped (or for the flat list below the
     /// pinned groups, with auto grouping off).
@@ -2321,24 +2237,23 @@ impl Tty7App {
         self.tabs
             .iter()
             .map(|tab| {
-                tab.group.get().map(GroupKey::Pinned).or_else(|| {
-                    self.sidebar_groups
-                        .auto_grouping
-                        .then(|| {
-                            tab.auto_group
-                                .borrow()
-                                .as_ref()
-                                .and_then(|key| key.source.clone())
-                                .map(GroupKey::Auto)
-                        })
-                        .flatten()
-                })
+                tab.data
+                    .group_id
+                    .as_ref()
+                    .map(|id| GroupKey::Pinned(id.parse().unwrap()))
+                    .or_else(|| {
+                        self.sidebar_groups
+                            .auto_grouping
+                            .then(|| {
+                                tab.data
+                                    .auto_group
+                                    .as_ref()
+                                    .map(|key| GroupKey::Auto(key.source.clone().unwrap()))
+                            })
+                            .flatten()
+                    })
             })
             .collect()
-    }
-
-    pub(crate) fn visual_tab_order(&self) -> Vec<usize> {
-        (0..self.tabs.len()).collect()
     }
 
     /// The tabs in `index`'s sidebar section, in their display order.
@@ -2349,17 +2264,6 @@ impl Tty7App {
             .map(|s| s.tabs)
             .find(|tabs| tabs.contains(&index))
             .unwrap_or_default()
-    }
-
-    pub(crate) fn activate_visual(
-        &mut self,
-        n: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(&i) = self.visual_tab_order().get(n) {
-            self.activate(i, window, cx);
-        }
     }
 }
 
@@ -2468,7 +2372,7 @@ fn auto_header_menu(
     let mut menu = menu.min_w(px(200.)).item(menu_item(
         L10nKey::SidebarPinGroup,
         app,
-        move |this, _, cx| this.pin_auto_group(pin.clone(), cx),
+        move |this, _, cx| this.pin_auto_group_with(pin.clone(), None, cx),
     ));
     // A host group has no directory to open a tab in, and no way to open a
     // shell on the host that would not guess at how the others got there.
@@ -2690,45 +2594,6 @@ fn reordered_pinned(
 pub(crate) const TRANSITION_MS: u64 = 140;
 pub(crate) const REORDER_SLIDE_MS: u64 = TRANSITION_MS;
 
-/// Builds a launch specification without recomputing argument ownership locally.
-/// The inventory may originate from a remote host, so only its transported
-/// metadata can distinguish tty7 launch defaults from user-authored arguments.
-fn shell_spec(shell: &DetectedShell) -> ShellLaunch {
-    ShellLaunch {
-        program: shell.program.clone(),
-        args: shell.args.clone(),
-        args_are_tty7_defaults: shell.args_are_tty7_defaults,
-    }
-}
-
-/// `home` is the home directory of the machine `path` is on, from the
-/// workspace's host; `None` leaves the path spelled out (#580).
-pub(crate) fn abbreviate_home<'a>(
-    path: &'a str,
-    home: Option<&std::path::Path>,
-) -> std::borrow::Cow<'a, str> {
-    use std::borrow::Cow;
-    if path.starts_with('~') {
-        return Cow::Borrowed(path);
-    }
-    // The shared comparison: separators normalized, case folded — a Windows
-    // pane whose cwd spells itself `C:/Users/…` shortens under a
-    // `C:\Users\…` home too (#544).
-    crate::ui::path_display::abbreviate_home(path, home)
-}
-
-/// The separator a path spells itself with. A path carrying a single `\` is
-/// a Windows path and has to be put back together with `\`: rejoining it with
-/// `/` would make one tab spell its location two ways, `C:\Users\dev\app`
-/// while it fits and `C:/…/app` once it has to be elided.
-fn path_separator(path: &str) -> char {
-    if path.contains('\\') { '\\' } else { '/' }
-}
-
-fn join_segments(segments: &[&str], sep: char) -> String {
-    segments.join(sep.encode_utf8(&mut [0u8; 4]) as &str)
-}
-
 /// Width of `text` shaped in `font` at `size`, in pixels.
 ///
 /// The window's text system caches shaped runs, so measuring the same labels
@@ -2774,13 +2639,12 @@ pub(crate) fn elide_path_keep_tail(
     size: f32,
     path: &str,
     max_width: f32,
+    sep: char,
 ) -> SharedString {
-    let path = path.trim();
     if path.is_empty() || measure_text(text_system, font, size, path) <= max_width {
         return SharedString::from(path);
     }
-    let sep = path_separator(path);
-    let segments: Vec<&str> = path.split(['/', '\\']).collect();
+    let segments: Vec<&str> = path.split(|c| c == '/' || c == sep).collect();
     // A leading slash splits into an empty first segment; `~` and drive
     // letters (`E:`) carry the same "where this tree lives" weight, and a
     // leading `…` means `short_title` already elided once — that marker is
@@ -2814,11 +2678,13 @@ pub(crate) fn elide_path_keep_tail(
     // already failed to fit — so that candidate is skipped rather than
     // measured.
     let mut head = if root_kept { 2 } else { 0 };
+    let mut buffer = [0; 4];
+    let separator: &str = sep.encode_utf8(&mut buffer);
     while head < segments.len() {
         let candidate = if head == 0 {
-            join_segments(&segments, sep)
+            segments.join(separator)
         } else {
-            format!("{prefix}{}", join_segments(&segments[head..], sep))
+            format!("{prefix}{}", segments[head..].join(separator))
         };
         if measure_text(text_system, font, size, &candidate) <= max_width {
             return SharedString::from(candidate);
@@ -2961,11 +2827,14 @@ pub(crate) fn elide_label(
     text: &str,
     max_width: f32,
 ) -> SharedString {
-    if text.contains('/') || text.contains('\\') {
-        elide_path_keep_tail(text_system, font, size, text, max_width)
+    let separator = if text.contains('\\') {
+        '\\'
+    } else if text.contains('/') {
+        '/'
     } else {
-        elide_keep_edges(text_system, font, size, text, max_width)
-    }
+        return elide_keep_edges(text_system, font, size, text, max_width);
+    };
+    elide_path_keep_tail(text_system, font, size, text, max_width, separator)
 }
 
 /// Keeps the longest tail of `text` that fits after a bare ellipsis. Shared
@@ -3033,7 +2902,6 @@ pub(crate) fn chord_tooltip(
 /// enough for the unread pill that replaces it).
 pub(crate) const ROW_STATUS_DOT: f32 = 5.;
 pub(crate) const ROW_STATUS_SLOT: f32 = 14.;
-const MENU_HOSTS: usize = 6;
 
 /// How wide the New Tab menu is allowed to get.
 const MENU_W: Pixels = px(360.);
@@ -3051,10 +2919,7 @@ fn split_modifier() -> &'static str {
 
 struct NewTabMenu {
     app: gpui::WeakEntity<Tty7App>,
-    shells: Vec<SharedString>,
-    default_shell: SharedString,
-    hosts: Vec<(uuid::Uuid, SharedString, SharedString)>,
-    agents: Vec<CLIAgent>,
+    shells: Vec<(SharedString, bool)>,
 }
 
 impl NewTabMenu {
@@ -3072,20 +2937,17 @@ impl NewTabMenu {
         let ceiling = MENU_H.min(window.viewport_size().height * 0.8);
         let mut menu = menu
             .min_w(px(240.))
-            // A menu is a list of names, not a place to read a full address.
-            // Left to itself the panel widens to its longest row — one saved
-            // host with a descriptive name and a long `user@host` drags every
-            // other row out with it and the menu stops looking like chrome.
+            // Bound the menu width so a long shell label cannot stretch the panel.
             .max_w(MENU_W)
             .scrollable(true)
             // Our own ceiling rather than `PopupMenu`'s built-in 450px, so the
             // one that applies is the one [`MENU_H`] reasons about.
             .max_h(ceiling)
             .item(PopupMenuItem::label(t(L10nKey::TabMenuLocalShells)));
-        for label in &self.shells {
+        for (label, is_default) in &self.shells {
             let app = self.app.clone();
             let open = label.clone();
-            let row = if *label == self.default_shell {
+            let row = if *is_default {
                 let label = label.clone();
                 PopupMenuItem::element(move |_window, cx| {
                     menu_row(label.clone(), t(L10nKey::ShellDefault).into(), cx)
@@ -3113,69 +2975,6 @@ impl NewTabMenu {
                 },
             ));
         }
-        menu = menu
-            .item(PopupMenuItem::separator())
-            .item(PopupMenuItem::label(t(L10nKey::CmdGroupSsh)));
-        for (id, name, endpoint) in &self.hosts {
-            let (id, name, endpoint) = (*id, name.clone(), endpoint.clone());
-            let app = self.app.clone();
-            // Every host row is a custom element, note or not: a plain item
-            // renders its label as bare text with nothing to elide against,
-            // and a host saved on its address alone is *named* `user@host:port`
-            // — the longest string in the menu, on the row least able to cut
-            // it. [`menu_row`] drops the right half when there is no note.
-            let row = PopupMenuItem::element(move |_window, cx| {
-                menu_row(name.clone(), endpoint.clone(), cx)
-            });
-            menu = menu.item(row.on_click(move |_, _, cx| {
-                if let Some(app) = app.upgrade() {
-                    app.update(cx, |this, cx| this.connect_ssh_profile(id, cx));
-                }
-            }));
-        }
-        // With no hosts saved, the row that closes the section is the one that
-        // gets you your first — the list of hosts is not somewhere to send
-        // someone who has none.
-        let app = self.app.clone();
-        let empty = self.hosts.is_empty();
-        let last = if empty {
-            L10nKey::TabMenuAddHost
-        } else {
-            L10nKey::TabMenuAllHosts
-        };
-        menu = menu.item(PopupMenuItem::new(t(last)).on_click(move |_, window, cx| {
-            if let Some(app) = app.upgrade() {
-                app.update(cx, |this, cx| {
-                    if empty {
-                        this.open_new_ssh_host(window, cx);
-                    } else {
-                        this.open_settings_section(
-                            crate::ui::settings::SettingsSection::Ssh,
-                            window,
-                            cx,
-                        );
-                    }
-                });
-            }
-        }));
-
-        if !self.agents.is_empty() {
-            menu = menu
-                .item(PopupMenuItem::separator())
-                .item(PopupMenuItem::label(t(L10nKey::CmdGroupAgents)));
-            for agent in self.agents.iter().copied() {
-                let app = self.app.clone();
-                menu = menu.item(PopupMenuItem::new(agent.display_name()).on_click(
-                    move |_, window, cx| {
-                        let at = SpawnWhere::from_modifiers(window.modifiers());
-                        if let Some(app) = app.upgrade() {
-                            app.update(cx, |this, cx| this.launch_agent(agent, at, window, cx));
-                        }
-                    },
-                ));
-            }
-        }
-
         // The one place ⌥ is spelled out. Nothing else in the app teaches it,
         // and a modifier nobody is told about is a feature nobody has. No rule
         // above it: a separator divides two lists of things to pick, and this
@@ -3189,7 +2988,6 @@ impl NewTabMenu {
 
 pub(crate) fn shells_by_frecency<'a>(
     shells: &'a [DetectedShell],
-    default: &str,
     usage: &std::collections::HashMap<String, crate::core::config::ProfileUsage>,
     now: u64,
 ) -> Vec<&'a DetectedShell> {
@@ -3201,45 +2999,13 @@ pub(crate) fn shells_by_frecency<'a>(
     let mut sorted: Vec<&DetectedShell> = shells.iter().collect();
     // Stable, so shells nobody has opened keep the order the inventory chose.
     sorted.sort_by(|a, b| {
-        (b.label.as_deref().unwrap() == default)
-            .cmp(&(a.label.as_deref().unwrap() == default))
-            .then_with(|| {
-                score(b)
-                    .partial_cmp(&score(a))
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
+        b.is_default.cmp(&a.is_default).then_with(|| {
+            score(b)
+                .partial_cmp(&score(a))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
     });
     sorted
-}
-
-/// The hosts the menu names, in the order they were handed over — frecency,
-/// so the ones that fit are the ones actually used.
-///
-/// A host saved without a name has nothing to show but where it goes, so it
-/// leads with the endpoint rather than leaving the row blank — and then drops
-/// the endpoint beside it, because a row that says `root@build.lan` twice
-/// tells the reader nothing the first half did not.
-fn menu_hosts(
-    profiles: Vec<crate::core::ssh::profile::SshProfile>,
-) -> Vec<(uuid::Uuid, SharedString, SharedString)> {
-    profiles
-        .into_iter()
-        .take(MENU_HOSTS)
-        .map(|p| {
-            let endpoint = crate::core::ssh::profile::to_connect_string(&p);
-            let name = if p.name.trim().is_empty() {
-                endpoint.clone()
-            } else {
-                p.name.clone()
-            };
-            let note = if name == endpoint {
-                String::new()
-            } else {
-                endpoint
-            };
-            (p.id, SharedString::from(name), SharedString::from(note))
-        })
-        .collect()
 }
 
 /// A menu row that names a thing on the left and says what it is on the right.
@@ -3376,7 +3142,7 @@ impl Tty7App {
             })
             .child(
                 Button::new("rail-workspace-head")
-                    .custom(chrome_tile_variant(cx))
+                    .custom(chrome_tile_variant_for(false, cx))
                     .child(
                         h_flex()
                             .id("rail-workspace-head-ink")
@@ -3424,8 +3190,7 @@ impl Tty7App {
                             .child(
                                 // Not a chevron-down: this opens a centred
                                 // panel, not a menu hanging off the button.
-                                Icon::empty()
-                                    .path("icons/chevrons-up-down.svg")
+                                Icon::new(IconName::ChevronsUpDown)
                                     .size(px(11.))
                                     .flex_shrink_0(),
                             ),
@@ -3519,35 +3284,61 @@ impl Tty7App {
         }
     }
 
+    /// The sidebar shows status at the end of the row. The switcher passes
+    /// the unread count (including zero) to show it on the avatar instead.
     pub(crate) fn tab_avatar(
         &self,
         id: impl Into<gpui::ElementId>,
-        agent: Option<crate::ui::agent_display::CLIAgent>,
+        agent: Option<CLIAgent>,
         status: Option<crate::ui::agent_display::AgentStatus>,
-        unread: usize,
-        ssh: Option<u32>,
+        badge_unread: Option<usize>,
         size: f32,
         cx: &App,
     ) -> gpui::AnyElement {
-        self.tab_avatar_badged(id, agent, status, unread, ssh, size, true, cx)
-    }
+        use crate::ui::agent_display::AgentStatus;
 
-    /// The avatar without the agent's status badge, for a row that says the
-    /// status at its trailing end instead (see [`row_status_dot`]). The
-    /// tooltip still names the state; the SSH dot on a shell stays, since it
-    /// describes the connection rather than an agent's run.
-    ///
-    /// [`row_status_dot`]: Self::row_status_dot
-    pub(crate) fn tab_avatar_plain(
-        &self,
-        id: impl Into<gpui::ElementId>,
-        agent: Option<crate::ui::agent_display::CLIAgent>,
-        status: Option<crate::ui::agent_display::AgentStatus>,
-        ssh: Option<u32>,
-        size: f32,
-        cx: &App,
-    ) -> gpui::AnyElement {
-        self.tab_avatar_badged(id, agent, status, 0, ssh, size, false, cx)
+        let base = div()
+            .id(id)
+            .flex_shrink_0()
+            .relative()
+            .size(px(size))
+            .flex()
+            .items_center()
+            .justify_center();
+        let Some(agent) = agent else {
+            return base
+                .child(
+                    Icon::new(gpui::assets::IconName::Terminal)
+                        .size(px(size))
+                        .text_color(cx.theme().foreground.opacity(0.65)),
+                )
+                .into_any_element();
+        };
+        let dot = status.zip(badge_unread).and_then(|(status, unread)| {
+            let rgb = status.dot_rgb()?;
+            let hollow = status == AgentStatus::Waiting;
+            let faded = status == AgentStatus::Working && !self.working_dot_on;
+            Some(Self::status_dot(
+                rgb,
+                unread,
+                size,
+                cx.theme().background,
+                hollow,
+                faded,
+            ))
+        });
+        let tip = match agent_status_label(status) {
+            Some(state) => format!("{} — {state}", agent.display_name()),
+            None => agent.display_name().to_string(),
+        };
+        base.child(crate::ui::agent_display::agent_icon(
+            agent,
+            size,
+            cx.theme().foreground,
+        ))
+        .when_some(dot, |b, dot| b.child(dot))
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .into_any_element()
     }
 
     /// A row's trailing status mark: a 5px dot in the state's colour, hollow
@@ -3604,33 +3395,6 @@ impl Tty7App {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn tab_avatar_badged(
-        &self,
-        id: impl Into<gpui::ElementId>,
-        agent: Option<crate::ui::agent_display::CLIAgent>,
-        status: Option<crate::ui::agent_display::AgentStatus>,
-        unread: usize,
-        ssh: Option<u32>,
-        size: f32,
-        badge: bool,
-        cx: &App,
-    ) -> gpui::AnyElement {
-        avatar_disc(
-            id,
-            Avatar {
-                agent,
-                status,
-                unread,
-                ssh,
-            },
-            size,
-            self.working_dot_on,
-            badge,
-            cx,
-        )
-    }
-
     /// The mark a tab wears while one of its panes is zoomed over the others
     /// (#752). Without it a zoomed tab is pixel-for-pixel a tab that only ever
     /// had one pane, and the only way to tell was to toggle the zoom off.
@@ -3652,8 +3416,7 @@ impl Tty7App {
             .into_any_element()
     }
 
-    /// The New Tab control: one `+` that drops the list of everything it could
-    /// open — the installed shells, and the saved SSH hosts.
+    /// The New Tab control: one `+` that opens the shell menu.
     ///
     /// It was briefly split in two, a `+` that opened a tab outright next to a
     /// caret for the list, the way Windows Terminal and VS Code split theirs.
@@ -3695,18 +3458,14 @@ impl Tty7App {
     /// What the menu offers, read off the app as the menu opens — the builder
     /// runs on the popup's own entity, so the rows carry a weak handle back.
     fn new_tab_menu_rows(&self, app: gpui::WeakEntity<Self>, cx: &App) -> NewTabMenu {
-        let default_shell = self.default_shell_label();
         let usage = &cx.global::<Config>().shell_frecency;
         let now = crate::core::config::unix_now();
         NewTabMenu {
             app,
-            shells: shells_by_frecency(&self.shells.shells, &default_shell, usage, now)
+            shells: shells_by_frecency(&self.shells, usage, now)
                 .into_iter()
-                .map(|s| SharedString::from(s.label.clone().unwrap()))
+                .map(|s| (SharedString::from(s.label.clone().unwrap()), s.is_default))
                 .collect(),
-            default_shell: SharedString::from(default_shell),
-            hosts: menu_hosts(crate::ui::ssh_connect::ssh_profiles_by_frecency(cx)),
-            agents: self.offered_agents(cx),
         }
     }
 
@@ -3719,10 +3478,9 @@ impl Tty7App {
     ) {
         let Some(spec) = self
             .shells
-            .shells
             .iter()
             .find(|s| s.label.as_deref() == Some(label))
-            .map(shell_spec)
+            .cloned()
         else {
             return;
         };
@@ -3750,13 +3508,11 @@ impl Tty7App {
             &this.sidebar_groups,
             index,
         );
-        let in_kept_group = this
-            .tabs
-            .get(index)
-            .and_then(|t| t.group.get())
-            .is_some_and(|g| this.sidebar_groups.contains(g));
-        let has_tabs_below = this.visual_tab_order().last().is_some_and(|&i| i != index);
+        let in_kept_group = targets
+            .iter()
+            .any(|target| target.checked && matches!(target.key, GroupKey::Pinned(_)));
         let tab_count = this.tabs.len();
+        let has_tabs_below = tab_count > 0 && index != tab_count - 1;
         let cwd = this.tab_cwd_text(index, window, cx);
         let has_cwd = cwd.is_some();
         let mut menu = menu.min_w(px(200.));
@@ -3819,7 +3575,12 @@ impl Tty7App {
                     for (i, target) in targets.iter().enumerate() {
                         // Pinned groups, then the auto ones, as the divider
                         // splits them in the sidebar.
-                        if i > 0 && targets[i - 1].key.is_pinned() && !target.key.is_pinned() {
+                        if i > 0
+                            && matches!(
+                                (&targets[i - 1].key, &target.key),
+                                (GroupKey::Pinned(_), GroupKey::Auto(_))
+                            )
+                        {
                             sub = sub.separator();
                         }
                         let mut item =
@@ -3866,7 +3627,7 @@ impl Tty7App {
         if let Some(id) = this.tabs.get(index).and_then(|tab| {
             let leaf = tab.pane.focused_or_first(window, cx)?;
             let spec = leaf.read(cx).ssh_spec()?;
-            let id = uuid::Uuid::parse_str(spec.profile_id.as_deref()?).ok()?;
+            let id = spec.profile_id?;
             cx.global::<Config>()
                 .ssh_profiles
                 .iter()
@@ -3895,7 +3656,7 @@ impl Tty7App {
                         move |_, window, cx| {
                             let _ = app.update(cx, |this, cx| {
                                 this.activate(index, window, cx);
-                                this.split(Axis::Horizontal, window, cx);
+                                this.split_slot(Axis::Horizontal, None, window, cx);
                             });
                         }
                     }),
@@ -3908,7 +3669,7 @@ impl Tty7App {
                         move |_, window, cx| {
                             let _ = app.update(cx, |this, cx| {
                                 this.activate(index, window, cx);
-                                this.split(Axis::Vertical, window, cx);
+                                this.split_slot(Axis::Vertical, None, window, cx);
                             });
                         }
                     }),
@@ -3925,7 +3686,7 @@ impl Tty7App {
                 }),
         );
 
-        if let Some(session_id) = agent_session.map(|(_, s)| s.session_id) {
+        if let Some(session_id) = agent_session.map(|session| session.session_id) {
             menu = menu.item(
                 PopupMenuItem::new(t(L10nKey::AppMenuCopySessionId))
                     .action(Box::new(CopyAgentSessionId))
@@ -3976,118 +3737,6 @@ impl Tty7App {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Avatar {
-    agent: Option<CLIAgent>,
-    status: Option<crate::ui::agent_display::AgentStatus>,
-    unread: usize,
-    ssh: Option<u32>,
-}
-
-fn avatar_disc(
-    id: impl Into<gpui::ElementId>,
-    Avatar {
-        agent,
-        status,
-        unread,
-        ssh,
-    }: Avatar,
-    size: f32,
-    blink_on: bool,
-    badge: bool,
-    cx: &App,
-) -> gpui::AnyElement {
-    // The wrapper positions; the disc below carries the radius.
-    // `status_dot` hangs itself off the edge with negative offsets — that
-    // overhang is what makes it a badge on the avatar rather than a notch
-    // in it — and as a child of the rounded element the overhang was
-    // clipped along the arc, leaving a crescent.
-    let base = div().id(id).flex_shrink_0().relative().size(px(size));
-    // Fill, hairline and mark all live here, so the radius only ever clips
-    // the disc's own paint.
-    let disc = || {
-        div()
-            .size(px(size))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-    };
-    match agent {
-        Some(agent) => {
-            let hollow = status == Some(crate::ui::agent_display::AgentStatus::Waiting);
-            let dot = status
-                .filter(|_| badge)
-                .and_then(|s| s.dot_rgb())
-                .map(|rgb| {
-                    // A working agent's dot blinks, so a column of tabs
-                    // says at a glance which ones are still going.
-                    let faded =
-                        status == Some(crate::ui::agent_display::AgentStatus::Working) && !blink_on;
-                    Tty7App::status_dot(rgb, unread, size, cx.theme().background, hollow, faded)
-                });
-            // Which agent this is, and what it wants, were carried entirely
-            // by a brand hue and a nine-pixel dot. Say it in words too.
-            let tip = match agent_status_label(status) {
-                Some(state) => format!("{} — {state}", agent.display_name()),
-                None => agent.display_name().to_string(),
-            };
-            // The disc is a solid fill of the agent's brand on every
-            // row, lit or not: a tint reads as a disabled tab, and the
-            // colour is how the eye tells one agent from another down a
-            // column of twenty.
-            let accent = agent.accent_rgb();
-            let surface = cx.theme().background;
-            base.child(
-                disc()
-                    .bg(gpui::rgb(accent))
-                    // Codex and Grok are both pure black, which is the
-                    // window fill on a dark theme — the disc dissolves and
-                    // leaves the glyph floating. A hairline keeps it a disc
-                    // in any theme.
-                    .when(crate::ui::presets::needs_edge(accent, surface), |d| {
-                        d.border_1().border_color(cx.theme().border)
-                    })
-                    .child(
-                        gpui::svg()
-                            .path(agent.icon_path())
-                            .size(px(size * 0.54))
-                            // SVG assets render as a single-colour mask, so
-                            // the mark's colour comes from the agent rather
-                            // than from the file. The tray icon reads the
-                            // same answer.
-                            .text_color(gpui::rgb(agent.icon_rgb())),
-                    ),
-            )
-            .when_some(dot, |b, dot| b.child(dot))
-            .tooltip(move |window, cx| {
-                gpui::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
-            })
-            .into_any_element()
-        }
-        None => base
-            .child(
-                disc().bg(cx.theme().muted).child(
-                    gpui::svg()
-                        .path("icons/terminal.svg")
-                        .size(px(size * 0.56))
-                        .text_color(cx.theme().foreground.opacity(0.65)),
-                ),
-            )
-            .when_some(ssh, |b, rgb| {
-                b.child(Tty7App::status_dot(
-                    rgb,
-                    0,
-                    size,
-                    cx.theme().background,
-                    false,
-                    false,
-                ))
-            })
-            .into_any_element(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4121,35 +3770,6 @@ mod tests {
         GroupKey::Auto(AutoKey::Repo(s.into()))
     }
 
-    fn host(s: &str) -> GroupKey {
-        GroupKey::Auto(AutoKey::SshHost(s.into()))
-    }
-
-    fn none() -> WorkspaceGroups {
-        WorkspaceGroups::default()
-    }
-
-    /// Two machines' `/home/ubuntu` are two directories: each host gets a
-    /// group of its own, named for the host.
-    #[test]
-    fn ssh_tabs_on_two_hosts_land_in_two_groups() {
-        let keys = [
-            Some(host("ubuntu@alpha")),
-            Some(host("ubuntu@beta")),
-            Some(host("ubuntu@alpha")),
-        ];
-        let sections = sidebar_sections(&keys, &none());
-        let shape: Vec<(Option<String>, Vec<usize>)> =
-            sections.into_iter().map(|s| (s.name, s.tabs)).collect();
-        assert_eq!(
-            shape,
-            vec![
-                (Some("ubuntu@alpha".into()), vec![0, 2]),
-                (Some("ubuntu@beta".into()), vec![1]),
-            ]
-        );
-    }
-
     #[test]
     fn sections_order_groups_by_first_appearance_ungrouped_last() {
         let keys = vec![
@@ -4158,7 +3778,8 @@ mod tests {
             Some(g("/w/alpha")),
             Some(g("/w/beta")),
         ];
-        let sections = sidebar_sections(&keys, &none());
+        let groups = WorkspaceGroups::default();
+        let sections = sidebar_sections(&keys, &groups);
         let shape: Vec<(Option<GroupKey>, Option<String>, Vec<usize>)> = sections
             .into_iter()
             .map(|s| (s.key, s.name, s.tabs))
@@ -4172,7 +3793,7 @@ mod tests {
             ]
         );
 
-        let flat = sidebar_sections(&[None, None], &none());
+        let flat = sidebar_sections(&[None, None], &groups);
         assert_eq!(flat.len(), 1);
         assert_eq!(flat[0].name, None);
         assert_eq!(flat[0].tabs, vec![0, 1]);
@@ -4182,7 +3803,7 @@ mod tests {
     /// order their tabs are in — and an empty one keeps its place.
     #[test]
     fn pinned_groups_lead_in_their_own_order_empty_or_not() {
-        let mut groups = none();
+        let mut groups = WorkspaceGroups::default();
         let (a, b, c) = (
             PinnedGroup::label("a"),
             PinnedGroup::for_folder(Path::new("/w/b")),
@@ -4214,13 +3835,13 @@ mod tests {
     /// too, not just the pinned ones — in sidebar order.
     #[test]
     fn move_targets_list_every_sidebar_group_in_order() {
-        let mut groups = none();
+        let mut groups = WorkspaceGroups::default();
         let work = PinnedGroup::label("work");
         groups.pinned = vec![work.clone()];
         let keys = vec![
             Some(g("/w/r")),
             Some(GroupKey::Pinned(work.group_id())),
-            Some(host("u@h")),
+            Some(g("/w/other")),
             None,
         ];
         let shape = |index| -> Vec<(GroupKey, String, bool)> {
@@ -4234,7 +3855,7 @@ mod tests {
             vec![
                 (GroupKey::Pinned(work.group_id()), "work".into(), false),
                 (g("/w/r"), "r".into(), true),
-                (host("u@h"), "u@h".into(), false),
+                (g("/w/other"), "other".into(), false),
             ]
         );
         let checked = |index| -> Vec<bool> { shape(index).into_iter().map(|m| m.2).collect() };
@@ -4244,7 +3865,7 @@ mod tests {
             vec![false, false, false],
             "an ungrouped tab is in none"
         );
-        assert!(move_targets(&[None], &none(), 0).is_empty());
+        assert!(move_targets(&[None], &WorkspaceGroups::default(), 0).is_empty());
     }
 
     /// With pinned groups and nothing auto-grouped below them, the rest is
@@ -4252,7 +3873,7 @@ mod tests {
     /// label on nothing.
     #[test]
     fn below_pinned_groups_the_rest_needs_no_header_on_its_own() {
-        let mut groups = none();
+        let mut groups = WorkspaceGroups::default();
         let work = PinnedGroup::label("work");
         groups.pinned = vec![work.clone()];
         let keys = vec![Some(GroupKey::Pinned(work.group_id())), None];
@@ -4262,37 +3883,33 @@ mod tests {
         assert_eq!(sections[1].tabs, vec![1]);
     }
 
-    /// The badge on a row and the tab ⌘N opens are two readings of one order,
-    /// taken in two places. Grouping makes them diverge from `self.tabs`
-    /// order — tab 3 sits in the second row here — so if they are ever read
-    /// off different things, the badge names a chord that opens another tab.
-    #[test]
-    fn a_row_badge_names_the_chord_that_opens_that_row() {
-        let keys = vec![
-            Some(g("/w/beta")),
-            None,
-            Some(g("/w/alpha")),
-            Some(g("/w/beta")),
-        ];
-        // What `visual_tab_order` returns for the sidebar.
-        let order: Vec<usize> = sidebar_sections(&keys, &none())
-            .into_iter()
-            .flat_map(|s| s.tabs)
-            .collect();
-        assert_eq!(order, vec![0, 3, 2, 1]);
+    #[gpui::test]
+    fn a_row_badge_names_the_chord_that_opens_that_row(cx: &mut gpui::TestAppContext) {
+        let (app, mut vcx, _streams) = crate::ui::app::test_window::harness_with_tabs(cx, 4);
+        let rows = app.update_in(&mut vcx, |app, window, cx| {
+            let group = PinnedGroup::label("work");
+            app.tabs[3].data.group_id = group.id.clone();
+            app.sidebar_groups.pinned.push(group);
+            app.focus_active(window, cx);
+            cx.notify();
+            sidebar_sections(&app.sidebar_group_keys(cx), &app.sidebar_groups)
+                .into_iter()
+                .flat_map(|section| section.tabs)
+                .collect::<Vec<_>>()
+        });
+        vcx.run_until_parked();
+        assert_eq!(rows, [3, 0, 1, 2]);
 
-        let mut badge_pos = vec![0usize; keys.len()];
-        for (n, i) in order.iter().copied().enumerate() {
-            badge_pos[i] = n;
-        }
-        for (row, tab) in order.iter().copied().enumerate() {
-            // ActivateTabN → activate_visual(N - 1) → order[N - 1].
-            let chord = tab_badge_label(badge_pos[tab]);
-            let opens = order[badge_pos[tab]];
-            assert_eq!(
-                opens, tab,
-                "row {row} badges ⌘{chord}, which opens tab {opens}"
-            );
+        let modifier = if cfg!(target_os = "macos") {
+            "secondary"
+        } else {
+            "alt"
+        };
+        for index in rows {
+            let chord = format!("{modifier}-{}", tab_badge_label(index));
+            vcx.simulate_keystrokes(&chord);
+            vcx.run_until_parked();
+            assert_eq!(app.read_with(&vcx, |app, _| app.active), index, "{chord}");
         }
     }
 
@@ -4305,15 +3922,16 @@ mod tests {
             None,
         ];
         let alpha = Some(g("/w/alpha"));
+        let groups = WorkspaceGroups::default();
         assert_eq!(
-            reordered_rows(&keys, &none(), &alpha, &[0, 2], 0, 1),
+            reordered_rows(&keys, &groups, &alpha, &[0, 2], 0, 1),
             Some(vec![2, 0, 1, 3])
         );
         assert_eq!(
-            reordered_rows(&keys, &none(), &alpha, &[0, 2], 1, 0),
+            reordered_rows(&keys, &groups, &alpha, &[0, 2], 1, 0),
             Some(vec![2, 0, 1, 3])
         );
-        assert_eq!(reordered_rows(&keys, &none(), &alpha, &[0, 2], 1, 1), None);
+        assert_eq!(reordered_rows(&keys, &groups, &alpha, &[0, 2], 1, 1), None);
     }
 
     #[test]
@@ -4321,7 +3939,7 @@ mod tests {
         let keys = vec![Some(g("/w/a")), Some(g("/w/a")), Some(g("/w/a"))];
         let a = Some(g("/w/a"));
         assert_eq!(
-            reordered_rows(&keys, &none(), &a, &[0, 2], 0, 1),
+            reordered_rows(&keys, &WorkspaceGroups::default(), &a, &[0, 2], 0, 1),
             Some(vec![1, 2, 0])
         );
     }
@@ -4330,7 +3948,7 @@ mod tests {
     /// same way they move within a repo group.
     #[test]
     fn rows_reorder_inside_a_pinned_group_too() {
-        let mut groups = none();
+        let mut groups = WorkspaceGroups::default();
         let work = PinnedGroup::label("work");
         groups.pinned = vec![work.clone()];
         let w = Some(GroupKey::Pinned(work.group_id()));
@@ -4389,46 +4007,6 @@ mod tab_entry_tests {
     use gpui::TestAppContext;
     use unicode_segmentation::UnicodeSegmentation;
 
-    fn host(name: &str, user: &str, addr: &str) -> crate::core::ssh::profile::SshProfile {
-        let mut p = crate::core::ssh::profile::SshProfile::new(name);
-        p.user = user.to_string();
-        p.host = addr.to_string();
-        p
-    }
-
-    #[test]
-    fn the_new_tab_menu_stops_naming_hosts_before_it_becomes_a_list() {
-        // Frecency has already put the useful ones first by the time this
-        // runs, so the cut can only ever drop the tail.
-        let many: Vec<_> = (0..MENU_HOSTS + 4)
-            .map(|i| host(&format!("box-{i}"), "dev", &format!("10.0.0.{i}")))
-            .collect();
-        let rows = menu_hosts(many);
-        assert_eq!(rows.len(), MENU_HOSTS);
-        assert_eq!(rows[0].1, "box-0", "the order handed in is the order shown");
-        assert_eq!(rows[0].2, "dev@10.0.0.0");
-    }
-
-    #[test]
-    fn a_host_saved_without_a_name_still_says_where_it_goes() {
-        // Settings lets a host be saved on its address alone. A row that led
-        // with an empty name would be a blank line you could click.
-        let rows = menu_hosts(vec![host("", "root", "build.lan")]);
-        assert_eq!(rows[0].1, "root@build.lan");
-        // And it says it once: the endpoint has already led the row, so
-        // repeating it in the note column would be a row talking to itself.
-        assert_eq!(rows[0].2, "");
-    }
-
-    #[test]
-    fn a_host_named_after_its_own_address_does_not_say_it_twice() {
-        // Quick Connect saves a host under the target that was typed, so this
-        // is the ordinary shape of a host nobody has renamed.
-        let rows = menu_hosts(vec![host("deploy@10.0.0.5", "deploy", "10.0.0.5")]);
-        assert_eq!(rows[0].1, "deploy@10.0.0.5");
-        assert_eq!(rows[0].2, "");
-    }
-
     #[test]
     fn only_alt_turns_a_new_tab_row_into_a_split() {
         use crate::ui::app::SpawnWhere;
@@ -4483,23 +4061,6 @@ mod tab_entry_tests {
         );
     }
 
-    #[test]
-    fn a_brand_disc_that_matches_the_window_gets_an_edge() {
-        use crate::ui::presets::needs_edge;
-        let dark: gpui::Hsla = gpui::rgb(0x111111).into();
-        let light: gpui::Hsla = gpui::rgb(0xffffff).into();
-        let codex = crate::ui::agent_display::CLIAgent::Codex.accent_rgb();
-        let claude = crate::ui::agent_display::CLIAgent::Claude.accent_rgb();
-
-        assert_eq!(codex, 0x000000, "Codex's disc is pure black");
-        assert!(
-            needs_edge(codex, dark),
-            "a black disc on a dark window is not a disc"
-        );
-        assert!(!needs_edge(codex, light));
-        assert!(!needs_edge(claude, dark) && !needs_edge(claude, light));
-    }
-
     /// `TestAppContext` shapes through gpui's `NoopTextSystem`, where every
     /// glyph is exactly one em — weight-agnostic and, more to the point,
     /// CJK-agnostic. That keeps these tests identical on all three CI targets,
@@ -4520,7 +4081,7 @@ mod tab_entry_tests {
         let (ts, font, size) = elide_setup(cx);
         let path = "~/tty7";
         let max = measure_text(&ts, &font, size, path) + 1.;
-        assert_eq!(elide_path_keep_tail(&ts, &font, size, path, max), "~/tty7");
+        assert_eq!(elide_label(&ts, &font, size, path, max), "~/tty7");
     }
 
     #[gpui::test]
@@ -4530,7 +4091,7 @@ mod tab_entry_tests {
         // decide, never a fixed segment cap.
         let path = "E:/work/toolbox/crates/tty7-core/src/client";
         let max = measure_text(&ts, &font, size, path) + 1.;
-        assert_eq!(elide_path_keep_tail(&ts, &font, size, path, max), path);
+        assert_eq!(elide_label(&ts, &font, size, path, max), path);
     }
 
     #[gpui::test]
@@ -4542,7 +4103,7 @@ mod tab_entry_tests {
             measure_text(&ts, &font, size, path) > max,
             "the fixture has to be wider than the budget to exercise elision"
         );
-        let out = elide_path_keep_tail(&ts, &font, size, path, max);
+        let out = elide_label(&ts, &font, size, path, max);
         assert!(out.starts_with("E:/…/"), "drive letter survives: {out}");
         assert!(
             out.ends_with("tab_sidebar.rs"),
@@ -4562,7 +4123,7 @@ mod tab_entry_tests {
             measure_text(&ts, &font, size, home) > 200.,
             "the fixture has to be wider than the budget to exercise elision"
         );
-        let out = elide_path_keep_tail(&ts, &font, size, home, 200.);
+        let out = elide_label(&ts, &font, size, home, 200.);
         assert!(out.starts_with("~/…/"), "tilde root survives: {out}");
         assert!(out.ends_with("tab_sidebar.rs"));
 
@@ -4571,7 +4132,7 @@ mod tab_entry_tests {
             measure_text(&ts, &font, size, abs) > 120.,
             "the fixture has to be wider than the budget to exercise elision"
         );
-        let out = elide_path_keep_tail(&ts, &font, size, abs, 120.);
+        let out = elide_label(&ts, &font, size, abs, 120.);
         assert!(out.starts_with("/…/"), "absolute root survives: {out}");
         assert!(out.ends_with("git.1"));
     }
@@ -4582,7 +4143,7 @@ mod tab_entry_tests {
         let path = "E:/supercalifragilisticexpialidocious";
         let max = 60.;
         assert!(measure_text(&ts, &font, size, path) > max);
-        let out = elide_path_keep_tail(&ts, &font, size, path, max);
+        let out = elide_label(&ts, &font, size, path, max);
         assert!(out.starts_with('…'), "a torn segment reads as torn: {out}");
         assert!(
             out.chars().nth(1) != Some('/'),
@@ -4629,7 +4190,7 @@ mod tab_entry_tests {
         let path = r"C:\Users\dev\AppData\Local\Temp\verify-build";
         let max = 200.;
         assert!(measure_text(&ts, &font, size, path) > max);
-        let out = elide_path_keep_tail(&ts, &font, size, path, max);
+        let out = elide_label(&ts, &font, size, path, max);
         assert!(out.starts_with(r"C:\…\"), "drive letter survives: {out}");
         assert!(
             out.ends_with("verify-build"),
@@ -4646,15 +4207,15 @@ mod tab_entry_tests {
         let windows = r"C:\Users\dev\projects\toolbox\src\ui\app.rs";
         let wide = measure_text(&ts, &font, size, windows) + 1.;
         assert_eq!(
-            elide_path_keep_tail(&ts, &font, size, windows, wide),
+            elide_label(&ts, &font, size, windows, wide),
             windows,
             "a path that fits is left exactly as it arrived"
         );
-        let out = elide_path_keep_tail(&ts, &font, size, windows, 120.);
+        let out = elide_label(&ts, &font, size, windows, 120.);
         assert!(!out.contains('/'), "no forward slash creeps in: {out}");
 
         let unix = "/home/dev/projects/toolbox/src/ui/app.rs";
-        let out = elide_path_keep_tail(&ts, &font, size, unix, 120.);
+        let out = elide_label(&ts, &font, size, unix, 120.);
         assert!(!out.contains('\\'), "no backslash creeps in: {out}");
     }
 
@@ -4798,7 +4359,7 @@ mod tab_entry_tests {
             let path = format!("~/projects/toolbox/{leaf}");
             let mut max = 30.;
             while max <= 120. {
-                let out = elide_path_keep_tail(&ts, &font, size, &path, max);
+                let out = elide_label(&ts, &font, size, &path, max);
                 // Whatever it settled on, the tail after the ellipsis has to
                 // be cluster-aligned against the path it came from.
                 if let Some((_, tail)) = out.split_once('…') {
@@ -4811,21 +4372,5 @@ mod tab_entry_tests {
                 max += 2.;
             }
         }
-    }
-
-    #[test]
-    fn configured_shell_arguments_remain_user_authored_in_the_menu() {
-        let shell = DetectedShell {
-            label: Some("custom".into()),
-            program: Some("custom-shell".into()),
-            args: vec!["--login".into()],
-            args_are_tty7_defaults: false,
-            user_authored: false,
-        };
-        let spec = shell_spec(&shell);
-
-        assert_eq!(spec.program.as_deref(), Some("custom-shell"));
-        assert_eq!(spec.args, ["--login"]);
-        assert!(!spec.args_are_tty7_defaults);
     }
 }

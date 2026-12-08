@@ -43,6 +43,13 @@ impl Client {
         Self::connect(tty7_transport::Loopback(port.get()), Some(token)).await
     }
 
+    #[cfg(feature = "tcp")]
+    pub async fn open_local() -> Result<(Self, tty7_proto::v1::ServerInfo), tonic::Status> {
+        let mut client = Self::local().await?;
+        let info = client.server_info().await?;
+        Ok((client, info))
+    }
+
     pub async fn connect(
         transport: impl tty7_transport::Transport,
         token: Option<uuid::Uuid>,
@@ -63,15 +70,25 @@ impl Client {
         })
     }
 
+    pub async fn open(
+        transport: impl tty7_transport::Transport,
+        token: Option<uuid::Uuid>,
+    ) -> Result<(Self, tty7_proto::v1::ServerInfo), tonic::Status> {
+        let mut client = Self::connect(transport, token).await?;
+        let info = client.server_info().await?;
+        Ok((client, info))
+    }
+
     pub async fn server_info(&mut self) -> Result<tty7_proto::v1::ServerInfo, tonic::Status> {
         let mut request = tonic::Request::new(tty7_proto::v1::GetServerInfoRequest {});
         request.set_timeout(Duration::from_secs(10));
         let info = self.rpc.get_server_info(request).await?.into_inner();
-        if info.api_version != Some(1) {
+        if info.api_version != Some(tty7_proto::API_VERSION) {
             return Err(tonic::Status::failed_precondition(format!(
-                "server API v{} (build {}) is incompatible with API v1",
+                "server API v{} (version {}) is incompatible with API v{}",
                 info.api_version.unwrap_or_default(),
-                info.build.as_deref().unwrap_or_default()
+                info.version.as_deref().unwrap_or_default(),
+                tty7_proto::API_VERSION,
             )));
         }
         Ok(info)

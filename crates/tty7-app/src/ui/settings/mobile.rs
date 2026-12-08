@@ -110,7 +110,8 @@ impl Tty7App {
         cx: &mut Context<Self>,
     ) {
         let Some(settings) = self
-            .active_settings_mut()
+            .settings
+            .as_mut()
             .filter(|settings| settings.mobile_host == host)
         else {
             return;
@@ -142,7 +143,8 @@ impl Tty7App {
     }
     pub(crate) fn ensure_mobile_loaded(&mut self, cx: &mut Context<Self>) {
         let Some(settings) = self
-            .active_settings()
+            .settings
+            .as_ref()
             .filter(|settings| settings.mobile_status.is_none())
         else {
             return;
@@ -156,7 +158,7 @@ impl Tty7App {
     }
     fn select_mobile_host(&mut self, host: HostId, cx: &mut Context<Self>) {
         self.close_mobile_pairing(cx);
-        if let Some(settings) = self.active_settings_mut() {
+        if let Some(settings) = self.settings.as_mut() {
             settings.mobile_host = host;
             settings.mobile_status = None;
             settings.mobile_devices.clear();
@@ -168,13 +170,13 @@ impl Tty7App {
         cx.notify();
     }
     pub(crate) fn set_mobile_access(&mut self, on: bool, cx: &mut Context<Self>) {
-        let Some(host) = self.active_settings().map(|settings| settings.mobile_host) else {
+        let Some(host) = self.settings.as_ref().map(|settings| settings.mobile_host) else {
             return;
         };
         let Some(client) = crate::ui::tree_sync::control_for(cx, host) else {
             return;
         };
-        self.active_settings_mut().unwrap().mobile_starting = true;
+        self.settings.as_mut().unwrap().mobile_starting = true;
         let request = crate::core::server::runtime().spawn(async move {
             client
                 .rpc
@@ -187,7 +189,8 @@ impl Tty7App {
             let result = request.await;
             let _ = this.update(cx, |this, cx| {
                 let Some(settings) = this
-                    .active_settings_mut()
+                    .settings
+                    .as_mut()
                     .filter(|settings| settings.mobile_host == host)
                 else {
                     return;
@@ -196,7 +199,7 @@ impl Tty7App {
                 match result {
                     Ok(Ok(state)) => this.mobile_state_changed(host, &state, cx),
                     result => {
-                        if let Some(settings) = this.active_settings_mut() {
+                        if let Some(settings) = this.settings.as_mut() {
                             settings.mobile_error = Some(format!("{result:?}"));
                         }
                         cx.notify();
@@ -208,7 +211,7 @@ impl Tty7App {
         cx.notify();
     }
     fn start_mobile_pairing(&mut self, cx: &mut Context<Self>) {
-        let Some(settings) = self.active_settings_mut() else {
+        let Some(settings) = self.settings.as_mut() else {
             return;
         };
         if settings.mobile_pair_pending {
@@ -223,7 +226,7 @@ impl Tty7App {
         let Some(client) = crate::ui::tree_sync::control_for(cx, host) else {
             return;
         };
-        self.active_settings_mut().unwrap().mobile_pair_pending = true;
+        self.settings.as_mut().unwrap().mobile_pair_pending = true;
         let request = crate::core::server::runtime().spawn(async move {
             client
                 .rpc
@@ -236,7 +239,8 @@ impl Tty7App {
             let result = request.await;
             let _ = this.update(cx, |this, cx| {
                 let Some(settings) = this
-                    .active_settings_mut()
+                    .settings
+                    .as_mut()
                     .filter(|settings| settings.mobile_host == host)
                 else {
                     return;
@@ -265,7 +269,7 @@ impl Tty7App {
         cx.notify();
     }
     fn close_mobile_pairing(&mut self, cx: &mut Context<Self>) {
-        let Some(settings) = self.active_settings_mut() else {
+        let Some(settings) = self.settings.as_mut() else {
             return;
         };
         let host = settings.mobile_host;
@@ -289,7 +293,7 @@ impl Tty7App {
         cx.notify();
     }
     fn unpair_mobile_device(&mut self, id: String, cx: &mut Context<Self>) {
-        let Some(host) = self.active_settings().map(|settings| settings.mobile_host) else {
+        let Some(host) = self.settings.as_ref().map(|settings| settings.mobile_host) else {
             return;
         };
         let Some(client) = crate::ui::tree_sync::control_for(cx, host) else {
@@ -311,7 +315,8 @@ impl Tty7App {
                 Ok(Ok(state)) => this.mobile_state_changed(host, &state, cx),
                 result => {
                     if let Some(settings) = this
-                        .active_settings_mut()
+                        .settings
+                        .as_mut()
                         .filter(|settings| settings.mobile_host == host)
                     {
                         settings.mobile_error = Some(format!("{result:?}"));
@@ -326,20 +331,24 @@ impl Tty7App {
     pub(crate) fn render_settings_mobile(&self, cx: &mut Context<Self>) -> AnyElement {
         let tk = Tk::of(cx);
         let host = self
-            .active_settings()
+            .settings
+            .as_ref()
             .map_or(HostId::LOCAL, |s| s.mobile_host);
-        let starting = self.active_settings().is_some_and(|s| s.mobile_starting);
+        let starting = self.settings.as_ref().is_some_and(|s| s.mobile_starting);
         let access = access(
-            self.active_settings()
+            self.settings
+                .as_ref()
                 .and_then(|s| s.mobile_status.as_ref()),
             starting,
         );
         let serving = matches!(access, Access::On);
         let pending = self
-            .active_settings()
+            .settings
+            .as_ref()
             .is_some_and(|s| s.mobile_pair_pending);
         let devices = self
-            .active_settings()
+            .settings
+            .as_ref()
             .map(|s| s.mobile_devices.clone())
             .unwrap_or_default();
         let machines = Self::settings_machines(cx);
@@ -381,12 +390,14 @@ impl Tty7App {
         };
 
         let pairing = self
-            .active_settings()
+            .settings
+            .as_ref()
             .and_then(|s| s.mobile_pairing.as_ref());
         // Only while that phone is still on the list: unpairing it left
         // "Paired with probe." above an empty "No phones paired yet."
         let paired = self
-            .active_settings()
+            .settings
+            .as_ref()
             .and_then(|s| s.mobile_paired.clone())
             .filter(|name| devices.iter().any(|d| d.name.as_ref() == Some(name)));
         // A spent code carries its own "New code" beside the reason it is
@@ -478,7 +489,7 @@ impl Tty7App {
             self.settings_group(Some(t(L10nKey::SettingsMobilePhones)), None, phone_rows, cx);
 
         let mut groups = vec![machine_group, access_group, pair_group, phones_group];
-        if let Some(error) = self.active_settings().and_then(|s| s.mobile_error.as_ref()) {
+        if let Some(error) = self.settings.as_ref().and_then(|s| s.mobile_error.as_ref()) {
             groups.push(
                 div()
                     .text_size(fs(13.))
@@ -496,7 +507,7 @@ impl Tty7App {
         tk: &Tk,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let copied = self.active_settings().is_some_and(|s| s.mobile_copied);
+        let copied = self.settings.as_ref().is_some_and(|s| s.mobile_copied);
         let code = pairing.code.clone();
         let close = kit::button(
             "mobile-pair-cancel",
@@ -526,7 +537,8 @@ impl Tty7App {
                     BtnKind::Primary,
                 )
                 .disabled(
-                    self.active_settings()
+                    self.settings
+                        .as_ref()
                         .is_some_and(|s| s.mobile_pair_pending),
                 )
                 .on_click(cx.listener(|this, _, _w, cx| this.start_mobile_pairing(cx)))
@@ -561,14 +573,14 @@ impl Tty7App {
                 )
                 .on_click(cx.listener(move |this, _, _w, cx| {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.clone()));
-                    if let Some(s) = this.active_settings_mut() {
+                    if let Some(s) = this.settings.as_mut() {
                         s.mobile_copied = true;
                     }
                     cx.notify();
                     cx.spawn(async move |this, cx| {
                         smol::Timer::after(Duration::from_millis(1500)).await;
                         let _ = this.update(cx, |this, cx| {
-                            if let Some(s) = this.active_settings_mut() {
+                            if let Some(s) = this.settings.as_mut() {
                                 s.mobile_copied = false;
                                 cx.notify();
                             }
@@ -590,7 +602,7 @@ impl Tty7App {
                         .rounded(px(6.))
                         .bg(tk.k04)
                         .text_size(fs(11.))
-                        .font_family(Tk::mono(cx))
+                        .font_family(cx.theme().mono_font_family.clone())
                         .text_color(tk.k6)
                         .line_clamp(3)
                         .text_ellipsis()

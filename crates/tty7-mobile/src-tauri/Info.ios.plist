@@ -19,11 +19,6 @@
 	     tauri-plugin-biometric). -->
 	<key>NSFaceIDUsageDescription</key>
 	<string>tty7 uses Face ID to unlock the app when you turn on the lock in Settings.</string>
-	<!-- The only encryption is standard TLS/QUIC (rustls, iroh), which is
-	     exempt from export documentation. Saying so here spares the
-	     compliance question on every TestFlight upload. -->
-	<key>ITSAppUsesNonExemptEncryption</key>
-	<false/>
 	<!-- The desktop's pairing code is a tty7pair: link, so the phone's Camera
 	     opens it in tty7 (lib.rs `opened`, `launch_link`). -->
 	<key>CFBundleURLTypes</key>

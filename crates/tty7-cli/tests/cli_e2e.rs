@@ -7,19 +7,21 @@ use serde_json::Value;
 fn main() {
     if std::env::var_os("TTY7_CLI_E2E_SERVER").is_some() {
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        runtime
-            .block_on(tty7_server::grpc::serve(
-                #[cfg(unix)]
-                None,
-            ))
-            .unwrap();
+        runtime.block_on(tty7_server::grpc::serve()).unwrap();
         return;
     }
     let server = Server::start();
     let created = server.json(&["new", server.home.path().to_str().unwrap()]);
     let workspace = created["workspace"]["id"].as_str().unwrap();
-    let pane = format!("%{}", created["tab"]["layout"]["paneId"].as_str().unwrap());
-    server.ok(&["send", &pane, "echo cli-round-trip", "--enter"]);
+    let pane_id = created["tab"]["layout"]["paneId"].as_str().unwrap();
+    let pane = format!("%{pane_id}");
+    server.ok(&["wait", &pane, "--until", "free", "--timeout", "15"]);
+    let command = if cfg!(windows) {
+        "$cli_test_value = 'exec-output'; Write-Output ('cli-round-' + 'trip')"
+    } else {
+        "cli_test_value=exec-output; printf '%s\\n' cli-round-''trip"
+    };
+    server.ok(&["send", &pane, command, "--enter"]);
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         let captured = server.ok(&["capture", &pane, "--plain"]);
@@ -37,6 +39,32 @@ fn main() {
         server.json(&["wait", &pane, "--until", "no-agent,free", "--timeout", "1"])["status"],
         "no-agent"
     );
+    server.ok(&["wait", &pane, "--until", "free", "--timeout", "15"]);
+    let command = if cfg!(windows) {
+        "Write-Output $cli_test_value; cmd.exe /d /c exit 7"
+    } else {
+        "printf '%s\\n' \"$cli_test_value\"; (exit 7)"
+    };
+    let executed = server.run(&["exec", &pane, "--timeout", "15", "--json", "--", command]);
+    assert_eq!(executed.status.code(), Some(7), "{executed:?}");
+    let report: Value = serde_json::from_slice(&executed.stdout).unwrap();
+    assert_eq!(report["pane"], pane_id);
+    assert_eq!(report["exit"], 7);
+    assert_eq!(report["output"].as_str().unwrap().trim(), "exec-output");
+    let blocked = if cfg!(windows) {
+        "Write-Output 'before-timeout'; while (!(Test-Path exec-release)) { Start-Sleep -Milliseconds 100 }; Set-Content exec-finished done"
+    } else {
+        "echo before-timeout; while [ ! -f exec-release ]; do sleep 0.1; done; echo done > exec-finished"
+    };
+    let timed = server.run(&["exec", &pane, "--timeout", "2", "--json", "--", blocked]);
+    assert_eq!(timed.status.code(), Some(124), "{timed:?}");
+    let report: Value = serde_json::from_slice(&timed.stdout).unwrap();
+    assert_eq!(report["timed_out"], true);
+    assert_eq!(report["output"].as_str().unwrap().trim(), "before-timeout");
+    std::fs::write(server.home.path().join("exec-release"), b"").unwrap();
+    server.ok(&["wait", &pane, "--until", "free", "--timeout", "15"]);
+    assert!(server.home.path().join("exec-finished").is_file());
+
     let split = server.json(&["split", &pane, "--horizontal"]);
     assert!(split["layout"]["split"].is_object());
     server.ok(&[
@@ -59,7 +87,6 @@ fn main() {
     assert!(server.ok(&args).contains("streamed-output"));
     *args.last_mut().unwrap() = "exit 7";
     assert_eq!(server.run(&args).status.code(), Some(7));
-    assert!(server.json(&["server", "status"])["pid"].as_u64().is_some());
     server.ok(&["ws", "rm", workspace]);
     println!("CLI create/split/close, send/capture and command output/exit passed");
 }
@@ -81,8 +108,7 @@ impl Server {
             serde_json::to_vec(&serde_json::json!({
                 "restoreSession": true, "restoreAgentSessions": false,
                 "workingDirectory": {"strategy": "WORKING_DIRECTORY_STRATEGY_INHERIT"},
-                "shell": {"program": if cfg!(windows) { "cmd.exe" } else { "/bin/sh" },
-                    "args": if cfg!(windows) { vec!["/d", "/q"] } else { vec!["-i"] }}
+                "shell": {"program": if cfg!(windows) { "powershell.exe" } else { "/bin/bash" }}
             }))
             .unwrap(),
         )
@@ -101,7 +127,7 @@ impl Server {
         .unwrap();
         let mut server = Self { child, home };
         let deadline = Instant::now() + Duration::from_secs(20);
-        while !server.run(&["server", "status"]).status.success() {
+        while !server.run(&["ls"]).status.success() {
             assert!(
                 server.child.try_wait().unwrap().is_none(),
                 "test server exited"

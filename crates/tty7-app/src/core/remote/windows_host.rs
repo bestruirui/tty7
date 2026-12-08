@@ -18,6 +18,7 @@
 //! are turned into native ones (`C:\Users\me\…`) here, at the last moment.
 
 use base64::Engine as _;
+use tty7_common::shell_quote::{Quoting, quote_literal};
 
 use super::asset;
 
@@ -81,25 +82,12 @@ pub(crate) fn label(command: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// A PowerShell single-quoted literal. PowerShell treats the typographic
-/// single quotes as quote characters too, so each of them is doubled along
-/// with the ASCII one — a path is data, and must never end the literal.
-pub(crate) fn ps_quote(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('\'');
-    for c in s.chars() {
-        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
-            out.push(c);
-        }
-        out.push(c);
-    }
-    out.push('\'');
-    out
-}
-
 /// The native spelling of an installer path, quoted for PowerShell.
 fn native(sftp: &str) -> String {
-    ps_quote(&asset::windows_native_path(sftp).unwrap_or_else(|| sftp.to_string()))
+    quote_literal(
+        &asset::windows_native_path(sftp).unwrap_or_else(|| sftp.to_string()),
+        Quoting::PowerShell,
+    )
 }
 
 /// Asks the machine what it is. Printed rather than returned through the exit
@@ -201,10 +189,19 @@ mod tests {
 
     #[test]
     fn quoting_doubles_every_single_quote_powershell_knows() {
-        assert_eq!(ps_quote(r"C:\Users\me"), r"'C:\Users\me'");
-        assert_eq!(ps_quote("O'Brien"), "'O''Brien'");
-        assert_eq!(ps_quote("O\u{2019}Brien"), "'O\u{2019}\u{2019}Brien'");
-        assert_eq!(ps_quote("$env:x `n"), "'$env:x `n'");
+        assert_eq!(
+            quote_literal(r"C:\Users\me", Quoting::PowerShell),
+            r"'C:\Users\me'"
+        );
+        assert_eq!(quote_literal("O'Brien", Quoting::PowerShell), "'O''Brien'");
+        assert_eq!(
+            quote_literal("O\u{2019}Brien", Quoting::PowerShell),
+            "'O\u{2019}\u{2019}Brien'"
+        );
+        assert_eq!(
+            quote_literal("$env:x `n", Quoting::PowerShell),
+            "'$env:x `n'"
+        );
     }
 
     #[test]

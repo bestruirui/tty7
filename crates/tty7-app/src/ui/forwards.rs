@@ -40,7 +40,7 @@ impl ForwardFields {
     /// refused alike — including port 0, which parses as a `u16` but asks the
     /// OS to pick the port, and there is nowhere in either form to say which
     /// one it picked.
-    pub(crate) fn collect(&self) -> Option<SshForwardRule> {
+    pub(crate) fn collect(&self, default_bind_host: &str) -> Option<SshForwardRule> {
         if !self.advanced {
             return self.simple_rule();
         }
@@ -56,11 +56,10 @@ impl ForwardFields {
             (host.to_string(), port)
         };
         let bind_host = match self.bind_host.trim() {
-            // The panel's own default, and the one the strip's tooltip
-            // promises: an empty bind host is loopback, not every interface.
-            "" => "127.0.0.1".to_string(),
-            host => host.to_string(),
-        };
+            "" => default_bind_host,
+            host => host,
+        }
+        .to_owned();
         let description = self.description.trim();
         Some(SshForwardRule {
             kind: self.kind,
@@ -129,22 +128,6 @@ pub(crate) fn added_forward<'a>(
     list.iter().find(|m| !before.contains(&m.id))
 }
 
-/// The rule a live forward was made from.
-///
-/// An edit removes the old forward before adding the new one, so when the new
-/// one will not come up this is what puts the old one back.
-pub(crate) fn rule_of(forward: &ManagedForward) -> SshForwardRule {
-    SshForwardRule {
-        kind: forward.kind,
-        bind_host: forward.bind_host.clone(),
-        bind_port: forward.bind_port,
-        target_host: forward.target_host.clone(),
-        target_port: forward.target_port,
-        description: forward.description.clone(),
-        enabled: forward.enabled,
-    }
-}
-
 impl Tty7App {
     pub(crate) fn forward_row(
         &self,
@@ -156,23 +139,29 @@ impl Tty7App {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let sf = cx.global::<crate::ui::presets::Surfaces>().sidebar;
-        let letter = match forward.kind {
+        let letter = match forward.rule.kind {
             SshForwardKind::Local => "L",
             SshForwardKind::Remote => "R",
             SshForwardKind::Dynamic => "D",
         };
         // A switched-off forward has an error status only because it binds
         // nothing; it is drawn faded, not red.
-        let off = !forward.enabled;
+        let off = !forward.rule.enabled;
         let errored = !off && matches!(forward.status, ForwardStatus::Error(_));
-        let bind = if matches!(forward.bind_host.as_str(), "127.0.0.1" | "localhost" | "") {
+        let bind = if matches!(
+            forward.rule.bind_host.as_str(),
+            "127.0.0.1" | "localhost" | ""
+        ) {
             forward.bind_port.to_string()
         } else {
-            format!("{}:{}", forward.bind_host, forward.bind_port)
+            format!("{}:{}", forward.rule.bind_host, forward.bind_port)
         };
-        let mapping = match forward.kind {
+        let mapping = match forward.rule.kind {
             SshForwardKind::Dynamic => "SOCKS".to_string(),
-            _ => format!("→ {}:{}", forward.target_host, forward.target_port),
+            _ => format!(
+                "→ {}:{}",
+                forward.rule.target_host, forward.rule.target_port
+            ),
         };
         let tail = match &forward.status {
             _ if off => mapping,
@@ -233,7 +222,7 @@ impl Tty7App {
                                     .child(tail),
                             ),
                     )
-                    .when_some(forward.description.clone(), |this, desc| {
+                    .when_some(forward.rule.description.clone(), |this, desc| {
                         this.child(
                             div()
                                 .truncate()
@@ -263,7 +252,7 @@ impl Tty7App {
                             "panel-forward-enabled",
                             forward_id as usize,
                         ))
-                        .checked(forward.enabled)
+                        .checked(forward.rule.enabled)
                         .small()
                         .on_click(cx.listener(
                             move |this, on: &bool, window, cx| {
@@ -319,7 +308,7 @@ impl Tty7App {
         // when the fields did not make a rule. Now Add is only live when there
         // is something to add, and the line below the form says what is still
         // missing — but not while the form has barely been touched.
-        let rule = fields.collect();
+        let rule = fields.collect("127.0.0.1");
         let complete = rule.is_some();
         let incomplete = !complete && !fields.is_blank();
         let selected = match kind {
@@ -543,21 +532,24 @@ mod tests {
     fn managed(id: u64, bind_port: u16) -> ManagedForward {
         ManagedForward {
             id,
-            kind: SshForwardKind::Local,
-            bind_host: "127.0.0.1".to_string(),
+            rule: crate::core::ssh::SshForwardRule {
+                kind: SshForwardKind::Local,
+                bind_host: "127.0.0.1".to_string(),
+                bind_port,
+                target_host: "10.0.0.5".to_string(),
+                target_port: 80,
+                description: Some("the staging box".to_string()),
+                enabled: true,
+            },
             bind_port,
-            target_host: "10.0.0.5".to_string(),
-            target_port: 80,
-            description: Some("the staging box".to_string()),
             status: ForwardStatus::Listening,
-            enabled: true,
         }
     }
 
     #[test]
     fn a_complete_local_rule_is_collected() {
         let rule = fields(SshForwardKind::Local, "8080", "10.0.0.5", "80")
-            .collect()
+            .collect("127.0.0.1")
             .expect("a bind port and a target make a rule");
         assert_eq!(rule.bind_port, 8080);
         assert_eq!(rule.target_host, "10.0.0.5");
@@ -569,22 +561,22 @@ mod tests {
     fn a_half_typed_rule_is_not_a_rule() {
         assert!(
             fields(SshForwardKind::Local, "", "10.0.0.5", "80")
-                .collect()
+                .collect("127.0.0.1")
                 .is_none()
         );
         assert!(
             fields(SshForwardKind::Local, "8080", "", "80")
-                .collect()
+                .collect("127.0.0.1")
                 .is_none()
         );
         assert!(
             fields(SshForwardKind::Local, "8080", "10.0.0.5", "")
-                .collect()
+                .collect("127.0.0.1")
                 .is_none()
         );
         assert!(
             fields(SshForwardKind::Local, "http", "10.0.0.5", "80")
-                .collect()
+                .collect("127.0.0.1")
                 .is_none(),
             "a service name is not a port"
         );
@@ -594,13 +586,13 @@ mod tests {
     fn port_zero_is_refused_rather_than_quietly_ephemeral() {
         assert!(
             fields(SshForwardKind::Local, "0", "10.0.0.5", "80")
-                .collect()
+                .collect("127.0.0.1")
                 .is_none(),
             "there is nowhere in this form to say which port the OS picked"
         );
         assert!(
             fields(SshForwardKind::Local, "8080", "10.0.0.5", "0")
-                .collect()
+                .collect("127.0.0.1")
                 .is_none()
         );
     }
@@ -615,7 +607,7 @@ mod tests {
         // what the short form was asked for.
         form.bind_host = "0.0.0.0".to_string();
         form.description = "left over".to_string();
-        let rule = form.collect().expect("a port is enough");
+        let rule = form.collect("127.0.0.1").expect("a port is enough");
         assert_eq!(rule.kind, SshForwardKind::Local);
         assert_eq!(rule.bind_host, "127.0.0.1");
         assert_eq!(rule.bind_port, 3000, "the address has to be predictable");
@@ -632,19 +624,19 @@ mod tests {
             form.is_blank(),
             "fields the short form does not show cannot make it dirty"
         );
-        assert!(form.collect().is_none());
+        assert!(form.collect("127.0.0.1").is_none());
         form.target_port = "http".to_string();
         assert!(
             !form.is_blank(),
             "a typed port that is not one still counts"
         );
-        assert!(form.collect().is_none());
+        assert!(form.collect("127.0.0.1").is_none());
     }
 
     #[test]
     fn a_socks_proxy_needs_nothing_but_a_port_to_listen_on() {
         let rule = fields(SshForwardKind::Dynamic, "1080", "", "")
-            .collect()
+            .collect("127.0.0.1")
             .expect("a dynamic forward has no target");
         assert_eq!(rule.bind_port, 1080);
         assert_eq!(rule.target_host, "");
@@ -663,17 +655,6 @@ mod tests {
     }
 
     #[test]
-    fn a_rule_survives_the_round_trip_through_a_live_forward() {
-        let rule = rule_of(&managed(3, 8080));
-        assert_eq!(rule.kind, SshForwardKind::Local);
-        assert_eq!(rule.bind_host, "127.0.0.1");
-        assert_eq!(rule.bind_port, 8080);
-        assert_eq!(rule.target_host, "10.0.0.5");
-        assert_eq!(rule.target_port, 80);
-        assert_eq!(rule.description.as_deref(), Some("the staging box"));
-    }
-
-    #[test]
     fn the_entry_an_add_appended_is_the_one_that_was_not_there_before() {
         let list = vec![managed(1, 8080), managed(4, 9090)];
         let added = added_forward(&[1], &list).expect("the new entry");
@@ -682,13 +663,5 @@ mod tests {
             added_forward(&[1, 4], &list).is_none(),
             "nothing was added, so there is nothing to point at"
         );
-    }
-
-    #[test]
-    fn a_switched_off_forward_keeps_its_switch_through_an_edit() {
-        let mut off = managed(3, 8080);
-        off.enabled = false;
-        assert!(!rule_of(&off).enabled);
-        assert!(rule_of(&managed(3, 8080)).enabled);
     }
 }

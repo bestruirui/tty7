@@ -13,9 +13,8 @@ pub enum CredentialKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct CredentialRef {
-    #[serde(deserialize_with = "tty7_common::config::de_lenient")]
     pub kind: CredentialKind,
     pub account: String,
 }
@@ -93,11 +92,6 @@ mod credential_reference_tests {
         assert!(json.contains("password"));
         let back: CredentialRef = serde_json::from_str(&json).unwrap();
         assert_eq!(back, cref);
-
-        let lenient: CredentialRef =
-            serde_json::from_str(r#"{"kind":"bogus","account":"x"}"#).unwrap();
-        assert_eq!(lenient.kind, CredentialKind::Password);
-        assert_eq!(lenient.account, "x");
     }
 }
 
@@ -226,10 +220,6 @@ pub struct InMemoryCredentialStore {
 
 #[cfg(test)]
 impl InMemoryCredentialStore {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     pub fn len(&self) -> usize {
         self.entries
             .lock()
@@ -273,7 +263,7 @@ mod tests {
 
     #[test]
     fn in_memory_store_get_set_delete() {
-        let store = InMemoryCredentialStore::new();
+        let store = InMemoryCredentialStore::default();
         assert!(store.is_empty());
 
         assert_eq!(store.password_for("deploy", "host", 22).unwrap(), None);
@@ -300,7 +290,7 @@ mod tests {
 
     #[test]
     fn key_passphrase_helpers_use_the_key_service() {
-        let store = InMemoryCredentialStore::new();
+        let store = InMemoryCredentialStore::default();
         let key_id = key_account_from_contents(b"encrypted-key-bytes");
         assert_eq!(store.passphrase_for_key(&key_id).unwrap(), None);
 

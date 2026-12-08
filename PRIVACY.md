@@ -47,4 +47,4 @@ the repository.
 
 ## Contact
 
-Questions: open an issue at <https://github.com/l0ng-ai/tty7/issues>.
+Questions: open an issue at <https://github.com/bestruirui/tty7/issues>.

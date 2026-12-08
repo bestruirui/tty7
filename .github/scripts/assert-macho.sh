@@ -74,7 +74,7 @@ fi
 # signed, that was invisible; #692 pointed it at the bundle's binaries as well,
 # and those are Developer ID signed whenever the signing secrets are present.
 # Pull requests do not see the secrets, so every PR run took the ad-hoc branch
-# and passed, and the first build that signed for real — the nightly — failed
+# and passed, and the first build that signed for real failed
 # on all three binaries with `Signature size=` in the very output it printed as
 # proof they were unsigned.
 #

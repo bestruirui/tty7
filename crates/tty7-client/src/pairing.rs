@@ -19,7 +19,11 @@ pub fn decode(code: &str) -> io::Result<tty7_proto::v1::PairingInfo> {
         .map_err(io::Error::other)?;
     let info: tty7_proto::v1::PairingInfo =
         serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-    if info.host_id.is_none() || info.host_name.is_none() || info.secret.is_none() {
+    if info.host_id.is_none()
+        || info.host_name.is_none()
+        || info.secret.is_none()
+        || info.machine.is_none()
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "pairing code is incomplete",

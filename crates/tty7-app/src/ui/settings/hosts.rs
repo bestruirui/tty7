@@ -1,22 +1,7 @@
-//! The SSH page: one column of hosts — the few used most recently, or every
-//! one grouped by where it came from, or whatever a search finds — each of
-//! which opens in place to show its details or to be edited.
+//! The SSH host list and inline profile editor.
 
 use super::kit::{self, BtnKind, Tk, fs};
 use super::*;
-
-/// How many hosts the page shows before "Show all".
-const RECENT_HOSTS: usize = 5;
-
-/// A list line: a group's heading, or a host.
-enum HostLine {
-    Head {
-        key: String,
-        count: usize,
-        collapsed: bool,
-    },
-    Host(SshProfile),
-}
 
 impl Tty7App {
     pub(crate) fn render_settings_ssh(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -31,10 +16,10 @@ impl Tty7App {
         let cfg = cx.global::<Config>();
         let (verify, warn) = (cfg.verify_host_keys, cfg.ssh_warn_on_close);
         let verify = self.settings_switch("ssh-verify-host-keys", verify, cx, |this, on, _, cx| {
-            this.set_verify_host_keys(on, cx)
+            this.update_config(cx, |cfg| cfg.verify_host_keys = on)
         });
         let warn = self.settings_switch("ssh-warn-on-close", warn, cx, |this, on, _, cx| {
-            this.set_ssh_warn_on_close(on, cx)
+            this.update_config(cx, |cfg| cfg.ssh_warn_on_close = on)
         });
         self.settings_group(
             Some(t(L10nKey::SettingsSecurity)),
@@ -60,83 +45,24 @@ impl Tty7App {
 
     fn render_hosts_group(&self, cx: &mut Context<Self>) -> AnyElement {
         let tk = Tk::of(cx);
-        let Some(s) = self.active_settings() else {
+        let Some(s) = self.settings.as_ref() else {
             return div().into_any_element();
         };
         let filter = s.ssh_filter.clone();
         let query = filter.read(cx).value().trim().to_lowercase();
-        let show_all = s.ssh_show_all;
         let scroll = s.ssh_list_scroll.clone();
-        let collapsed = s.ssh_collapsed_groups.clone();
         let editing = s.ssh_form.as_ref().map(|f| f.editing);
         let cfg = cx.global::<Config>();
         let profiles = cfg.ssh_profiles.clone();
         let adding = editing.filter(|id| !profiles.iter().any(|p| p.id == *id));
-        let by_name = |a: &SshProfile, b: &SshProfile| {
-            host_title(a)
-                .to_lowercase()
-                .cmp(&host_title(b).to_lowercase())
-        };
-
-        // The recent few: the ones actually connected to, most-used first,
-        // topped up alphabetically on a fresh install.
-        let recent: Vec<SshProfile> = crate::ui::ssh_connect::ssh_profiles_by_frecency(cx)
-            .into_iter()
-            .take(RECENT_HOSTS)
-            .collect();
-        let mut lines: Vec<HostLine> = Vec::new();
-        if !query.is_empty() {
-            let mut hits: Vec<SshProfile> = profiles
-                .iter()
-                .filter(|p| ssh_row_matches(p, &query))
-                .cloned()
-                .collect();
-            hits.sort_by(by_name);
-            lines.extend(hits.into_iter().map(HostLine::Host));
-        } else if show_all {
-            let mut groups: Vec<(String, Vec<SshProfile>)> = Vec::new();
-            for p in &profiles {
-                let key = ssh_group_key(p).to_string();
-                match groups.iter_mut().find(|(k, _)| *k == key) {
-                    Some((_, bucket)) => bucket.push(p.clone()),
-                    None => groups.push((key, vec![p.clone()])),
-                }
-            }
-            groups.sort_by(|a, b| {
-                ssh_group_rank(&a.0)
-                    .cmp(&ssh_group_rank(&b.0))
-                    .then_with(|| a.0.cmp(&b.0))
-            });
-            for (key, mut bucket) in groups {
-                bucket.sort_by(by_name);
-                let is_collapsed = collapsed.contains(&key);
-                lines.push(HostLine::Head {
-                    key,
-                    count: bucket.len(),
-                    collapsed: is_collapsed,
-                });
-                if !is_collapsed {
-                    lines.extend(bucket.into_iter().map(HostLine::Host));
-                }
-            }
-        } else {
-            lines.extend(recent.iter().cloned().map(HostLine::Host));
-        }
-        let visible: Vec<Uuid> = lines
+        let mut hosts: Vec<_> = profiles
             .iter()
-            .filter_map(|l| match l {
-                HostLine::Host(p) => Some(p.id),
-                _ => None,
-            })
+            .filter(|profile| ssh_row_matches(profile, &query))
             .collect();
-
+        hosts.sort_by_key(|profile| host_title(profile).to_lowercase());
+        let empty = hosts.is_empty() && adding.is_none();
+        let visible: Vec<Uuid> = hosts.iter().map(|profile| profile.id).collect();
         let total = profiles.len();
-        let files = profiles
-            .iter()
-            .map(|p| ssh_group_key(p).to_string())
-            .collect::<std::collections::HashSet<_>>()
-            .len();
-        let rest = total.saturating_sub(recent.len());
 
         let toolbar = h_flex()
             .gap(px(12.))
@@ -149,7 +75,7 @@ impl Tty7App {
                         let key = ev.keystroke.key.as_str();
                         match key {
                             "down" | "up" if !visible.is_empty() => {
-                                let current = this.active_settings().and_then(|s| s.ssh_open);
+                                let current = this.settings.as_ref().and_then(|s| s.ssh_open);
                                 let at =
                                     current.and_then(|id| visible.iter().position(|v| *v == id));
                                 let next = match (at, key) {
@@ -157,8 +83,8 @@ impl Tty7App {
                                     (Some(i), "down") => (i + 1).min(visible.len() - 1),
                                     (Some(i), _) => i.saturating_sub(1),
                                 };
-                                if this.active_settings().is_some_and(|s| s.ssh_form.is_none()) {
-                                    if let Some(s) = this.active_settings_mut() {
+                                if this.settings.as_ref().is_some_and(|s| s.ssh_form.is_none()) {
+                                    if let Some(s) = this.settings.as_mut() {
                                         s.ssh_open = Some(visible[next]);
                                     }
                                 }
@@ -166,7 +92,7 @@ impl Tty7App {
                                 cx.notify();
                             }
                             "escape" => {
-                                let filter = this.active_settings().map(|s| s.ssh_filter.clone());
+                                let filter = this.settings.as_ref().map(|s| s.ssh_filter.clone());
                                 if let Some(filter) = filter
                                     && !filter.read(cx).value().is_empty()
                                 {
@@ -196,11 +122,12 @@ impl Tty7App {
                     t(L10nKey::SettingsAddHost),
                     BtnKind::Secondary,
                 )
-                .icon("icons/settings/plus.svg")
+                .icon(IconName::Plus)
                 .dimmed(adding.is_some())
                 .on_click(cx.listener(|this, _, window, cx| {
                     if this
-                        .active_settings()
+                        .settings
+                        .as_ref()
                         .and_then(|s| s.ssh_form.as_ref())
                         .is_some_and(|f| {
                             !cx.global::<Config>()
@@ -211,7 +138,7 @@ impl Tty7App {
                     {
                         return;
                     }
-                    let filter = this.active_settings().map(|s| s.ssh_filter.clone());
+                    let filter = this.settings.as_ref().map(|s| s.ssh_filter.clone());
                     if let Some(filter) = filter {
                         filter.update(cx, |f, cx| f.set_value("", window, cx));
                     }
@@ -219,26 +146,17 @@ impl Tty7App {
                 })),
             );
 
-        let bounded = !query.is_empty() || show_all;
         let mut list = v_flex()
             .id("ssh-host-list-rows")
             .px(px(10.))
-            .when(bounded, |l| l.on_scroll(nested_list_wheel(scroll.clone())));
+            .on_scroll(nested_list_wheel(scroll.clone()));
         if let Some(id) = adding {
             list = list.child(self.render_host_row(None, id, cx));
         }
-        for line in lines {
-            list = match line {
-                HostLine::Head {
-                    key,
-                    count,
-                    collapsed,
-                } => list.child(self.render_host_group_head(&key, count, collapsed, cx)),
-                HostLine::Host(p) => list.child(self.render_host_row(Some(&p), p.id, cx)),
-            };
+        for profile in hosts {
+            list = list.child(self.render_host_row(Some(profile), profile.id, cx));
         }
 
-        let empty = visible_is_empty(&profiles, &query) && adding.is_none();
         let footer = if !query.is_empty() {
             empty.then(|| {
                 div()
@@ -259,49 +177,13 @@ impl Tty7App {
                     .child(t(L10nKey::SettingsNoHostsYet))
                     .into_any_element(),
             )
-        } else if rest > 0 || show_all {
-            Some(
-                h_flex()
-                    .h(px(36.))
-                    .mt(px(6.))
-                    .gap(px(8.))
-                    .items_center()
-                    .text_size(fs(12.))
-                    .text_color(tk.k45)
-                    .child(if show_all {
-                        t_fmt(
-                            L10nKey::SettingsHostsFromFiles,
-                            &[("count", &total.to_string()), ("files", &files.to_string())],
-                        )
-                    } else {
-                        t_plural(L10nKey::SettingsMoreHosts, rest, &[])
-                    })
-                    .child(
-                        kit::button(
-                            "ssh-show-all",
-                            if show_all {
-                                t(L10nKey::SettingsShowRecentOnly)
-                            } else {
-                                t(L10nKey::SettingsShowAll)
-                            },
-                            BtnKind::Link,
-                        )
-                        .on_click(cx.listener(|this, _, _w, cx| {
-                            if let Some(s) = this.active_settings_mut() {
-                                s.ssh_show_all = !s.ssh_show_all;
-                            }
-                            cx.notify();
-                        })),
-                    )
-                    .into_any_element(),
-            )
         } else {
             None
         };
 
         self.settings_group(
             Some(t(L10nKey::SettingsHosts)),
-            Some(t(L10nKey::SettingsHostsDesc).to_string()),
+            None,
             [v_flex()
                 .pt(px(2.))
                 .child(toolbar)
@@ -309,63 +191,15 @@ impl Tty7App {
                     div()
                         .id("ssh-host-list")
                         .mx(px(-10.))
-                        .when(bounded, |l| {
-                            l.max_h(px(360.)).overflow_y_scroll().track_scroll(&scroll)
-                        })
+                        .max_h(px(360.))
+                        .overflow_y_scroll()
+                        .track_scroll(&scroll)
                         .child(list),
                 )
                 .children(footer)
                 .into_any_element()],
             cx,
         )
-    }
-
-    fn render_host_group_head(
-        &self,
-        key: &str,
-        count: usize,
-        collapsed: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let tk = Tk::of(cx);
-        let owned = key.to_string();
-        h_flex()
-            .id(SharedString::from(format!("ssh-group-{key}")))
-            .h(px(34.))
-            .flex_shrink_0()
-            .items_end()
-            .pb(px(7.))
-            .gap(px(6.))
-            .cursor_pointer()
-            .text_size(fs(11.5))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(tk.heading)
-            .hover(move |s| s.text_color(tk.fg))
-            .child(
-                div().mb(px(1.)).child(
-                    Icon::empty()
-                        .path(if collapsed {
-                            "icons/settings/chevron-right.svg"
-                        } else {
-                            "icons/settings/chevron-down.svg"
-                        })
-                        .size(px(9.)),
-                ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .truncate()
-                    .child(ssh_group_label(key).to_string()),
-            )
-            .child(
-                div()
-                    .font_weight(FontWeight::NORMAL)
-                    .text_color(tk.k35)
-                    .child(count.to_string()),
-            )
-            .on_click(cx.listener(move |this, _, _w, cx| this.toggle_ssh_group(owned.clone(), cx)))
-            .into_any_element()
     }
 
     /// One host: the row, and under it either the host's details or, while it
@@ -377,7 +211,7 @@ impl Tty7App {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let tk = Tk::of(cx);
-        let Some(s) = self.active_settings() else {
+        let Some(s) = self.settings.as_ref() else {
             return div().into_any_element();
         };
         let editing = s.ssh_form.as_ref().is_some_and(|f| f.editing == id);
@@ -436,20 +270,7 @@ impl Tty7App {
         } else if live {
             (t(L10nKey::SettingsLive).to_string(), tk.ok)
         } else {
-            let used = cx
-                .global::<Config>()
-                .ssh_profile_frecency
-                .get(&id)
-                .map(|u| u.last_used)
-                .filter(|&t| t > 0);
-            let text = match (used, p) {
-                (_, None) => String::new(),
-                (Some(then), _) => {
-                    crate::ui::home::relative_time(crate::core::config::unix_now(), then)
-                }
-                (None, _) => t(L10nKey::SettingsNever).to_string(),
-            };
-            (text, tk.k4)
+            (String::new(), tk.k4)
         };
 
         let head = div()
@@ -484,7 +305,7 @@ impl Tty7App {
                     .when(!echo, |col| {
                         col.child(
                             div()
-                                .font_family(Tk::mono(cx))
+                                .font_family(cx.theme().mono_font_family.clone())
                                 .text_size(fs(11.))
                                 .line_height(px(15.))
                                 .text_color(tk.k45)
@@ -502,26 +323,26 @@ impl Tty7App {
                     .child(meta),
             )
             .child(
-                div().size(px(10.)).flex_shrink_0().child(
-                    Icon::empty()
-                        .path(if open {
-                            "icons/settings/chevron-down.svg"
-                        } else {
-                            "icons/settings/chevron-right.svg"
-                        })
-                        .size(px(10.))
-                        .text_color(tk.k35),
+                div().size(px(12.)).flex_shrink_0().child(
+                    Icon::new(if open {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .size(px(12.))
+                    .text_color(tk.k35),
                 ),
             )
             .on_click(cx.listener(move |this, _, _w, cx| {
                 if this
-                    .active_settings()
+                    .settings
+                    .as_ref()
                     .and_then(|s| s.ssh_form.as_ref())
                     .is_some_and(|f| f.editing == id)
                 {
                     return;
                 }
-                if let Some(s) = this.active_settings_mut() {
+                if let Some(s) = this.settings.as_mut() {
                     s.ssh_open = if s.ssh_open == Some(id) {
                         None
                     } else {
@@ -575,9 +396,8 @@ impl Tty7App {
         .into_iter()
         .filter_map(|(k, v)| v.filter(|v| !v.is_empty()).map(|v| (k, v)))
         .collect();
-        let copied = self.active_settings().and_then(|s| s.ssh_copied) == Some(id);
+        let copied = self.settings.as_ref().and_then(|s| s.ssh_copied) == Some(id);
         let command = ssh_command(p);
-        let mono = Tk::mono(cx);
         v_flex()
             .gap(px(14.))
             .px(px(10.))
@@ -602,7 +422,7 @@ impl Tty7App {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .font_family(mono.clone())
+                                    .font_family(cx.theme().mono_font_family.clone())
                                     .text_size(fs(11.5))
                                     .text_color(tk.fg)
                                     .child(v),
@@ -615,15 +435,18 @@ impl Tty7App {
                     .items_center()
                     .child(
                         kit::button(
-                            "ssh-host-connect",
-                            t(L10nKey::SettingsConnectInNewTab),
+                            "ssh-host-test",
+                            t(L10nKey::SshTestConnection),
                             BtnKind::Primary,
+                        )
+                        .dimmed(
+                            self.ssh_test
+                                .as_ref()
+                                .is_some_and(|test| test.result.is_none()),
                         )
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
-                                this.close_settings_then(window, cx, move |this, _, cx| {
-                                    this.connect_ssh_profile(id, cx)
-                                });
+                                this.test_ssh_profile(id, window, cx);
                             },
                         )),
                     )
@@ -647,7 +470,22 @@ impl Tty7App {
                             },
                         )),
                     )
-                    .child(div().flex_1())
+                    .child(div().flex_1().min_w_0().text_size(fs(12.)).when_some(
+                        self.ssh_test.as_ref().filter(|test| test.profile == id),
+                        |status, test| {
+                            let (message, color) = match &test.result {
+                                None => (t(L10nKey::SshTestingConnection).to_string(), tk.k45),
+                                Some(Ok(())) => {
+                                    (t(L10nKey::SshConnectionTestPassed).to_string(), tk.ok)
+                                }
+                                Some(Err(error)) => (
+                                    t_fmt(L10nKey::SshConnectionTestFailed, &[("error", error)]),
+                                    tk.danger,
+                                ),
+                            };
+                            status.text_color(color).child(message)
+                        },
+                    ))
                     .child(
                         kit::button(
                             "ssh-host-copy",
@@ -660,14 +498,14 @@ impl Tty7App {
                         )
                         .on_click(cx.listener(move |this, _, _w, cx| {
                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(command.clone()));
-                            if let Some(s) = this.active_settings_mut() {
+                            if let Some(s) = this.settings.as_mut() {
                                 s.ssh_copied = Some(id);
                             }
                             cx.notify();
                             cx.spawn(async move |this, cx| {
                                 smol::Timer::after(std::time::Duration::from_millis(1500)).await;
                                 let _ = this.update(cx, |this, cx| {
-                                    if let Some(s) = this.active_settings_mut()
+                                    if let Some(s) = this.settings.as_mut()
                                         && s.ssh_copied == Some(id)
                                     {
                                         s.ssh_copied = None;
@@ -684,11 +522,11 @@ impl Tty7App {
 
     fn render_host_editor(&self, saved: bool, cx: &mut Context<Self>) -> AnyElement {
         let tk = Tk::of(cx);
-        let Some(form) = self.active_settings().and_then(|s| s.ssh_form.as_ref()) else {
+        let Some(form) = self.settings.as_ref().and_then(|s| s.ssh_form.as_ref()) else {
             return div().into_any_element();
         };
         let id = form.editing;
-        let confirm_remove = self.active_settings().is_some_and(|s| s.ssh_confirm_remove);
+        let confirm_remove = self.settings.as_ref().is_some_and(|s| s.ssh_confirm_remove);
         let (_, errors) = self.ssh_form_collect(cx).unzip();
         let errors = errors.unwrap_or_default();
         let dirty = self.ssh_form_dirty(cx);
@@ -704,7 +542,7 @@ impl Tty7App {
             .map(|e| e.message());
         let can_save = errors.is_empty() && (dirty || !saved);
 
-        let field = |label: &'static str, input: &Entity<InputState>, bad: bool| {
+        let field = |label: &'static str, input: &Entity<InputState>, bad: bool, reveal: bool| {
             let focused = self.settings_input_focused(input, cx);
             h_flex()
                 .items_center()
@@ -717,50 +555,39 @@ impl Tty7App {
                         .child(label),
                 )
                 .child(
-                    kit::text_field(input, focused, bad, &tk, cx)
+                    kit::text_field(input, focused, bad, reveal, &tk, cx)
                         .bg(tk.page)
                         .text_size(fs(11.5))
                         .flex_1()
                         .max_w(px(FORM_FIELD_W)),
                 )
         };
-        // The secrets are not ssh_config keywords, so they are the only two
-        // labels here that are translated. Neither reaches the config file:
-        // `save_ssh_form_secrets` files them in the system keychain.
-        let secret = |label: &'static str, input: &Entity<InputState>| {
-            let focused = self.settings_input_focused(input, cx);
-            h_flex()
-                .items_center()
-                .child(
-                    div()
-                        .w(px(SSH_LABEL_W))
-                        .flex_shrink_0()
-                        .text_size(fs(12.))
-                        .text_color(tk.k45)
-                        .child(label),
-                )
-                .child(
-                    kit::secret_field(input, focused, &tk, cx)
-                        .bg(tk.page)
-                        .text_size(fs(11.5))
-                        .flex_1()
-                        .max_w(px(FORM_FIELD_W)),
-                )
-        };
+        // Only the secret fields have translated labels. They go to the
+        // system keychain through `save_ssh_form_secrets`.
         let fields = v_flex()
             .gap(px(6.))
-            .child(field("Alias", &form.name, false))
-            .child(field("HostName", &form.host, host_error.is_some()))
-            .child(field("User", &form.user, false))
-            .child(field("Port", &form.port, errors.port.is_some()))
+            .child(field("Alias", &form.name, false, false))
+            .child(field("HostName", &form.host, host_error.is_some(), false))
+            .child(field("User", &form.user, false, false))
+            .child(field("Port", &form.port, errors.port.is_some(), false))
             .when(form.wants_password(), |v| {
-                v.child(secret(t(L10nKey::SettingsPassword), &form.password))
+                v.child(field(
+                    t(L10nKey::SettingsPassword),
+                    &form.password,
+                    false,
+                    true,
+                ))
             })
-            .child(field("IdentityFile", &form.identity_files, false))
+            .child(field("IdentityFile", &form.identity_files, false, false))
             .when(form.wants_passphrase(), |v| {
-                v.child(secret(t(L10nKey::SettingsKeyPassphrase), &form.passphrase))
+                v.child(field(
+                    t(L10nKey::SettingsKeyPassphrase),
+                    &form.passphrase,
+                    false,
+                    true,
+                ))
             })
-            .child(field("ProxyJump", &form.jump, errors.jump.is_some()));
+            .child(field("ProxyJump", &form.jump, errors.jump.is_some(), false));
 
         v_flex()
             .gap(px(14.))
@@ -833,11 +660,12 @@ impl Tty7App {
                             .on_click(cx.listener(
                                 move |this, _, _w, cx| {
                                     let confirmed = this
-                                        .active_settings()
+                                        .settings
+                                        .as_ref()
                                         .is_some_and(|s| s.ssh_confirm_remove);
                                     if confirmed {
                                         this.delete_profile_confirmed(id, cx);
-                                    } else if let Some(s) = this.active_settings_mut() {
+                                    } else if let Some(s) = this.settings.as_mut() {
                                         s.ssh_confirm_remove = true;
                                         cx.notify();
                                     }
@@ -851,7 +679,7 @@ impl Tty7App {
 
     fn save_host_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.save_editing_profile(window, cx) {
-            if let Some(s) = self.active_settings_mut() {
+            if let Some(s) = self.settings.as_mut() {
                 s.ssh_form = None;
                 s.ssh_open = Some(id);
                 s.ssh_confirm_remove = false;
@@ -910,8 +738,4 @@ fn ssh_command(p: &SshProfile) -> String {
     }
     cmd.push_str(&p.host);
     cmd
-}
-
-fn visible_is_empty(profiles: &[SshProfile], query: &str) -> bool {
-    !profiles.iter().any(|p| ssh_row_matches(p, query))
 }

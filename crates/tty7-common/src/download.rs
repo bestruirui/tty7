@@ -73,6 +73,7 @@ impl HttpsFetcher {
         let response = self
             .client
             .get(url)
+            .header(reqwest::header::ACCEPT, "application/octet-stream")
             .send()
             .map_err(|error| describe(url, &format!("{:#}", anyhow::Error::new(error))))?;
 
@@ -161,7 +162,7 @@ mod tests {
     fn talks_to_github() {
         let fetcher = HttpsFetcher::new(None).expect("HTTP client must initialize");
         let bytes = fetcher
-            .get("https://github.com/l0ng-ai/tty7/raw/main/README.md")
+            .get("https://github.com/bestruirui/tty7/raw/main/README.md")
             .expect("github must be reachable over TLS");
         assert!(
             bytes.len() > 500,

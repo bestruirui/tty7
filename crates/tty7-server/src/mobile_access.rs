@@ -47,12 +47,10 @@ impl MobileAccess {
                 .store
                 .snapshot()
                 .await
-                .config
+                .settings
                 .unwrap()
                 .http_proxy
-                .map(|url| url.parse())
-                .transpose()
-                .map_err(|_| Status::invalid_argument("invalid proxy URL"))?;
+                .map(|url| url.parse().unwrap());
             let (bound, incoming) = Listener::bind(SecretKey::from_bytes(&key), proxy)
                 .await
                 .map_err(|error| Status::unavailable(error.to_string()))?;

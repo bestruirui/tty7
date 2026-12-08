@@ -158,11 +158,7 @@ pub fn asset_for_windows_arch(arch: &str) -> Result<&'static str, UnsupportedTar
 }
 
 pub fn release_tag(version: &str) -> String {
-    if version.contains("-nightly.") {
-        "nightly".to_string()
-    } else {
-        format!("v{version}")
-    }
+    format!("v{version}")
 }
 
 pub fn download_url(tag: &str, asset: &str) -> String {
@@ -377,10 +373,9 @@ mod tests {
     }
 
     #[test]
-    fn release_tag_sends_nightlies_to_the_rolling_tag() {
+    fn release_tag_uses_the_exact_version() {
         assert_eq!(release_tag("26.7.5"), "v26.7.5");
         assert_eq!(release_tag("0.1.0"), "v0.1.0");
-        assert_eq!(release_tag("26.7.6-nightly.20260727"), "nightly");
         assert_eq!(release_tag("26.8.0-rc.1"), "v26.8.0-rc.1");
     }
 

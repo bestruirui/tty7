@@ -1,6 +1,4 @@
 use std::collections::HashMap;
-#[cfg(unix)]
-use sysinfo::ProcessesToUpdate;
 use sysinfo::{Pid, ProcessRefreshKind, RefreshKind, System, UpdateKind};
 
 use port_scan_status::Status as PortScan;
@@ -251,42 +249,6 @@ pub(super) fn terminate_descendants(root: u32) -> std::io::Result<()> {
     Ok(())
 }
 
-/// What an agent hook's report is checked against before it is applied to a
-/// pane: the pane id it names comes from the environment, which a detached
-/// `tmux` server or a shell reached some other way carries into places that
-/// are not that pane any more.
-pub fn descends_from(pid: u32, ancestor: u32) -> bool {
-    let kind = ProcessRefreshKind::nothing().without_tasks();
-    let Ok(system) = System::new_with_specifics(RefreshKind::nothing().with_processes(kind)) else {
-        return false;
-    };
-    runs_under(pid, ancestor, |pid| {
-        system
-            .process(Pid::from_u32(pid))?
-            .parent()
-            .map(|p| p.as_u32())
-    })
-}
-
-/// How far up a chain [`descends_from`] climbs before giving up. A hook sits a
-/// handful of levels under the pane's shell: shell, agent, the agent's
-/// `sh -c`, the hook.
-const MAX_ANCESTRY: usize = 64;
-
-fn runs_under(pid: u32, ancestor: u32, parent_of: impl Fn(u32) -> Option<u32>) -> bool {
-    let mut cur = pid;
-    for _ in 0..MAX_ANCESTRY {
-        if cur == ancestor {
-            return true;
-        }
-        match parent_of(cur) {
-            Some(parent) if parent > 1 && parent != cur => cur = parent,
-            _ => return false,
-        }
-    }
-    false
-}
-
 fn listening_ports(procs: &[ProcessInfo]) -> (Vec<ListeningPort>, PortScan) {
     let owners: HashMap<_, _> = procs
         .iter()
@@ -357,45 +319,6 @@ fn record_listener(ports: &mut Vec<ListeningPort>, name: &str, port: u16, pid: u
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_process_runs_under_its_ancestors_only() {
-        // 1 ─ 10 (pane shell) ─ 20 (agent) ─ 30 (hook); 1 ─ 40 (tmux server) ─ 50
-        let parent_of = |pid: u32| match pid {
-            10 | 40 => Some(1),
-            20 => Some(10),
-            30 => Some(20),
-            50 => Some(40),
-            _ => None,
-        };
-        assert!(runs_under(30, 10, parent_of));
-        assert!(runs_under(10, 10, parent_of));
-        assert!(
-            !runs_under(50, 10, parent_of),
-            "a detached server is not the pane's"
-        );
-        assert!(
-            !runs_under(10, 30, parent_of),
-            "a parent is not under its child"
-        );
-        assert!(
-            !runs_under(99, 10, parent_of),
-            "a pid nobody knows is under nothing"
-        );
-        assert!(!runs_under(7, 10, |_| Some(7)), "a loop ends");
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    #[test]
-    fn this_process_descends_from_its_parent() {
-        let me = std::process::id();
-        let parent = unsafe { libc::getppid() } as u32;
-        assert!(descends_from(me, me));
-        if parent > 1 {
-            assert!(descends_from(me, parent));
-            assert!(!descends_from(parent, me));
-        }
-    }
 
     /// The uid every fabricated row belongs to unless a test says otherwise.
     const ME: u32 = 501;
@@ -707,145 +630,5 @@ mod windows_tests {
             got.ports.windows(2).all(|w| w[0].port <= w[1].port),
             "rows arrive ordered by port, as they do on unix"
         );
-    }
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux", test))]
-pub(crate) fn parse_ssh_invocation(argv: &[String]) -> Option<tty7_proto::v1::RemoteSession> {
-    let program = argv.first()?;
-    let name = std::path::Path::new(program).file_name()?.to_string_lossy();
-    if name != "ssh" {
-        return None;
-    }
-
-    let mut target = None;
-    let mut i = 1;
-    while i < argv.len() {
-        let arg = &argv[i];
-        if arg == "--" {
-            i += 1;
-            break;
-        }
-        if !arg.starts_with('-') || arg == "-" {
-            target = Some(arg.clone());
-            i += 1;
-            break;
-        }
-
-        if arg == "-W" || arg == "-w" || arg == "-L" || arg == "-R" || arg == "-D" {
-            return None;
-        }
-        if arg == "-N" || arg == "-f" {
-            return None;
-        }
-        if arg.starts_with("--") {
-            return None;
-        }
-
-        if arg.len() == 2 {
-            let flag = arg.as_bytes()[1] as char;
-            if option_takes_value(flag) {
-                i += 1;
-                if i >= argv.len() {
-                    return None;
-                }
-            }
-        }
-        i += 1;
-    }
-
-    let target = target?;
-    if i < argv.len() {
-        return None;
-    }
-
-    Some(tty7_proto::v1::RemoteSession {
-        kind: Some(tty7_proto::v1::RemoteKind::Ssh as i32),
-        argv: argv.to_vec(),
-        target: Some(target),
-    })
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux", test))]
-fn option_takes_value(flag: char) -> bool {
-    matches!(
-        flag,
-        'B' | 'b'
-            | 'c'
-            | 'D'
-            | 'E'
-            | 'e'
-            | 'F'
-            | 'I'
-            | 'i'
-            | 'J'
-            | 'L'
-            | 'l'
-            | 'm'
-            | 'O'
-            | 'o'
-            | 'p'
-            | 'Q'
-            | 'R'
-            | 'S'
-            | 'W'
-            | 'w'
-    )
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-pub(crate) fn foreground_argv(pid: i32) -> Option<Vec<String>> {
-    let pid = Pid::from_u32(pid.try_into().ok()?);
-    let mut system = System::new().ok()?;
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::Some(&[pid]),
-        true,
-        ProcessRefreshKind::nothing()
-            .without_tasks()
-            .with_cmd(UpdateKind::Always),
-    );
-    let cmd = system.process(pid)?.cmd();
-    (!cmd.is_empty()).then(|| {
-        cmd.iter()
-            .map(|s| s.to_string_lossy().into_owned())
-            .collect()
-    })
-}
-
-#[cfg(test)]
-mod remote_tests {
-    use super::*;
-
-    fn argv(parts: &[&str]) -> Vec<String> {
-        parts.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[test]
-    fn parses_basic_ssh_invocation() {
-        let inv = parse_ssh_invocation(&argv(&["ssh", "user@dev"])).unwrap();
-        assert_eq!(inv.target.as_deref().unwrap(), "user@dev");
-    }
-
-    #[test]
-    fn skips_connection_options_before_target() {
-        let inv = parse_ssh_invocation(&argv(&[
-            "/usr/bin/ssh",
-            "-F",
-            "/tmp/config",
-            "-p",
-            "2222",
-            "-Jjump",
-            "dev",
-        ]))
-        .unwrap();
-        assert_eq!(inv.target.as_deref().unwrap(), "dev");
-    }
-
-    #[test]
-    fn rejects_remote_commands_and_existing_forward_modes() {
-        assert!(parse_ssh_invocation(&argv(&["ssh", "dev", "htop"])).is_none());
-        assert!(parse_ssh_invocation(&argv(&["ssh", "-N", "dev"])).is_none());
-        assert!(parse_ssh_invocation(&argv(&["ssh", "-W", "host:22", "dev"])).is_none());
-        assert!(parse_ssh_invocation(&argv(&["scp", "dev:/x", "."])).is_none());
     }
 }

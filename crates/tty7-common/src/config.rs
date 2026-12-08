@@ -1,5 +1,4 @@
 pub use crate::paths::*;
-use serde::Deserialize;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -73,7 +72,8 @@ pub fn strip_bom(text: &str) -> &str {
 pub fn quarantine(path: &std::path::Path) {
     // Preserve one copy of identical contents across repeated failed launches.
     if let Ok(bytes) = std::fs::read(path)
-        && already_kept(path, &bytes)
+        && quarantine_candidates(path)
+            .any(|kept| std::fs::read(kept).is_ok_and(|held| held == bytes))
     {
         return;
     }
@@ -82,11 +82,6 @@ pub fn quarantine(path: &std::path::Path) {
         Ok(_) => log::warn!("the previous contents were kept at {}", aside.display()),
         Err(e) => log::warn!("could not keep a copy at {}: {e}", aside.display()),
     }
-}
-
-/// Whether an earlier quarantine of `path` already holds exactly `bytes`.
-fn already_kept(path: &std::path::Path, bytes: &[u8]) -> bool {
-    quarantine_candidates(path).any(|kept| std::fs::read(&kept).is_ok_and(|held| held == bytes))
 }
 
 /// Every name a quarantined copy of `path` may go under, oldest first.
@@ -114,7 +109,7 @@ pub fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()>
 
 fn write_atomic_mode(path: &std::path::Path, bytes: &[u8], private: bool) -> std::io::Result<()> {
     use std::io::Write as _;
-    // Renaming over a symlink replaces the link itself, so a config.json
+    // Renaming over a symlink replaces the link itself, so a app.json
     // symlinked into a dotfiles repo would silently turn into a plain file and
     // stop syncing. Write next to (and rename over) the file it points at.
     let resolved = resolve_symlinks(path);
@@ -168,18 +163,6 @@ fn resolve_symlinks(path: &std::path::Path) -> PathBuf {
         };
     }
     resolved
-}
-
-pub fn de_lenient<'de, D, T>(deserializer: D) -> Result<T, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: serde::de::DeserializeOwned + Default,
-{
-    let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(T::deserialize(&value).unwrap_or_else(|e| {
-        log::warn!("ignoring invalid config value {value}: {e}; using default");
-        T::default()
-    }))
 }
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]

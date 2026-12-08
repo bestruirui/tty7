@@ -13,6 +13,7 @@ log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 memchr = "2"
+typed-path = "0.13"
 uuid = { version = "1", features = ["serde"] }
 tokio = { version = "1", features = ["process"] }
 

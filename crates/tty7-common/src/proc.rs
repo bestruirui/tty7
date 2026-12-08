@@ -41,23 +41,29 @@ pub fn output_within(cmd: &mut Command, timeout: Duration) -> io::Result<Output>
 
     let deadline = Instant::now() + timeout;
     let status = loop {
-        if let Some(status) = child.try_wait()? {
+        let status = child.try_wait()?;
+        if let Some(status) = status
+            && out.is_finished()
+            && err.is_finished()
+        {
             break status;
         }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = out.join();
-            let _ = err.join();
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            if status.is_none() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            // Descendants can still hold the pipes, so do not join the readers.
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 format!(
-                    "{} did not finish within {timeout:?}",
+                    "{} or its output did not finish within {timeout:?}",
                     cmd.get_program().to_string_lossy()
                 ),
             ));
         }
-        std::thread::sleep(REAP_POLL);
+        std::thread::sleep(REAP_POLL.min(remaining));
     };
 
     Ok(Output {
@@ -80,15 +86,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_command_that_finishes_hands_back_its_output() {
-        let mut cmd = Command::new("echo");
-        cmd.arg("hello");
-        let out = output_within(&mut cmd, Duration::from_secs(10)).expect("echo runs");
-        assert!(out.status.success());
-        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "hello");
-    }
-
-    #[test]
     fn a_command_that_hangs_is_killed_and_reported_as_timed_out() {
         let mut cmd = Command::new("sleep");
         cmd.arg("30");
@@ -104,19 +101,30 @@ mod tests {
     }
 
     #[test]
+    fn a_descendant_cannot_hold_output_past_the_deadline() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "(sleep 3) & exit 0"]);
+        let started = Instant::now();
+        let err = output_within(&mut cmd, Duration::from_millis(200))
+            .expect_err("the background process keeps the output pipes open");
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "output collection exceeded its deadline: {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
     fn output_larger_than_a_pipe_buffer_does_not_deadlock() {
         let mut cmd = Command::new("sh");
-        cmd.args(["-c", "head -c 400000 /dev/zero | tr '\\0' 'x'"]);
+        cmd.args([
+            "-c",
+            "head -c 400000 /dev/zero | tr '\\0' x; printf error >&2",
+        ]);
         let out = output_within(&mut cmd, Duration::from_secs(20)).expect("sh runs");
-        assert_eq!(out.stdout.len(), 400_000);
+        assert!(out.status.success());
+        assert_eq!(out.stdout, vec![b'x'; 400_000]);
+        assert_eq!(out.stderr.as_slice(), b"error");
     }
-}
-
-#[cfg(unix)]
-pub fn close_on_exec_again(fd: std::os::fd::RawFd) -> io::Result<()> {
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
-    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
 }

@@ -123,7 +123,6 @@ impl Task {
                 JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
                 SetInformationJobObject,
             };
-            // 作业对象在取消时终止本次命令及其子进程。
             let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
             if raw.is_null() {
                 return Err(std::io::Error::last_os_error());
@@ -157,7 +156,6 @@ impl Drop for Task {
     fn drop(&mut self) {
         #[cfg(unix)]
         if !self.complete {
-            // 进程组在启动时单独创建，只属于本次命令。
             unsafe {
                 libc::kill(-(self.group as i32), libc::SIGKILL);
             }

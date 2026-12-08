@@ -3,49 +3,22 @@ use serde::{Deserialize, Serialize};
 pub use uuid::Uuid as WorkspaceId;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RemoteTarget {
-    Profile {
-        id: uuid::Uuid,
-    },
-    Direct {
-        #[serde(default)]
-        user: String,
-        host: String,
-        #[serde(default = "default_ssh_port")]
-        port: u16,
-    },
-}
-
-fn default_ssh_port() -> u16 {
-    22
+    Profile { id: uuid::Uuid },
 }
 
 impl RemoteTarget {
-    #[cfg(test)]
-    pub fn direct(user: impl Into<String>, host: impl Into<String>, port: u16) -> RemoteTarget {
-        RemoteTarget::Direct {
-            user: user.into(),
-            host: host.into().to_ascii_lowercase(),
-            port,
-        }
-    }
-
     pub fn connection_key(&self) -> String {
         match self {
             RemoteTarget::Profile { id } => format!("ssh-profile:{id}"),
-            RemoteTarget::Direct { user, host, port } => {
-                format!("ssh-direct:{user}@{}:{port}", host.to_ascii_lowercase())
-            }
         }
     }
 
-    /// A profile target needs its saved configuration; direct targets carry
-    /// their endpoint.
+    /// Whether the saved host configuration still exists.
     pub fn resolvable(&self, profiles: &[crate::core::ssh::profile::SshProfile]) -> bool {
         match self {
             RemoteTarget::Profile { id } => profiles.iter().any(|p| p.id == *id),
-            RemoteTarget::Direct { .. } => true,
         }
     }
 
@@ -58,16 +31,6 @@ impl std::fmt::Display for RemoteTarget {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             RemoteTarget::Profile { id } => write!(f, "{id}"),
-            RemoteTarget::Direct { user, host, port } => {
-                if !user.is_empty() {
-                    write!(f, "{user}@")?;
-                }
-                write!(f, "{host}")?;
-                if *port != 22 {
-                    write!(f, ":{port}")?;
-                }
-                Ok(())
-            }
         }
     }
 }
@@ -77,13 +40,11 @@ impl std::fmt::Display for RemoteTarget {
 /// target is just a config UUID, so once the profile is deleted this snapshot
 /// is the only thing left that can name the entry (#485). It never drives a
 /// connection — labels and the profile-deletion confirmation only.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RouteSnapshot {
     pub name: String,
-    #[serde(default)]
     pub user: String,
     pub host: String,
-    #[serde(default = "default_ssh_port")]
     pub port: u16,
 }
 
@@ -125,11 +86,10 @@ impl RouteSnapshot {
 /// label-serving snapshot that changes as profiles are renamed or deleted,
 /// and two refs to the same remote workspace must compare (and hash) equal
 /// no matter how stale either snapshot is.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct RemoteRef {
     pub target: RemoteTarget,
     pub workspace: WorkspaceId,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<RouteSnapshot>,
 }
 
@@ -161,34 +121,23 @@ impl RemoteRef {
     /// profile still exists. Called on every (re-)open so a rename or a
     /// repoint lands before the profile can be deleted (#485).
     pub fn refresh_via(&mut self, profiles: &[crate::core::ssh::profile::SshProfile]) {
-        if let RemoteTarget::Profile { id } = &self.target
-            && let Some(profile) = profiles.iter().find(|p| p.id == *id)
-        {
+        let RemoteTarget::Profile { id } = &self.target;
+        if let Some(profile) = profiles.iter().find(|p| p.id == *id) {
             self.via = Some(RouteSnapshot::of_profile(profile));
         }
     }
 
-    /// The name this route can still answer to with no live config: the
-    /// remembered route when there is one, the target's own spelling when
-    /// that spelling is a human-readable endpoint,
-    /// and — for a profile reduced to a bare UUID, the symptom of #485 — the
-    /// caller's placeholder rather than that UUID.
+    /// The remembered host label, or a placeholder when no snapshot is available.
     pub fn route_label(&self, deleted_profile: &str) -> String {
         if let Some(via) = &self.via {
             return via.label();
         }
-        match &self.target {
-            RemoteTarget::Profile { .. } => deleted_profile.to_string(),
-            other => other.to_string(),
-        }
-    }
-
-    pub fn host_id(&self) -> crate::core::server::HostId {
-        self.target.host_id()
+        deleted_profile.to_string()
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SavedWindow {
     pub workspace: WorkspaceId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -197,26 +146,18 @@ pub struct SavedWindow {
     pub bounds: Option<super::window_state::WindowState>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct WindowView {
-    #[serde(default)]
     pub id: WorkspaceId,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<super::window_state::WindowState>,
-    #[serde(default)]
     pub open: bool,
-    #[serde(default)]
     pub last_active: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<RemoteRef>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
     /// A reference mirrored off its machine's own listing at connect time —
     /// this client has never opened it. Launch restore skips these;
     /// opening one clears the mark.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub synced: bool,
 }
 
@@ -253,17 +194,15 @@ impl WindowView {
 
     pub fn host_id(&self) -> crate::core::server::HostId {
         match &self.host {
-            Some(r) => r.host_id(),
+            Some(r) => r.target.host_id(),
             None => crate::core::server::HostId::LOCAL,
         }
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, Default)]
 pub struct WindowViews {
     pub views: Vec<WindowView>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub active: Option<WorkspaceId>,
 }
 
@@ -355,63 +294,11 @@ fn now_secs() -> u64 {
 mod tests {
     use super::*;
 
-    fn view() -> WindowView {
-        WindowView::default()
-    }
-
-    fn remote_view(alias: &str) -> WindowView {
-        WindowView::on_remote(RemoteRef::new(
-            RemoteTarget::Direct {
-                user: String::new(),
-                host: alias.into(),
-                port: 22,
-            },
-            WorkspaceId::new_v4(),
-        ))
-    }
-
     fn profile_view(id: uuid::Uuid) -> WindowView {
         WindowView::on_remote(RemoteRef::new(
             RemoteTarget::Profile { id },
             WorkspaceId::new_v4(),
         ))
-    }
-
-    #[test]
-    fn views_saved_before_the_snapshot_existed_still_load() {
-        // #485 added `RemoteRef.via`; a views file written before it has no
-        // such field and must deserialize with `None`.
-        let id = uuid::Uuid::new_v4();
-        let ws = uuid::Uuid::new_v4();
-        let json = format!(
-            r#"{{"views":[{{"id":"{ws}","open":true,"last_active":1700000000,"host":{{"target":{{"kind":"profile","id":"{id}"}},"workspace":"{ws}"}}}}]}}"#
-        );
-        let views: WindowViews = serde_json::from_str(&json).unwrap();
-        let host = views.views[0].host.as_ref().unwrap();
-        assert_eq!(host.target, RemoteTarget::Profile { id });
-        assert_eq!(host.via, None);
-    }
-
-    #[test]
-    fn remote_ref_with_a_snapshot_round_trips() {
-        let mut host = RemoteRef::new(
-            RemoteTarget::Profile {
-                id: uuid::Uuid::new_v4(),
-            },
-            WorkspaceId::new_v4(),
-        );
-        host.via = Some(RouteSnapshot {
-            name: "lager".into(),
-            user: "deploy".into(),
-            host: "10.2.3.4".into(),
-            port: 2222,
-        });
-        let back: RemoteRef = serde_json::from_str(&serde_json::to_string(&host).unwrap()).unwrap();
-        assert_eq!(back, host, "equality ignores via, so compare it directly");
-        assert_eq!(
-            back.via.as_ref().unwrap().endpoint(),
-            "deploy@10.2.3.4:2222"
-        );
     }
 
     #[test]
@@ -451,17 +338,6 @@ mod tests {
             port: 22,
         });
         assert_eq!(remembered.route_label("已删除的配置"), "lager");
-
-        // Targets that spell themselves readably never need the placeholder.
-        let alias = RemoteRef::new(
-            RemoteTarget::Direct {
-                user: String::new(),
-                host: "build-box".into(),
-                port: 22,
-            },
-            WorkspaceId::new_v4(),
-        );
-        assert_eq!(alias.route_label("已删除的配置"), "build-box");
     }
 
     #[test]
@@ -491,8 +367,6 @@ mod tests {
         let by_profile = RemoteTarget::Profile { id };
         assert!(by_profile.resolvable(profiles));
         assert!(!by_profile.resolvable(&[]));
-
-        assert!(RemoteTarget::direct("me", "box.local", 22).resolvable(&[]));
     }
 
     #[test]
@@ -502,8 +376,8 @@ mod tests {
         let a = profile_view(doomed);
         let b = profile_view(doomed);
         let c = profile_view(kept);
-        let d = remote_view("build-box");
-        let e = view();
+        let d = profile_view(uuid::Uuid::new_v4());
+        let e = WindowView::default();
         let views = WindowViews {
             views: vec![a.clone(), b.clone(), c, d, e],
             ..WindowViews::default()
@@ -514,54 +388,19 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_or_partial_file_decodes_to_defaults() {
-        let empty: WindowViews = serde_json::from_str("{}").unwrap();
-        assert!(empty.views.is_empty());
-        assert!(empty.active.is_none());
-        let partial: WindowViews = serde_json::from_str(r#"{"views":[{}]}"#).unwrap();
-        assert_eq!(partial.views.len(), 1);
-        assert!(!partial.views[0].is_remote());
-    }
-
-    #[test]
     fn connection_keys_match_the_contract_table() {
         let uuid = uuid::Uuid::parse_str("6a8f2a1e-1c1b-4f7a-9d3e-2b5c8e4a7f01").unwrap();
         assert_eq!(
             RemoteTarget::Profile { id: uuid }.connection_key(),
             "ssh-profile:6a8f2a1e-1c1b-4f7a-9d3e-2b5c8e4a7f01"
         );
-        assert_eq!(
-            RemoteTarget::direct("me", "box.local", 22).connection_key(),
-            "ssh-direct:me@box.local:22"
-        );
-        assert_eq!(
-            RemoteTarget::direct("me", "box.local", 2222).connection_key(),
-            "ssh-direct:me@box.local:2222"
-        );
-    }
-
-    #[test]
-    fn direct_target_host_keys_are_normalized() {
-        let shouty = RemoteTarget::Direct {
-            user: "me".into(),
-            host: "BOX.LOCAL".into(),
-            port: 22,
-        };
-        assert_eq!(
-            shouty.host_id(),
-            RemoteTarget::direct("me", "box.local", 22).host_id()
-        );
     }
 
     #[test]
     fn views_on_one_box_share_a_host_id() {
-        let target = RemoteTarget::Direct {
-            user: String::new(),
-            host: "devbox".into(),
-            port: 22,
-        };
-        let a = WindowView::on_remote(RemoteRef::new(target.clone(), WorkspaceId::new_v4()));
-        let b = WindowView::on_remote(RemoteRef::new(target.clone(), WorkspaceId::new_v4()));
+        let machine = uuid::Uuid::new_v4();
+        let a = profile_view(machine);
+        let b = profile_view(machine);
         assert_ne!(
             a.host.as_ref().unwrap().workspace,
             b.host.as_ref().unwrap().workspace
@@ -569,17 +408,20 @@ mod tests {
         assert_eq!(a.host_id(), b.host_id(), "same machine, one HostId");
         assert!(!a.host_id().is_local());
 
-        let other = remote_view("other");
+        let other = profile_view(uuid::Uuid::new_v4());
         assert_ne!(a.host_id(), other.host_id());
 
-        assert_eq!(view().host_id(), crate::core::server::HostId::LOCAL);
+        assert_eq!(
+            WindowView::default().host_id(),
+            crate::core::server::HostId::LOCAL
+        );
     }
 
     #[test]
     fn open_views_partition_by_flag() {
-        let mut open_one = view();
+        let mut open_one = WindowView::default();
         open_one.open = true;
-        let mut closed = view();
+        let mut closed = WindowView::default();
         closed.open = false;
         let open_id = open_one.id;
         let all = WindowViews {
@@ -596,11 +438,11 @@ mod tests {
     fn launch_restore_never_lands_on_a_synced_reference() {
         // A synced entry's clock is another client's activity; restoring it
         // would dial its machine unasked at launch.
-        let mut synced = view();
+        let mut synced = WindowView::default();
         synced.open = false;
         synced.synced = true;
         synced.last_active = 999;
-        let mut mine = view();
+        let mut mine = WindowView::default();
         mine.open = false;
         mine.last_active = 10;
         let mine_id = mine.id;
@@ -611,7 +453,7 @@ mod tests {
         };
         assert_eq!(all.workspace_to_restore(), Some(mine_id));
 
-        let mut only_synced = view();
+        let mut only_synced = WindowView::default();
         only_synced.open = false;
         only_synced.synced = true;
         let all = WindowViews {
@@ -627,10 +469,10 @@ mod tests {
 
     #[test]
     fn launch_restores_the_focused_workspace_not_the_most_recently_touched() {
-        let mut focused = view();
+        let mut focused = WindowView::default();
         focused.open = true;
         focused.last_active = 100;
-        let mut busier = view();
+        let mut busier = WindowView::default();
         busier.open = true;
         busier.last_active = 900;
         let (focused_id, busier_id) = (focused.id, busier.id);
@@ -652,10 +494,10 @@ mod tests {
         };
         assert_eq!(all.workspace_to_restore(), Some(busier_id));
 
-        let mut closed = view();
+        let mut closed = WindowView::default();
         closed.open = false;
         let closed_id = closed.id;
-        let mut open_one = view();
+        let mut open_one = WindowView::default();
         open_one.open = true;
         let open_id = open_one.id;
         let all = WindowViews {
@@ -664,10 +506,10 @@ mod tests {
         };
         assert_eq!(all.workspace_to_restore(), Some(open_id));
 
-        let mut first_closed = view();
+        let mut first_closed = WindowView::default();
         first_closed.open = false;
         first_closed.last_active = 100;
-        let mut closed_last = view();
+        let mut closed_last = WindowView::default();
         closed_last.open = false;
         closed_last.last_active = 900;
         let closed_last_id = closed_last.id;
@@ -688,11 +530,11 @@ mod tests {
 
     #[test]
     fn an_open_workspace_outranks_a_more_recently_touched_detached_one() {
-        let mut open_one = view();
+        let mut open_one = WindowView::default();
         open_one.open = true;
         open_one.last_active = 100;
         let open_id = open_one.id;
-        let mut detached = view();
+        let mut detached = WindowView::default();
         detached.open = false;
         detached.last_active = 900;
 
@@ -709,7 +551,7 @@ mod tests {
 
     #[test]
     fn workspace_numbers_do_not_follow_use() {
-        let (a, b, c) = (view(), view(), view());
+        let [a, b, c] = std::array::from_fn(|_| WindowView::default());
         let (a_id, b_id, c_id) = (a.id, b.id, c.id);
         let mut views = WindowViews {
             views: vec![a, b, c],
@@ -725,11 +567,11 @@ mod tests {
 
     #[test]
     fn a_synced_reference_takes_no_number_until_it_is_opened() {
-        let a = view();
-        let mut synced = view();
+        let a = WindowView::default();
+        let mut synced = WindowView::default();
         synced.synced = true;
         synced.open = false;
-        let b = view();
+        let b = WindowView::default();
         let (a_id, s_id, b_id) = (a.id, synced.id, b.id);
         let mut views = WindowViews {
             views: vec![a, synced, b],
@@ -749,7 +591,7 @@ mod tests {
 
     #[test]
     fn deleting_a_workspace_closes_the_gap_behind_it() {
-        let (a, b, c) = (view(), view(), view());
+        let [a, b, c] = std::array::from_fn(|_| WindowView::default());
         let (a_id, b_id, c_id) = (a.id, b.id, c.id);
         let mut views = WindowViews {
             views: vec![a, b, c],
@@ -784,7 +626,7 @@ impl WorkspaceStore {
                         ..Default::default()
                     },
                 };
-                view.window = saved.bounds.filter(|bounds| bounds.is_usable());
+                view.window = saved.bounds;
                 view
             })
             .collect();
@@ -801,21 +643,11 @@ impl WorkspaceStore {
     }
 
     pub fn all(cx: &gpui::App) -> &WindowViews {
-        static EMPTY: std::sync::OnceLock<WindowViews> = std::sync::OnceLock::new();
-        match cx.try_global::<Self>() {
-            Some(store) => &store.views,
-            None => EMPTY.get_or_init(WindowViews::default),
-        }
-    }
-
-    fn try_store(cx: &mut gpui::App) -> Option<&mut Self> {
-        cx.has_global::<Self>().then(|| cx.global_mut::<Self>())
+        &cx.global::<Self>().views
     }
 
     pub fn claim(cx: &mut gpui::App, id: Option<WorkspaceId>) -> WorkspaceId {
-        let Some(store) = Self::try_store(cx) else {
-            return WorkspaceId::new_v4();
-        };
+        let store = cx.global_mut::<Self>();
         // A synced reference being opened takes the next workspace number
         // rather than the slot it was mirrored into (#760).
         if let Some(id) = id {
@@ -854,12 +686,13 @@ impl WorkspaceStore {
         id: WorkspaceId,
         window: crate::core::window_state::WindowState,
     ) {
+        if !window.is_usable() {
+            return;
+        }
         let hint = Self::all(cx)
             .get(id)
             .and_then(|view| crate::ui::machine_mirror::display_hint(cx, view));
-        let Some(store) = Self::try_store(cx) else {
-            return;
-        };
+        let store = cx.global_mut::<Self>();
         let Some(view) = store.views.get_mut(id) else {
             return;
         };
@@ -868,18 +701,14 @@ impl WorkspaceStore {
             view.label = Some(label);
             view.subject = subject;
         }
-        if let Some(config) = cx.try_global::<super::config::Config>()
-            && config.remember_window_size
-            && config.default_window != Some(window)
-        {
-            cx.global_mut::<super::config::Config>().default_window = Some(window);
+        let config = cx.global_mut::<super::config::Config>();
+        if config.remember_window_size && config.default_window != Some(window) {
+            config.default_window = Some(window);
         }
     }
 
     pub fn focus(cx: &mut gpui::App, id: WorkspaceId) {
-        let Some(store) = Self::try_store(cx) else {
-            return;
-        };
+        let store = cx.global_mut::<Self>();
         if let Some(view) = store.views.get_mut(id) {
             view.touch();
         }
@@ -891,7 +720,7 @@ impl WorkspaceStore {
     /// are still running, and silence about them is how they get forgotten
     /// (#597) — the caller is expected to say something.
     pub fn restore_one(cx: &mut gpui::App) -> Option<(WorkspaceId, usize)> {
-        let store = Self::try_store(cx)?;
+        let store = cx.global_mut::<Self>();
         let keep = store.views.workspace_to_restore()?;
         let reattaching = store.views.get(keep).is_some_and(|view| !view.open);
         let mut detached = 0usize;
@@ -914,9 +743,7 @@ impl WorkspaceStore {
         let hint = Self::all(cx)
             .get(id)
             .and_then(|view| crate::ui::machine_mirror::display_hint(cx, view));
-        let Some(store) = Self::try_store(cx) else {
-            return;
-        };
+        let store = cx.global_mut::<Self>();
         if let Some(view) = store.views.get_mut(id) {
             view.open = false;
             view.touch();
@@ -928,9 +755,7 @@ impl WorkspaceStore {
     }
 
     pub fn remove(cx: &mut gpui::App, id: WorkspaceId) {
-        let Some(store) = Self::try_store(cx) else {
-            return;
-        };
+        let store = cx.global_mut::<Self>();
         store.views.views.retain(|w| w.id != id);
         if store.views.active == Some(id) {
             store.views.active = None;
@@ -949,7 +774,7 @@ impl WorkspaceStore {
         let Some(host) = Self::remote_ref(cx, id) else {
             return true;
         };
-        crate::ui::host_registry::HostRegistry::get(cx, host.host_id()).is_some()
+        crate::ui::host_registry::HostRegistry::get(cx, host.target.host_id()).is_some()
     }
 
     pub fn claim_remote(cx: &mut gpui::App, mut host: RemoteRef) -> WorkspaceId {
@@ -957,12 +782,8 @@ impl WorkspaceStore {
         // deleted, this snapshot is the only name the entry has left (#485).
         // Every (re-)open comes through here, so a rename or a repoint is
         // picked up in time.
-        if let Some(cfg) = cx.try_global::<crate::core::config::Config>() {
-            host.refresh_via(&cfg.ssh_profiles);
-        }
-        let Some(store) = Self::try_store(cx) else {
-            return WorkspaceId::new_v4();
-        };
+        host.refresh_via(&cx.global::<crate::core::config::Config>().ssh_profiles);
+        let store = cx.global_mut::<Self>();
         let existing = store
             .views
             .views
@@ -1001,21 +822,19 @@ impl WorkspaceStore {
     pub fn sync_remote(
         cx: &mut gpui::App,
         target: &RemoteTarget,
-        listing: &[(WorkspaceId, String)],
+        listing: &[crate::ui::remote_connect::RemoteWorkspaceRow],
     ) {
         let profiles = cx
-            .try_global::<crate::core::config::Config>()
-            .map(|cfg| cfg.ssh_profiles.clone())
-            .unwrap_or_default();
-        let Some(store) = Self::try_store(cx) else {
-            return;
-        };
-        for (ws, name) in listing {
-            let label = Some(name.trim().to_string()).filter(|n| !n.is_empty());
+            .global::<crate::core::config::Config>()
+            .ssh_profiles
+            .clone();
+        let store = cx.global_mut::<Self>();
+        for row in listing {
+            let label = Some(row.name.trim().to_string()).filter(|n| !n.is_empty());
             match store.views.views.iter_mut().find(|w| {
                 w.host
                     .as_ref()
-                    .is_some_and(|h| &h.target == target && h.workspace == *ws)
+                    .is_some_and(|h| &h.target == target && h.workspace == row.id)
             }) {
                 Some(view) => {
                     if !view.open && label.is_some() {
@@ -1023,7 +842,7 @@ impl WorkspaceStore {
                     }
                 }
                 None => {
-                    let mut host = RemoteRef::new(target.clone(), *ws);
+                    let mut host = RemoteRef::new(target.clone(), row.id);
                     host.refresh_via(&profiles);
                     let mut view = WindowView::on_remote(host);
                     view.open = false;
@@ -1035,7 +854,7 @@ impl WorkspaceStore {
             }
         }
         let listed: std::collections::HashSet<WorkspaceId> =
-            listing.iter().map(|(ws, ..)| *ws).collect();
+            listing.iter().map(|row| row.id).collect();
         store.views.views.retain(|w| {
             let Some(host) = w.host.as_ref() else {
                 return true;
@@ -1055,12 +874,12 @@ mod store_tests {
 
     #[test]
     fn a_window_binds_to_exactly_one_machine() {
-        let build = RemoteTarget::Direct {
-            user: String::new(),
-            host: "build-box".into(),
-            port: 22,
+        let build = RemoteTarget::Profile {
+            id: uuid::Uuid::new_v4(),
         };
-        let gpu = RemoteTarget::direct("me", "gpu.lab", 2222);
+        let gpu = RemoteTarget::Profile {
+            id: uuid::Uuid::new_v4(),
+        };
 
         let local = WindowView::default();
         let build_a = WindowView::on_remote(RemoteRef::new(build.clone(), WorkspaceId::new_v4()));
@@ -1215,39 +1034,22 @@ mod store_tests {
         });
     }
 
-    #[test]
-    fn host_ids_group_by_machine_not_by_workspace() {
-        let build = RemoteTarget::Direct {
-            user: String::new(),
-            host: "build-box".into(),
-            port: 22,
-        };
-        let other = RemoteTarget::Direct {
-            user: String::new(),
-            host: "other-box".into(),
-            port: 22,
-        };
-        let a = WindowView::on_remote(RemoteRef::new(build.clone(), WorkspaceId::new_v4()));
-        let b = WindowView::on_remote(RemoteRef::new(build, WorkspaceId::new_v4()));
-        let c = WindowView::on_remote(RemoteRef::new(other, WorkspaceId::new_v4()));
-        let local = WindowView::default();
-
-        assert_eq!(a.host_id(), b.host_id());
-        assert_ne!(a.host_id(), c.host_id());
-        assert_eq!(local.host_id(), HostId::LOCAL);
-        assert_ne!(a.host_id(), HostId::LOCAL);
-    }
-
     #[gpui::test]
     fn connect_time_sync_mirrors_the_machines_listing(cx: &mut gpui::TestAppContext) {
+        use crate::ui::remote_connect::RemoteWorkspaceRow;
         // `sync_remote` saves; a test has no business writing the real views.
         let _ = tty7_common::config::set_config_dir(
             std::env::temp_dir().join(format!("tty7-session-test-{}", std::process::id())),
         );
         cx.update(|cx| {
+            cx.set_global(crate::core::config::Config::default());
             WorkspaceStore::install_for_test(cx, WindowViews::default());
-            let target = RemoteTarget::direct("me", "devbox", 22);
-            let elsewhere = RemoteTarget::direct("me", "gpu-lab", 22);
+            let target = RemoteTarget::Profile {
+                id: uuid::Uuid::new_v4(),
+            };
+            let elsewhere = RemoteTarget::Profile {
+                id: uuid::Uuid::new_v4(),
+            };
             let (a, b, c) = (
                 WorkspaceId::new_v4(),
                 WorkspaceId::new_v4(),
@@ -1258,7 +1060,20 @@ mod store_tests {
             // machine's sync.
             let kept = WorkspaceStore::claim_remote(cx, RemoteRef::new(elsewhere, c));
 
-            WorkspaceStore::sync_remote(cx, &target, &[(a, "api".into()), (b, "web".into())]);
+            WorkspaceStore::sync_remote(
+                cx,
+                &target,
+                &[
+                    RemoteWorkspaceRow {
+                        id: a,
+                        name: "api".into(),
+                    },
+                    RemoteWorkspaceRow {
+                        id: b,
+                        name: "web".into(),
+                    },
+                ],
+            );
             let synced: Vec<_> = WorkspaceStore::all(cx)
                 .views
                 .iter()
@@ -1272,7 +1087,14 @@ mod store_tests {
 
             // The next listing dropped `b` (deleted by another client) and
             // renamed `a`: the reference set follows the machine.
-            WorkspaceStore::sync_remote(cx, &target, &[(a, "api-v2".into())]);
+            WorkspaceStore::sync_remote(
+                cx,
+                &target,
+                &[RemoteWorkspaceRow {
+                    id: a,
+                    name: "api-v2".into(),
+                }],
+            );
             let store = WorkspaceStore::all(cx);
             let of_target: Vec<_> = store
                 .views
@@ -1296,7 +1118,14 @@ mod store_tests {
             // Claiming the reference makes it this client's own.
             let local = WorkspaceStore::claim_remote(cx, RemoteRef::new(target.clone(), a));
             assert!(!WorkspaceStore::all(cx).get(local).expect("claimed").synced);
-            WorkspaceStore::sync_remote(cx, &target, &[(a, "api-v3".into())]);
+            WorkspaceStore::sync_remote(
+                cx,
+                &target,
+                &[RemoteWorkspaceRow {
+                    id: a,
+                    name: "api-v3".into(),
+                }],
+            );
             let view = WorkspaceStore::all(cx).get(local).expect("still there");
             assert_eq!(
                 view.label.as_deref(),

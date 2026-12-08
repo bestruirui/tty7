@@ -5,7 +5,7 @@ Windows panes do not run on the in-box `conhost.exe`.
 
 | | |
 | --- | --- |
-| Version | `1.24.260710001` (file version `1.24.2607.10001`) |
+| Version | `1.25.261109001` (file version `1.25.2611.09001`) |
 | Source | `Microsoft.Windows.Console.ConPTY` on nuget.org, also a release asset of [microsoft/terminal](https://github.com/microsoft/terminal/releases) |
 | License | MIT — see `LICENSE.txt`, staged into the package as `LICENSE-ConPTY.txt` |
 
@@ -41,13 +41,13 @@ mismatched `conpty.dll`/`OpenConsole.exe` misbehaves in ways that surface as pty
 bugs. Replace both, from the same package version, and update the table above.
 
 ```powershell
-$v = '1.24.260710001'
+$v = '1.25.261109001'
 curl.exe -sL -o conpty.zip "https://api.nuget.org/v3-flatcontainer/microsoft.windows.console.conpty/$v/microsoft.windows.console.conpty.$v.nupkg"
 Expand-Archive conpty.zip -DestinationPath conpty-pkg
-Copy-Item conpty-pkg/runtimes/win-x64/native/conpty.dll        x64/conpty.dll
-Copy-Item conpty-pkg/build/native/runtimes/x64/OpenConsole.exe x64/OpenConsole.exe
-Copy-Item conpty-pkg/runtimes/win-arm64/native/conpty.dll        arm64/conpty.dll
-Copy-Item conpty-pkg/build/native/runtimes/arm64/OpenConsole.exe arm64/OpenConsole.exe
+Copy-Item conpty-pkg/runtimes/win-x64/native/conpty.dll        assets/windows/conpty/x64/conpty.dll
+Copy-Item conpty-pkg/build/native/runtimes/x64/OpenConsole.exe assets/windows/conpty/x64/OpenConsole.exe
+Copy-Item conpty-pkg/runtimes/win-arm64/native/conpty.dll        assets/windows/conpty/arm64/conpty.dll
+Copy-Item conpty-pkg/build/native/runtimes/arm64/OpenConsole.exe assets/windows/conpty/arm64/OpenConsole.exe
 ```
 
 `x64/` and `arm64/` match the two released Windows targets

@@ -55,10 +55,6 @@ impl CpuTracker {
         self.prev = next;
         self.at = Some(now);
     }
-
-    pub(crate) fn percent(&self, pid: u32) -> Option<f64> {
-        self.pct.get(&pid).copied()
-    }
 }
 
 /// `ps`'s %CPU over the interval: 100 is one core busy the whole time. `None`
@@ -76,7 +72,7 @@ fn cpu_percent(prev: Option<Sample>, cur: Sample, elapsed_ns: u64) -> Option<f64
 pub(crate) fn totals(procs: &[ProcessInfo], cpu: &CpuTracker) -> (Option<f64>, Option<u64>) {
     let pcts: Vec<f64> = procs
         .iter()
-        .filter_map(|p| cpu.percent(p.pid.unwrap()))
+        .filter_map(|p| cpu.pct.get(&p.pid.unwrap()).copied())
         .collect();
     let rss: Vec<u64> = procs.iter().filter_map(|p| p.rss).collect();
     (
@@ -125,7 +121,7 @@ pub(crate) fn row_cells(
         .flex_none()
         .gap(px(6.))
         .child(cell(
-            cpu_text(p.cpu_time.is_some(), cpu.percent(p.pid.unwrap())),
+            cpu_text(p.cpu_time.is_some(), cpu.pct.get(&p.pid.unwrap()).copied()),
             CPU_W,
             mono.clone(),
             cx,
@@ -246,7 +242,7 @@ mod tests {
         let t0 = Instant::now();
         let mut cpu = CpuTracker::default();
         cpu.sample(&[proc(1, None, Some(0)), proc(2, None, Some(0))], t0);
-        assert_eq!(cpu.percent(1), None, "first sample shows a dash");
+        assert_eq!(cpu.pct.get(&1).copied(), None, "first sample shows a dash");
         let procs = [
             proc(1, Some(1024), Some(250_000_000)),
             proc(2, Some(2048), Some(500_000_000)),

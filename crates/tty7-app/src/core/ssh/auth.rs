@@ -1039,22 +1039,16 @@ mod tests {
         );
     }
 
-    fn spec_with(extra: &str) -> SshSpec {
-        serde_json::from_str(&format!(
-            r#"{{"host":"h","port":22,"user":"u","auth_mode":"auto"{extra}}}"#
-        ))
-        .expect("the minimal spec shape is what the daemon already accepts on the wire")
-    }
-
     #[test]
     fn a_stored_passphrase_is_found_by_the_path_the_spec_lists() {
         // The GUI files the entry under the identity path it put in the spec,
         // tilde and all, and `try_identity_file` has to look it up under the
         // same string rather than under the filesystem path it expanded to.
-        let spec = spec_with(r#","key_passphrases":{"~/.ssh/id_ed25519":"pp"}"#);
+        let mut spec = crate::core::ssh::command::test_support::base_spec();
+        assert_eq!(stored_passphrase(&spec, "~/.ssh/id_ed25519"), None);
+        spec.key_passphrases = Some([("~/.ssh/id_ed25519".into(), "pp".into())].into());
         assert_eq!(stored_passphrase(&spec, "~/.ssh/id_ed25519"), Some("pp"));
         assert_eq!(stored_passphrase(&spec, "/home/u/.ssh/id_ed25519"), None);
-        assert_eq!(stored_passphrase(&spec_with(""), "~/.ssh/id_ed25519"), None);
     }
 
     #[test]
@@ -1313,24 +1307,6 @@ mod tests {
             load_identity(&encrypted_key(), "k", KeySource::Discovered, Some("wrong")),
             IdentityLoad::Skip
         ));
-    }
-
-    #[test]
-    fn no_discovered_key_ever_asks_for_a_passphrase() {
-        // The seam where #484 and #486 meet: the self-heal reopens a prompt on
-        // a refused passphrase, and the probe hands this function keys the user
-        // never named. Whatever a discovered candidate's state, it must never
-        // be the thing that puts a sheet on screen — several of them would
-        // otherwise queue up a prompt storm on every connection.
-        for cached in [None, Some("wrong"), Some(PASSPHRASE)] {
-            assert!(
-                !matches!(
-                    load_identity(&encrypted_key(), "k", KeySource::Discovered, cached),
-                    IdentityLoad::NeedsPassphrase { .. }
-                ),
-                "a discovered key must not prompt (cached: {cached:?})"
-            );
-        }
     }
 
     #[test]

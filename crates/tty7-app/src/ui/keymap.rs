@@ -1,11 +1,10 @@
-use crate::ui::agent_display::AgentDisplay as _;
 use gpui::{App, Global, KeyBinding, Keystroke, Modifiers};
 
 use crate::core::actions::*;
 use crate::core::config::{Config, KeybindingOverride};
 use crate::terminal::view::{
     AlternatePaste, ClearScrollback, CopyRaw, CopyText, FindInTerminal, FindNext, FindPrevious,
-    PasteText, ToggleComposer,
+    PasteText,
 };
 use crate::ui::i18n::{L10nKey, t, t_fmt};
 use crate::ui::settings::humanize_action;
@@ -72,7 +71,7 @@ pub fn init(cx: &mut App) {
     // is for. `Tty7App`'s own listener still wins wherever there is a window:
     // gpui runs the window's bubble phase first and returns before the global
     // one, so the two never both fire.
-    cx.on_action(|_: &NewWindow, cx: &mut App| crate::ui::windows::open(cx, None));
+    cx.on_action(|_: &NewWindow, cx: &mut App| crate::ui::windows::open_at(cx, None, None));
     set_menus(cx);
 }
 
@@ -136,36 +135,19 @@ pub fn rebind(cx: &mut App) {
     set_menus(cx);
 }
 
+const PASTE_TEXT_DEFAULT: &str = per_platform("", "ctrl-shift-v");
 const PASTE_ALT_DEFAULT: &str = "shift-insert";
 
-fn paste_text_default() -> &'static str {
-    per_platform("", "ctrl-shift-v")
-}
-
-/// Windows and Linux paste with Ctrl+V everywhere else in the desktop, so the
-/// terminal answers it too — but only off the alternate screen, where the key
-/// is a control code a full-screen program is waiting for (#677). It is a
-/// binding of its own rather than a second keystroke on `PasteText` so that it
-/// can carry that narrower context, and so that a user who wants the Windows
-/// Terminal behaviour back can say so: `"AlternatePaste": ""` hands Ctrl+V to
-/// the shell at the prompt as well, and `"PasteText": "ctrl-v"` pastes with it
-/// on every screen.
-fn alternate_paste_default() -> &'static str {
-    per_platform("", "ctrl-v")
-}
-
-fn extra_defaults() -> Vec<(&'static str, &'static str, &'static str)> {
-    vec![("PasteText", paste_text_default(), PASTE_ALT_DEFAULT)]
-}
-
 fn extra_keystrokes(effective: &[(String, String)]) -> Vec<(&'static str, &'static str)> {
-    extra_defaults()
-        .into_iter()
-        .filter(|(action, primary, _)| {
-            !primary.is_empty() && effective.iter().any(|(a, k)| a == action && k == primary)
-        })
-        .map(|(action, _, extra)| (action, extra))
-        .collect()
+    if !PASTE_TEXT_DEFAULT.is_empty()
+        && effective
+            .iter()
+            .any(|(action, key)| action == "PasteText" && key == PASTE_TEXT_DEFAULT)
+    {
+        vec![("PasteText", PASTE_ALT_DEFAULT)]
+    } else {
+        Vec::new()
+    }
 }
 
 pub(crate) fn extra_bindings(cx: &App) -> Vec<(String, String)> {
@@ -290,7 +272,7 @@ fn control_code_binding_allowed(chord: &str) -> bool {
     cfg!(not(target_os = "macos")) && chord == "ctrl-v"
 }
 
-fn per_platform(mac: &'static str, other: &'static str) -> &'static str {
+const fn per_platform(mac: &'static str, other: &'static str) -> &'static str {
     if cfg!(target_os = "macos") {
         mac
     } else {
@@ -316,526 +298,384 @@ pub(crate) fn default_bindings() -> Vec<(&'static str, &'static str)> {
     bindings
 }
 
-fn shipped_bindings() -> Vec<(&'static str, &'static str)> {
-    vec![
-        ("NewTab", per_platform("secondary-t", "secondary-shift-t")),
-        ("NewWorkspace", "secondary-shift-n"),
-        // Cmd+N is what "New Window" means on macOS, and nothing else here
-        // claims it. Off macOS both chords the convention offers are gone:
-        // Ctrl+N is a C0 byte the shell is owed, which
-        // `no_default_binding_sits_on_a_terminal_control_code` fails a build
-        // over, and Ctrl+Shift+N — where that same test says window actions
-        // belong — has been `NewWorkspace` for far longer than this action has
-        // existed. Minting an unguessable third chord would be worse than
-        // shipping unbound: the Keybindings page carries this, so a key is one
-        // line of config away.
-        ("NewWindow", per_platform("secondary-n", "")),
-        // Closing the window is how tty7 is put away with every shell still
-        // running, and Cmd+Q — the only chord a Mac user reaches for — stops
-        // the server instead. Cmd+Shift+W is what "Close Window" means on
-        // macOS and is free here. Off macOS that chord is `CloseActiveTab`.
-        ("CloseWindow", per_platform("secondary-shift-w", "")),
-        (
-            "CloseActiveTab",
-            per_platform("secondary-w", "secondary-shift-w"),
-        ),
-        ("RenameTab", ""),
-        ("CloseOtherTabs", ""),
-        ("CloseTabsBelow", ""),
-        ("CopyWorkingDirectory", ""),
-        ("MarkTabUnread", ""),
-        ("CopyAgentSessionId", ""),
-        // ⌘⇧A for "agent" on macOS, where nothing else in the table or the
-        // terminal holds it. Off macOS Ctrl+Shift+A is select-all in every
-        // Linux terminal, so it ships
-        // unbound there rather than on a chord nobody would guess.
-        ("NewAgentTab", per_platform("secondary-shift-a", "")),
-        // U for "up next": the agent that has waited on you longest. Free in
-        // the table on both sides, and a letter under Ctrl+Shift off macOS,
-        // where window actions live. GNOME's IBus claims Ctrl+Shift+U for
-        // Unicode entry while it is the active input method, and wins there:
-        // that user rebinds this one, the price every Ctrl+Shift letter pays
-        // to some input method or other.
-        ("FocusNextAgentNeedingAttention", "secondary-shift-u"),
-        ("StopWorkspace", ""),
-        ("DeleteWorkspace", ""),
-        ("RenameWorkspace", ""),
-        ("ToggleSwitcher", "secondary-shift-o"),
-        (
-            "SplitRight",
-            per_platform("secondary-d", "secondary-shift-d"),
-        ),
-        (
-            "SplitDown",
-            per_platform("secondary-shift-d", "secondary-alt-shift-d"),
-        ),
-        (
-            "FocusNextPane",
-            per_platform("secondary-]", "secondary-shift-]"),
-        ),
-        (
-            "FocusPrevPane",
-            per_platform("secondary-[", "secondary-shift-["),
-        ),
-        (
-            "FocusPaneLeft",
-            per_platform("secondary-alt-left", "alt-left"),
-        ),
-        (
-            "FocusPaneRight",
-            per_platform("secondary-alt-right", "alt-right"),
-        ),
-        ("FocusPaneUp", per_platform("secondary-alt-up", "alt-up")),
-        (
-            "FocusPaneDown",
-            per_platform("secondary-alt-down", "alt-down"),
-        ),
-        ("ResizePaneLeft", ""),
-        ("ResizePaneRight", ""),
-        ("ResizePaneUp", ""),
-        ("ResizePaneDown", ""),
-        ("SwapPaneNext", ""),
-        ("SwapPanePrev", ""),
-        // Ctrl+Tab opens the most-recently-used switcher (a quick tap lands
-        // on the tab you were just in); these step to the neighbouring tab
-        // in sidebar order with no popup (#867). ⌘⇧] / ⌘⇧[ is iTerm2's and
-        // Safari's chord. Off macOS Ctrl+Shift+] is FocusNextPane, so they
-        // take Ctrl+PgDn / Ctrl+PgUp, the chord GNOME Terminal, xfce4-terminal
-        // and every browser use for the same thing.
-        ("NextTab", "ctrl-tab"),
-        ("PrevTab", "ctrl-shift-tab"),
-        (
-            "SelectNextTab",
-            per_platform("secondary-shift-]", "ctrl-pagedown"),
-        ),
-        (
-            "SelectPrevTab",
-            per_platform("secondary-shift-[", "ctrl-pageup"),
-        ),
-        ("MoveTabUp", ""),
-        ("MoveTabDown", ""),
-        ("ActivateTab1", per_platform("secondary-1", "alt-1")),
-        ("ActivateTab2", per_platform("secondary-2", "alt-2")),
-        ("ActivateTab3", per_platform("secondary-3", "alt-3")),
-        ("ActivateTab4", per_platform("secondary-4", "alt-4")),
-        ("ActivateTab5", per_platform("secondary-5", "alt-5")),
-        ("ActivateTab6", per_platform("secondary-6", "alt-6")),
-        ("ActivateTab7", per_platform("secondary-7", "alt-7")),
-        ("ActivateTab8", per_platform("secondary-8", "alt-8")),
-        ("ActivateTab9", per_platform("secondary-9", "alt-9")),
-        ("SelectWorkspace1", ""),
-        ("SelectWorkspace2", ""),
-        ("SelectWorkspace3", ""),
-        ("SelectWorkspace4", ""),
-        ("SelectWorkspace5", ""),
-        ("SelectWorkspace6", ""),
-        ("SelectWorkspace7", ""),
-        ("SelectWorkspace8", ""),
-        ("SelectWorkspace9", ""),
-        ("IncreaseFontSize", "secondary-="),
-        ("DecreaseFontSize", "secondary--"),
-        ("ResetFontSize", "secondary-0"),
-        (
-            "ReopenClosedTab",
-            per_platform("secondary-shift-t", "alt-shift-t"),
-        ),
-        ("ToggleMaximizePane", "secondary-shift-enter"),
-        // The one default that sits on a bare function key, and it stays
-        // there: F11 is the fullscreen chord Windows Terminal, GNOME Terminal
-        // and konsole all train their users on, and no shell binds it — the
-        // keys PSReadLine actually wants are F3, F7 and F8. gpui matches this
-        // binding before the pane's key handler runs, so the terminal never
-        // sees a bare F11; Shift/Ctrl/Alt+F11 are not bound and still reach
-        // the PTY as `\E[23;<mods>~`, and the whole chord is one line of
-        // config away from being retired. See
-        // `f11_is_the_only_default_on_a_bare_function_key`.
-        ("ToggleFullscreen", per_platform("secondary-enter", "f11")),
-        (
-            "ToggleLeftPanel",
-            per_platform("secondary-b", "secondary-shift-b"),
-        ),
-        (
-            "ToggleRightPanel",
-            per_platform("secondary-j", "secondary-shift-j"),
-        ),
-        (
-            "FindInTerminal",
-            if cfg!(target_os = "macos") {
-                "secondary-f"
-            } else {
-                "ctrl-shift-f"
-            },
-        ),
-        (
-            "FindNext",
-            if cfg!(target_os = "macos") {
-                "secondary-g"
-            } else {
-                "f3"
-            },
-        ),
-        (
-            "FindPrevious",
-            if cfg!(target_os = "macos") {
-                "secondary-shift-g"
-            } else {
-                "shift-f3"
-            },
-        ),
-        (
-            "ClearScrollback",
-            per_platform("secondary-k", "secondary-shift-k"),
-        ),
-        // ⌘I for "input". Nothing in the table holds it, and no shell or agent
-        // reads Cmd at all. Off macOS Ctrl+I is Tab, so the chord takes Shift
-        // like every other terminal command there.
-        (
-            "ToggleComposer",
-            per_platform("secondary-i", "secondary-shift-i"),
-        ),
-        ("CopyText", per_platform("", "ctrl-shift-c")),
-        ("CopyRaw", "cmd-alt-c"),
-        ("PasteText", paste_text_default()),
-        ("AlternatePaste", alternate_paste_default()),
-        ("OpenSettings", "secondary-,"),
-        (
-            "ShowKeyboardShortcuts",
-            if cfg!(target_os = "macos") {
-                "secondary-/"
-            } else {
-                ""
-            },
-        ),
-        ("About", ""),
-        ("CheckForUpdates", ""),
-        ("OpenDocumentation", ""),
-        ("OpenDiscord", ""),
-        ("ReportIssue", ""),
-        (
-            "HideApp",
-            if cfg!(target_os = "macos") {
-                "secondary-h"
-            } else {
-                ""
-            },
-        ),
-        (
-            "HideOthers",
-            if cfg!(target_os = "macos") {
-                "secondary-alt-h"
-            } else {
-                ""
-            },
-        ),
-        ("ShowAll", ""),
-        (
-            "MinimizeWindow",
-            if cfg!(target_os = "macos") {
-                "secondary-m"
-            } else {
-                ""
-            },
-        ),
-        ("ZoomWindow", ""),
-        ("ShowSshForwards", ""),
-        ("OpenSshProfiles", ""),
-        ("Quit", per_platform("secondary-q", "secondary-shift-q")),
-    ]
+macro_rules! keymap_actions {
+    ($($action:ident => $group:ident, $label:ident $(($number:literal))? {
+        $default:expr, $(tmux: $tmux:literal,)? $(context: $context:literal,)?
+    })+) => {
+        fn shipped_bindings() -> Vec<(&'static str, &'static str)> {
+            vec![$((stringify!($action), $default)),+]
+        }
+
+        fn authored_entry(action: &str) -> Option<(CommandGroup, String)> {
+            if let Some(agent) = crate::ui::agent_launch::agent_for_launch_action(action) {
+                return Some((
+                    CommandGroup::Agents,
+                    t_fmt(L10nKey::AppCmdAgentLaunchTitle, &[("name", agent.display_name())]),
+                ));
+            }
+            Some(match action {
+                $(stringify!($action) => (
+                    CommandGroup::$group,
+                    keymap_actions!(@label $label $(, $number)?),
+                ),)+
+                _ => {
+                    if let Some(n) = action.strip_prefix("ActivateTab") {
+                        (CommandGroup::TabsPanes, t_fmt(L10nKey::KeybindGoToTab, &[("n", n)]))
+                    } else if let Some(n) = action.strip_prefix("SelectWorkspace") {
+                        (CommandGroup::Workspaces, t_fmt(L10nKey::KeybindGoToWorkspace, &[("n", n)]))
+                    } else {
+                        return None;
+                    }
+                }
+            })
+        }
+
+        fn tmux_preset(prefix: &str) -> Vec<(String, String)> {
+            vec![$($(
+                (stringify!($action).to_string(), format!("{} {}", prefix, $tmux)),
+            )?)+]
+        }
+
+        fn action_context(action: &str) -> Option<&'static str> {
+            match action {
+                $($(stringify!($action) => Some($context),)?)+
+                _ => None,
+            }
+        }
+
+        fn make_binding(action: &str, keystroke: &str, cx: &App) -> Option<KeyBinding> {
+            let handler: Box<dyn gpui::Action> =
+                if let Some(agent) = crate::ui::agent_launch::agent_for_launch_action(action) {
+                    Box::new(LaunchAgent { agent })
+                } else {
+                    match action {
+                        $(stringify!($action) => Box::new($action),)+
+                        _ => return None,
+                    }
+                };
+            let context = action_context(action).map(|context| {
+                gpui::KeyBindingContextPredicate::parse(context)
+                    .expect("valid action context")
+                    .into()
+            });
+            KeyBinding::load(keystroke, handler, context, false, None, cx).ok()
+        }
+    };
+    (@label $label:ident) => { t(L10nKey::$label).to_string() };
+    (@label $label:ident, $number:literal) => {
+        t_fmt(L10nKey::$label, &[("n", $number)])
+    };
+}
+
+keymap_actions! {
+    NewTab => TabsPanes, CmdNewTab {
+        per_platform("secondary-t", "secondary-shift-t"), tmux: "c",
+    }
+    NewWorkspace => Workspaces, CmdNewWorkspace {
+        "secondary-shift-n",
+    }
+    // Cmd+N is what "New Window" means on macOS, and nothing else here
+    // claims it. Off macOS both chords the convention offers are gone:
+    // Ctrl+N is a C0 byte the shell is owed, which
+    // `no_default_binding_sits_on_a_terminal_control_code` fails a build
+    // over, and Ctrl+Shift+N — where that same test says window actions
+    // belong — has been `NewWorkspace` for far longer than this action has
+    // existed. Minting an unguessable third chord would be worse than
+    // shipping unbound: the Keybindings page carries this, so a key is one
+    // line of config away.
+    NewWindow => Application, CmdNewWindow {
+        per_platform("secondary-n", ""),
+    }
+    // Closing the window is how tty7 is put away with every shell still
+    // running, and Cmd+Q — the only chord a Mac user reaches for — stops
+    // the server instead. Cmd+Shift+W is what "Close Window" means on
+    // macOS and is free here. Off macOS that chord is `CloseActiveTab`.
+    CloseWindow => Application, CmdCloseWindow {
+        per_platform("secondary-shift-w", ""),
+    }
+    CloseActiveTab => TabsPanes, CmdClosePaneTab {
+        per_platform("secondary-w", "secondary-shift-w"), tmux: "x",
+    }
+    RenameTab => TabsPanes, CmdRenameTab {
+        "",
+    }
+    CloseOtherTabs => TabsPanes, CmdCloseOtherTabs {
+        "",
+    }
+    CloseTabsBelow => TabsPanes, CmdCloseTabsBelow {
+        "",
+    }
+    CopyWorkingDirectory => TabsPanes, CmdCopyWorkingDirectory {
+        "",
+    }
+    MarkTabUnread => TabsPanes, CmdMarkTabAsUnread {
+        "",
+    }
+    CopyAgentSessionId => Agents, CmdCopySessionId {
+        "",
+    }
+    // ⌘⇧A for "agent" on macOS, where nothing else in the table or the
+    // terminal holds it. Off macOS Ctrl+Shift+A is select-all in every
+    // Linux terminal, so it ships
+    // unbound there rather than on a chord nobody would guess.
+    NewAgentTab => Agents, CmdNewAgentTab {
+        per_platform("secondary-shift-a", ""),
+    }
+    // U for "up next": the agent that has waited on you longest. Free in
+    // the table on both sides, and a letter under Ctrl+Shift off macOS,
+    // where window actions live. GNOME's IBus claims Ctrl+Shift+U for
+    // Unicode entry while it is the active input method, and wins there:
+    // that user rebinds this one, the price every Ctrl+Shift letter pays
+    // to some input method or other.
+    FocusNextAgentNeedingAttention => Agents, CmdNextAgentNeedingAttention {
+        "secondary-shift-u",
+    }
+    StopWorkspace => Workspaces, CmdStopWorkspace {
+        "",
+    }
+    DeleteWorkspace => Workspaces, CmdDeleteWorkspace {
+        "",
+    }
+    RenameWorkspace => Workspaces, CmdRenameWorkspace {
+        "",
+    }
+    ToggleSwitcher => Workspaces, CmdSwitchWorkspace {
+        "secondary-shift-o",
+    }
+    SplitRight => TabsPanes, CmdSplitRight {
+        per_platform("secondary-d", "secondary-shift-d"), tmux: "%",
+    }
+    SplitDown => TabsPanes, CmdSplitDown {
+        per_platform("secondary-shift-d", "secondary-alt-shift-d"), tmux: "\"",
+    }
+    FocusNextPane => TabsPanes, CmdNextPane {
+        per_platform("secondary-]", "secondary-shift-]"), tmux: "o",
+    }
+    FocusPrevPane => TabsPanes, CmdPreviousPane {
+        per_platform("secondary-[", "secondary-shift-["), tmux: ";",
+    }
+    FocusPaneLeft => TabsPanes, CmdFocusPaneLeft {
+        per_platform("secondary-alt-left", "alt-left"), tmux: "left",
+    }
+    FocusPaneRight => TabsPanes, CmdFocusPaneRight {
+        per_platform("secondary-alt-right", "alt-right"), tmux: "right",
+    }
+    FocusPaneUp => TabsPanes, CmdFocusPaneUp {
+        per_platform("secondary-alt-up", "alt-up"), tmux: "up",
+    }
+    FocusPaneDown => TabsPanes, CmdFocusPaneDown {
+        per_platform("secondary-alt-down", "alt-down"), tmux: "down",
+    }
+    ResizePaneLeft => TabsPanes, CmdResizePaneLeft {
+        "", tmux: "ctrl-left",
+    }
+    ResizePaneRight => TabsPanes, CmdResizePaneRight {
+        "", tmux: "ctrl-right",
+    }
+    ResizePaneUp => TabsPanes, CmdResizePaneUp {
+        "", tmux: "ctrl-up",
+    }
+    ResizePaneDown => TabsPanes, CmdResizePaneDown {
+        "", tmux: "ctrl-down",
+    }
+    SwapPaneNext => TabsPanes, CmdSwapPaneNext {
+        "", tmux: "}",
+    }
+    SwapPanePrev => TabsPanes, CmdSwapPanePrevious {
+        "", tmux: "{",
+    }
+    // Ctrl+Tab opens the most-recently-used switcher (a quick tap lands
+    // on the tab you were just in); these step to the neighbouring tab
+    // in sidebar order with no popup (#867). ⌘⇧] / ⌘⇧[ is iTerm2's and
+    // Safari's chord. Off macOS Ctrl+Shift+] is FocusNextPane, so they
+    // take Ctrl+PgDn / Ctrl+PgUp, the chord GNOME Terminal, xfce4-terminal
+    // and every browser use for the same thing.
+    NextTab => TabsPanes, CmdRecentTabSwitcher {
+        "ctrl-tab",
+    }
+    PrevTab => TabsPanes, CmdRecentTabSwitcherReverse {
+        "ctrl-shift-tab",
+    }
+    // The tmux n/p chords select adjacent tabs without opening the MRU switcher.
+    SelectNextTab => TabsPanes, CmdNextTab {
+        per_platform("secondary-shift-]", "ctrl-pagedown"), tmux: "n",
+    }
+    SelectPrevTab => TabsPanes, CmdPreviousTab {
+        per_platform("secondary-shift-[", "ctrl-pageup"), tmux: "p",
+    }
+    MoveTabUp => TabsPanes, CmdMoveTabUp {
+        "",
+    }
+    MoveTabDown => TabsPanes, CmdMoveTabDown {
+        "",
+    }
+    ActivateTab1 => TabsPanes, KeybindGoToTab("1") {
+        per_platform("secondary-1", "alt-1"), tmux: "1",
+    }
+    ActivateTab2 => TabsPanes, KeybindGoToTab("2") {
+        per_platform("secondary-2", "alt-2"), tmux: "2",
+    }
+    ActivateTab3 => TabsPanes, KeybindGoToTab("3") {
+        per_platform("secondary-3", "alt-3"), tmux: "3",
+    }
+    ActivateTab4 => TabsPanes, KeybindGoToTab("4") {
+        per_platform("secondary-4", "alt-4"), tmux: "4",
+    }
+    ActivateTab5 => TabsPanes, KeybindGoToTab("5") {
+        per_platform("secondary-5", "alt-5"), tmux: "5",
+    }
+    ActivateTab6 => TabsPanes, KeybindGoToTab("6") {
+        per_platform("secondary-6", "alt-6"), tmux: "6",
+    }
+    ActivateTab7 => TabsPanes, KeybindGoToTab("7") {
+        per_platform("secondary-7", "alt-7"), tmux: "7",
+    }
+    ActivateTab8 => TabsPanes, KeybindGoToTab("8") {
+        per_platform("secondary-8", "alt-8"), tmux: "8",
+    }
+    ActivateTab9 => TabsPanes, KeybindGoToTab("9") {
+        per_platform("secondary-9", "alt-9"), tmux: "9",
+    }
+    SelectWorkspace1 => Workspaces, KeybindGoToWorkspace("1") {
+        "",
+    }
+    SelectWorkspace2 => Workspaces, KeybindGoToWorkspace("2") {
+        "",
+    }
+    SelectWorkspace3 => Workspaces, KeybindGoToWorkspace("3") {
+        "",
+    }
+    SelectWorkspace4 => Workspaces, KeybindGoToWorkspace("4") {
+        "",
+    }
+    SelectWorkspace5 => Workspaces, KeybindGoToWorkspace("5") {
+        "",
+    }
+    SelectWorkspace6 => Workspaces, KeybindGoToWorkspace("6") {
+        "",
+    }
+    SelectWorkspace7 => Workspaces, KeybindGoToWorkspace("7") {
+        "",
+    }
+    SelectWorkspace8 => Workspaces, KeybindGoToWorkspace("8") {
+        "",
+    }
+    SelectWorkspace9 => Workspaces, KeybindGoToWorkspace("9") {
+        "",
+    }
+    IncreaseFontSize => View, AppMenuIncreaseFontSize {
+        "secondary-=",
+    }
+    DecreaseFontSize => View, AppMenuDecreaseFontSize {
+        "secondary--",
+    }
+    ResetFontSize => View, CmdResetFontSize {
+        "secondary-0",
+    }
+    ReopenClosedTab => TabsPanes, CmdReopenClosedTab {
+        per_platform("secondary-shift-t", "alt-shift-t"),
+    }
+    ToggleMaximizePane => TabsPanes, CmdZoomPane {
+        "secondary-shift-enter", tmux: "z",
+    }
+    // The one default that sits on a bare function key, and it stays
+    // there: F11 is the fullscreen chord Windows Terminal, GNOME Terminal
+    // and konsole all train their users on, and no shell binds it — the
+    // keys PSReadLine actually wants are F3, F7 and F8. gpui matches this
+    // binding before the pane's key handler runs, so the terminal never
+    // sees a bare F11; Shift/Ctrl/Alt+F11 are not bound and still reach
+    // the PTY as `\E[23;<mods>~`, and the whole chord is one line of
+    // config away from being retired. See
+    // `f11_is_the_only_default_on_a_bare_function_key`.
+    ToggleFullscreen => View, CmdEnterFullScreen {
+        per_platform("secondary-enter", "f11"),
+    }
+    ToggleLeftPanel => View, AppMenuLeftSidebar {
+        per_platform("secondary-b", "secondary-shift-b"),
+    }
+    ToggleRightPanel => View, AppMenuRightPanel {
+        per_platform("secondary-j", "secondary-shift-j"),
+    }
+    FindInTerminal => Terminal, CmdFindInTerminal {
+        per_platform("secondary-f", "ctrl-shift-f"), context: "Terminal",
+    }
+    FindNext => Terminal, CmdFindNext {
+        per_platform("secondary-g", "f3"), context: "Terminal",
+    }
+    FindPrevious => Terminal, CmdFindPrevious {
+        per_platform("secondary-shift-g", "shift-f3"), context: "Terminal",
+    }
+    ClearScrollback => Terminal, CmdClearScrollback {
+        per_platform("secondary-k", "secondary-shift-k"), context: "Terminal",
+    }
+    CopyText => Terminal, CmdCopy {
+        per_platform("", "ctrl-shift-c"), context: "Terminal",
+    }
+    CopyRaw => Terminal, CmdCopyRaw {
+        "cmd-alt-c", context: "Terminal",
+    }
+    PasteText => Terminal, CmdPaste {
+        PASTE_TEXT_DEFAULT, context: "Terminal",
+    }
+    // Leave Ctrl+V to the PTY while a full-screen program owns the grid.
+    AlternatePaste => Terminal, CmdAlternatePaste {
+        per_platform("", "ctrl-v"), context: "Terminal && !alt_screen",
+    }
+    OpenSettings => Application, CmdSettings {
+        "secondary-,",
+    }
+    ShowKeyboardShortcuts => Application, CmdKeyboardShortcuts {
+        per_platform("secondary-/", ""),
+    }
+    About => Application, CmdAboutTty7 {
+        "",
+    }
+    CheckForUpdates => Application, CmdCheckForUpdates {
+        "",
+    }
+    OpenDocumentation => Application, CmdDocumentation {
+        "",
+    }
+    OpenDiscord => Application, CmdJoinDiscord {
+        "",
+    }
+    ReportIssue => Application, CmdReportIssue {
+        "",
+    }
+    HideApp => Application, AppMenuHideApp {
+        per_platform("secondary-h", ""),
+    }
+    HideOthers => Application, AppMenuHideOthers {
+        per_platform("secondary-alt-h", ""),
+    }
+    ShowAll => Application, AppMenuShowAll {
+        "",
+    }
+    MinimizeWindow => Application, AppMenuMinimize {
+        per_platform("secondary-m", ""),
+    }
+    ZoomWindow => Application, AppMenuZoom {
+        "",
+    }
+    ShowSshForwards => Ssh, CmdSshPortForwarding {
+        "",
+    }
+    OpenSshProfiles => Ssh, CmdSshManageProfiles {
+        "",
+    }
+    Quit => Application, CmdQuitTty7 {
+        per_platform("secondary-q", "secondary-shift-q"),
+    }
 }
 
 /// Where an action sits on the Keybindings page, and what it is called there.
 pub(crate) fn action_entry(action: &str) -> (CommandGroup, String) {
-    authored_entry(action).unwrap_or_else(|| {
-        // An action with no entry still renders, under Application and with its
-        // name split on capitals — a new action shows up on the page rather
-        // than disappearing from it. `every_action_has_an_authored_name` is
-        // what keeps that from being how the page looks.
-        (CommandGroup::Application, humanize_action(action))
-    })
-}
-
-fn authored_entry(action: &str) -> Option<(CommandGroup, String)> {
-    // The numbered families are one row each in nine copies; a templated label
-    // beats nine hand-written strings per locale.
-    if let Some(n) = action.strip_prefix("ActivateTab") {
-        return Some((
-            CommandGroup::TabsPanes,
-            t_fmt(L10nKey::KeybindGoToTab, &[("n", n)]),
-        ));
-    }
-    if let Some(agent) = crate::ui::agent_launch::agent_for_launch_action(action) {
-        return Some((
-            CommandGroup::Agents,
-            t_fmt(
-                L10nKey::AppCmdAgentLaunchTitle,
-                &[("name", agent.display_name())],
-            ),
-        ));
-    }
-    if let Some(n) = action.strip_prefix("SelectWorkspace") {
-        return Some((
-            CommandGroup::Workspaces,
-            t_fmt(L10nKey::KeybindGoToWorkspace, &[("n", n)]),
-        ));
-    }
-    Some(match action {
-        "NewTab" => (CommandGroup::TabsPanes, t(L10nKey::CmdNewTab).to_string()),
-        "CloseActiveTab" => (
-            CommandGroup::TabsPanes,
-            t(L10nKey::CmdClosePaneTab).to_string(),
-        ),
-        "RenameTab" => (
-            CommandGroup::TabsPanes,
-            t(L10nKey::CmdRenameTab).to_string(),
-        ),
-        "CloseOtherTabs" => (
-            CommandGroup::TabsPanes,
-            t(L10nKey::CmdCloseOtherTabs).to_string(),
-        ),
-        "CloseTabsBelow" => (
-            CommandGroup::TabsPanes,
-            t(L10nKey::CmdCloseTabsBelow).to_string(),
-        ),
-        "CopyWorkingDirectory" => (
-            CommandGroup::TabsPanes,
-            t(L10nKey::CmdCopyWorkingDirectory).to_string(),
-        ),
-        "MarkTabUnread" => (
-            CommandGroup::TabsPanes,
-            t(L10nKey::CmdMarkTabAsUnread).to_string(),
-        ),
-        "ReopenClosedTab" => (
-            CommandGroup::TabsPanes,
-            t(L10nKey::CmdReopenClosedTab).to_string(),
-        ),
-        "SplitRight" => (
-            CommandGroup::TabsPanes,
-            t(L10nKey::CmdSplitRight).to_string(),
-        ),
-        "SplitDown" => (
-            CommandGroup::TabsPanes,
-            t(L10nKey::CmdSplitDown).to_string(),
-        ),
-        "ToggleMaximizePane" => (CommandGroup::TabsPanes, t(L10nKey::CmdZoomPane).to_string()),
-        "FocusNextPane" => (CommandGroup::TabsPanes, t(L10nKey::CmdNextPane).to_string()),
-        "FocusPrevPane" => (
-            CommandGroup::TabsPanes,
-            t(L10nKey::CmdPreviousPane).to_string(),
-        ),
-        "FocusPaneLeft" => (
-            CommandGroup::TabsPanes,
-            t(L10nKey::CmdFocusPaneLeft).to_string(),
-        ),
-        "FocusPaneRight" => (
-            CommandGroup::TabsPanes,
-            t(L10nKey::CmdFocusPaneRight).to_string(),
-        ),
-        "FocusPaneUp" => (
-            CommandGroup::TabsPanes,
-            t(L10nKey::CmdFocusPaneUp).to_string(),
-        ),
-        "FocusPaneDown" => (
-            CommandGroup::TabsPanes,
-            t(L10nKey::CmdFocusPaneDown).to_string(),
-        ),
-        "ResizePaneLeft" => (
-            CommandGroup::TabsPanes,
-            t(L10nKey::CmdResizePaneLeft).to_string(),
-        ),
-        "ResizePaneRight" => (
-            CommandGroup::TabsPanes,
-            t(L10nKey::CmdResizePaneRight).to_string(),
-        ),
-        "ResizePaneUp" => (
-            CommandGroup::TabsPanes,
-            t(L10nKey::CmdResizePaneUp).to_string(),
-        ),
-        "ResizePaneDown" => (
-            CommandGroup::TabsPanes,
-            t(L10nKey::CmdResizePaneDown).to_string(),
-        ),
-        "SwapPaneNext" => (
-            CommandGroup::TabsPanes,
-            t(L10nKey::CmdSwapPaneNext).to_string(),
-        ),
-        "SwapPanePrev" => (
-            CommandGroup::TabsPanes,
-            t(L10nKey::CmdSwapPanePrevious).to_string(),
-        ),
-        // `NextTab` / `PrevTab` keep their names — `Config::keybindings` is
-        // keyed by them — but what they do is open the MRU switcher, so that
-        // is what the page calls them. "Next Tab" belongs to the action that
-        // actually goes to the next tab.
-        "NextTab" => (
-            CommandGroup::TabsPanes,
-            t(L10nKey::CmdRecentTabSwitcher).to_string(),
-        ),
-        "PrevTab" => (
-            CommandGroup::TabsPanes,
-            t(L10nKey::CmdRecentTabSwitcherReverse).to_string(),
-        ),
-        "SelectNextTab" => (CommandGroup::TabsPanes, t(L10nKey::CmdNextTab).to_string()),
-        "SelectPrevTab" => (
-            CommandGroup::TabsPanes,
-            t(L10nKey::CmdPreviousTab).to_string(),
-        ),
-        "MoveTabUp" => (
-            CommandGroup::TabsPanes,
-            t(L10nKey::CmdMoveTabUp).to_string(),
-        ),
-        "MoveTabDown" => (
-            CommandGroup::TabsPanes,
-            t(L10nKey::CmdMoveTabDown).to_string(),
-        ),
-        "NewWorkspace" => (
-            CommandGroup::Workspaces,
-            t(L10nKey::CmdNewWorkspace).to_string(),
-        ),
-        "RenameWorkspace" => (
-            CommandGroup::Workspaces,
-            t(L10nKey::CmdRenameWorkspace).to_string(),
-        ),
-        "StopWorkspace" => (
-            CommandGroup::Workspaces,
-            t(L10nKey::CmdStopWorkspace).to_string(),
-        ),
-        "DeleteWorkspace" => (
-            CommandGroup::Workspaces,
-            t(L10nKey::CmdDeleteWorkspace).to_string(),
-        ),
-        "ToggleSwitcher" => (
-            CommandGroup::Workspaces,
-            t(L10nKey::CmdSwitchWorkspace).to_string(),
-        ),
-        "IncreaseFontSize" => (
-            CommandGroup::View,
-            t(L10nKey::AppMenuIncreaseFontSize).to_string(),
-        ),
-        "DecreaseFontSize" => (
-            CommandGroup::View,
-            t(L10nKey::AppMenuDecreaseFontSize).to_string(),
-        ),
-        "ResetFontSize" => (CommandGroup::View, t(L10nKey::CmdResetFontSize).to_string()),
-        "ToggleFullscreen" => (
-            CommandGroup::View,
-            t(L10nKey::CmdEnterFullScreen).to_string(),
-        ),
-        "ToggleLeftPanel" => (
-            CommandGroup::View,
-            t(L10nKey::AppMenuLeftSidebar).to_string(),
-        ),
-        "ToggleRightPanel" => (
-            CommandGroup::View,
-            t(L10nKey::AppMenuRightPanel).to_string(),
-        ),
-        "FindInTerminal" => (
-            CommandGroup::Terminal,
-            t(L10nKey::CmdFindInTerminal).to_string(),
-        ),
-        "FindNext" => (CommandGroup::Terminal, t(L10nKey::CmdFindNext).to_string()),
-        "ToggleComposer" => (
-            CommandGroup::Terminal,
-            t(L10nKey::CmdToggleComposer).to_string(),
-        ),
-        "FindPrevious" => (
-            CommandGroup::Terminal,
-            t(L10nKey::CmdFindPrevious).to_string(),
-        ),
-        "ClearScrollback" => (
-            CommandGroup::Terminal,
-            t(L10nKey::CmdClearScrollback).to_string(),
-        ),
-        "CopyText" => (CommandGroup::Terminal, t(L10nKey::CmdCopy).to_string()),
-        "CopyRaw" => (CommandGroup::Terminal, t(L10nKey::CmdCopyRaw).to_string()),
-        "PasteText" => (CommandGroup::Terminal, t(L10nKey::CmdPaste).to_string()),
-        "AlternatePaste" => (
-            CommandGroup::Terminal,
-            t(L10nKey::CmdAlternatePaste).to_string(),
-        ),
-        "OpenSshProfiles" => (
-            CommandGroup::Ssh,
-            t(L10nKey::CmdSshManageProfiles).to_string(),
-        ),
-        "ShowSshForwards" => (
-            CommandGroup::Ssh,
-            t(L10nKey::CmdSshPortForwarding).to_string(),
-        ),
-        "CopyAgentSessionId" => (
-            CommandGroup::Agents,
-            t(L10nKey::CmdCopySessionId).to_string(),
-        ),
-        "NewAgentTab" => (CommandGroup::Agents, t(L10nKey::CmdNewAgentTab).to_string()),
-        "FocusNextAgentNeedingAttention" => (
-            CommandGroup::Agents,
-            t(L10nKey::CmdNextAgentNeedingAttention).to_string(),
-        ),
-        "NewWindow" => (
-            CommandGroup::Application,
-            t(L10nKey::CmdNewWindow).to_string(),
-        ),
-        "CloseWindow" => (
-            CommandGroup::Application,
-            t(L10nKey::CmdCloseWindow).to_string(),
-        ),
-        "OpenSettings" => (
-            CommandGroup::Application,
-            t(L10nKey::CmdSettings).to_string(),
-        ),
-        "ShowKeyboardShortcuts" => (
-            CommandGroup::Application,
-            t(L10nKey::CmdKeyboardShortcuts).to_string(),
-        ),
-        "About" => (
-            CommandGroup::Application,
-            t(L10nKey::CmdAboutTty7).to_string(),
-        ),
-        "CheckForUpdates" => (
-            CommandGroup::Application,
-            t(L10nKey::CmdCheckForUpdates).to_string(),
-        ),
-        "OpenDocumentation" => (
-            CommandGroup::Application,
-            t(L10nKey::CmdDocumentation).to_string(),
-        ),
-        "OpenDiscord" => (
-            CommandGroup::Application,
-            t(L10nKey::CmdJoinDiscord).to_string(),
-        ),
-        "ReportIssue" => (
-            CommandGroup::Application,
-            t(L10nKey::CmdReportIssue).to_string(),
-        ),
-        "HideApp" => (
-            CommandGroup::Application,
-            t(L10nKey::AppMenuHideApp).to_string(),
-        ),
-        "HideOthers" => (
-            CommandGroup::Application,
-            t(L10nKey::AppMenuHideOthers).to_string(),
-        ),
-        "ShowAll" => (
-            CommandGroup::Application,
-            t(L10nKey::AppMenuShowAll).to_string(),
-        ),
-        "MinimizeWindow" => (
-            CommandGroup::Application,
-            t(L10nKey::AppMenuMinimize).to_string(),
-        ),
-        "ZoomWindow" => (
-            CommandGroup::Application,
-            t(L10nKey::AppMenuZoom).to_string(),
-        ),
-        "Quit" => (
-            CommandGroup::Application,
-            t(L10nKey::CmdQuitTty7).to_string(),
-        ),
-        _ => return None,
-    })
+    authored_entry(action).unwrap_or_else(|| (CommandGroup::Application, humanize_action(action)))
 }
 
 /// One action and the chords it answers to, split by where they came from:
 /// the ones it ships with — its default, or the preset's in its place — and
-/// the ones `config.json` names.
+/// the ones `app.json` names.
 ///
 /// Kept apart because they install apart. gpui resolves two bindings on one
 /// chord to the one added last, and a chord the user asked for by name has to
@@ -872,21 +712,12 @@ fn resolve_chords(
     }
     for (action, value) in overrides {
         let Some(slot) = resolved.iter_mut().find(|s| s.action == *action) else {
-            // A hand-edited config.json with a typo used to vanish into this
+            // A hand-edited app.json with a typo used to vanish into this
             // branch. The Keybindings page lists every name that works.
             log::warn!("keybinding for unknown action {action:?} ignored");
             continue;
         };
         match value {
-            // `""` has always been how a config retires a chord — the docs
-            // spell `"AlternatePaste": ""`, and Settings wrote it for an action
-            // whose chord was taken — so it goes on unbinding the action.
-            KeybindingOverride::Add(key) if key.is_empty() => {
-                slot.shipped.clear();
-            }
-            // A chord beside the ones the action has, not in place of them
-            // (#868): `"NextTab": "cmd-shift-]"` is a second way to switch tabs,
-            // and Ctrl+Tab going dead because of it was the bug.
             KeybindingOverride::Add(key) => {
                 if !slot.shipped.iter().any(|k| same_chord(k, key)) {
                     slot.configured.push(key.clone());
@@ -948,46 +779,6 @@ fn preset_bindings(preset: &str, prefix: &str) -> Vec<(String, String)> {
         "tmux" => tmux_preset(prefix),
         _ => Vec::new(),
     }
-}
-
-fn tmux_preset(prefix: &str) -> Vec<(String, String)> {
-    let p = |key: &str| format!("{prefix} {key}");
-    [
-        ("NewTab", p("c")),
-        ("CloseActiveTab", p("x")),
-        ("SplitRight", p("%")),
-        ("SplitDown", p("\"")),
-        ("FocusPaneLeft", p("left")),
-        ("FocusPaneRight", p("right")),
-        ("FocusPaneUp", p("up")),
-        ("FocusPaneDown", p("down")),
-        ("ResizePaneLeft", p("ctrl-left")),
-        ("ResizePaneRight", p("ctrl-right")),
-        ("ResizePaneUp", p("ctrl-up")),
-        ("ResizePaneDown", p("ctrl-down")),
-        ("SwapPanePrev", p("{")),
-        ("SwapPaneNext", p("}")),
-        ("ToggleMaximizePane", p("z")),
-        ("FocusNextPane", p("o")),
-        ("FocusPrevPane", p(";")),
-        // tmux's `next-window` / `previous-window`: straight to the
-        // neighbour, no chooser. The MRU switcher it used to open never
-        // committed here — the modifier it waits on is not held (#867).
-        ("SelectNextTab", p("n")),
-        ("SelectPrevTab", p("p")),
-        ("ActivateTab1", p("1")),
-        ("ActivateTab2", p("2")),
-        ("ActivateTab3", p("3")),
-        ("ActivateTab4", p("4")),
-        ("ActivateTab5", p("5")),
-        ("ActivateTab6", p("6")),
-        ("ActivateTab7", p("7")),
-        ("ActivateTab8", p("8")),
-        ("ActivateTab9", p("9")),
-    ]
-    .into_iter()
-    .map(|(a, k)| (a.to_string(), k))
-    .collect()
 }
 
 pub(crate) fn effective_key(action: &str, cx: &App) -> Option<String> {
@@ -1284,122 +1075,6 @@ fn keystroke_is_valid(s: &str) -> bool {
     any
 }
 
-fn action_context(action: &str) -> Option<&'static str> {
-    match action {
-        "FindInTerminal" | "FindNext" | "FindPrevious" | "ClearScrollback" | "CopyText"
-        | "CopyRaw" | "PasteText" | "ToggleComposer" => Some("Terminal"),
-        // `alt_screen` is declared by the pane whenever a full-screen program
-        // owns the grid, so this binding is simply absent there and Ctrl+V
-        // carries on to the PTY as SYN (#677).
-        "AlternatePaste" => Some("Terminal && !alt_screen"),
-        _ => None,
-    }
-}
-
-fn make_binding(action: &str, keystroke: &str, cx: &App) -> Option<KeyBinding> {
-    let handler: Box<dyn gpui::Action> =
-        if let Some(agent) = crate::ui::agent_launch::agent_for_launch_action(action) {
-            Box::new(LaunchAgent { agent })
-        } else {
-            match action {
-                "NewTab" => Box::new(NewTab),
-                "NewWorkspace" => Box::new(NewWorkspace),
-                "StopWorkspace" => Box::new(StopWorkspace),
-                "DeleteWorkspace" => Box::new(DeleteWorkspace),
-                "RenameWorkspace" => Box::new(RenameWorkspace),
-                "ToggleSwitcher" => Box::new(ToggleSwitcher),
-                "NewWindow" => Box::new(NewWindow),
-                "CloseWindow" => Box::new(CloseWindow),
-                "CloseActiveTab" => Box::new(CloseActiveTab),
-                "RenameTab" => Box::new(RenameTab),
-                "CloseOtherTabs" => Box::new(CloseOtherTabs),
-                "CloseTabsBelow" => Box::new(CloseTabsBelow),
-                "CopyWorkingDirectory" => Box::new(CopyWorkingDirectory),
-                "MarkTabUnread" => Box::new(MarkTabUnread),
-                "CopyAgentSessionId" => Box::new(CopyAgentSessionId),
-                "NewAgentTab" => Box::new(NewAgentTab),
-                "FocusNextAgentNeedingAttention" => Box::new(FocusNextAgentNeedingAttention),
-                "SplitRight" => Box::new(SplitRight),
-                "SplitDown" => Box::new(SplitDown),
-                "FocusNextPane" => Box::new(FocusNextPane),
-                "FocusPrevPane" => Box::new(FocusPrevPane),
-                "FocusPaneLeft" => Box::new(FocusPaneLeft),
-                "FocusPaneRight" => Box::new(FocusPaneRight),
-                "FocusPaneUp" => Box::new(FocusPaneUp),
-                "FocusPaneDown" => Box::new(FocusPaneDown),
-                "ResizePaneLeft" => Box::new(ResizePaneLeft),
-                "ResizePaneRight" => Box::new(ResizePaneRight),
-                "ResizePaneUp" => Box::new(ResizePaneUp),
-                "ResizePaneDown" => Box::new(ResizePaneDown),
-                "SwapPaneNext" => Box::new(SwapPaneNext),
-                "SwapPanePrev" => Box::new(SwapPanePrev),
-                "NextTab" => Box::new(NextTab),
-                "PrevTab" => Box::new(PrevTab),
-                "SelectNextTab" => Box::new(SelectNextTab),
-                "SelectPrevTab" => Box::new(SelectPrevTab),
-                "MoveTabUp" => Box::new(MoveTabUp),
-                "MoveTabDown" => Box::new(MoveTabDown),
-                "ActivateTab1" => Box::new(ActivateTab1),
-                "ActivateTab2" => Box::new(ActivateTab2),
-                "ActivateTab3" => Box::new(ActivateTab3),
-                "ActivateTab4" => Box::new(ActivateTab4),
-                "ActivateTab5" => Box::new(ActivateTab5),
-                "ActivateTab6" => Box::new(ActivateTab6),
-                "ActivateTab7" => Box::new(ActivateTab7),
-                "ActivateTab8" => Box::new(ActivateTab8),
-                "ActivateTab9" => Box::new(ActivateTab9),
-                "SelectWorkspace1" => Box::new(SelectWorkspace1),
-                "SelectWorkspace2" => Box::new(SelectWorkspace2),
-                "SelectWorkspace3" => Box::new(SelectWorkspace3),
-                "SelectWorkspace4" => Box::new(SelectWorkspace4),
-                "SelectWorkspace5" => Box::new(SelectWorkspace5),
-                "SelectWorkspace6" => Box::new(SelectWorkspace6),
-                "SelectWorkspace7" => Box::new(SelectWorkspace7),
-                "SelectWorkspace8" => Box::new(SelectWorkspace8),
-                "SelectWorkspace9" => Box::new(SelectWorkspace9),
-                "IncreaseFontSize" => Box::new(IncreaseFontSize),
-                "DecreaseFontSize" => Box::new(DecreaseFontSize),
-                "ResetFontSize" => Box::new(ResetFontSize),
-                "ReopenClosedTab" => Box::new(ReopenClosedTab),
-                "ToggleMaximizePane" => Box::new(ToggleMaximizePane),
-                "ToggleFullscreen" => Box::new(ToggleFullscreen),
-                "ToggleLeftPanel" => Box::new(ToggleLeftPanel),
-                "ToggleRightPanel" => Box::new(ToggleRightPanel),
-                "FindInTerminal" => Box::new(FindInTerminal),
-                "FindNext" => Box::new(FindNext),
-                "ToggleComposer" => Box::new(ToggleComposer),
-                "FindPrevious" => Box::new(FindPrevious),
-                "ClearScrollback" => Box::new(ClearScrollback),
-                "CopyText" => Box::new(CopyText),
-                "CopyRaw" => Box::new(CopyRaw),
-                "PasteText" => Box::new(PasteText),
-                "AlternatePaste" => Box::new(AlternatePaste),
-                "OpenSettings" => Box::new(OpenSettings),
-                "ShowKeyboardShortcuts" => Box::new(ShowKeyboardShortcuts),
-                "About" => Box::new(About),
-                "CheckForUpdates" => Box::new(CheckForUpdates),
-                "OpenDocumentation" => Box::new(OpenDocumentation),
-                "OpenDiscord" => Box::new(OpenDiscord),
-                "ReportIssue" => Box::new(ReportIssue),
-                "HideApp" => Box::new(HideApp),
-                "HideOthers" => Box::new(HideOthers),
-                "ShowAll" => Box::new(ShowAll),
-                "MinimizeWindow" => Box::new(MinimizeWindow),
-                "ZoomWindow" => Box::new(ZoomWindow),
-                "ShowSshForwards" => Box::new(ShowSshForwards),
-                "OpenSshProfiles" => Box::new(OpenSshProfiles),
-                "Quit" => Box::new(Quit),
-                _ => return None,
-            }
-        };
-    let context = action_context(action).map(|context| {
-        gpui::KeyBindingContextPredicate::parse(context)
-            .expect("valid action context")
-            .into()
-    });
-    KeyBinding::load(keystroke, handler, context, false, None, cx).ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1460,11 +1135,11 @@ mod tests {
     }
 
     #[test]
-    fn every_action_has_an_authored_name() {
+    fn every_agent_launch_action_has_an_authored_name() {
         crate::ui::i18n::set_locale("en");
-        let missing: Vec<&str> = default_bindings()
-            .into_iter()
-            .map(|(a, _)| a)
+        let missing: Vec<&str> = crate::ui::agent_launch::launch_action_names()
+            .iter()
+            .map(|(_, name)| name.as_str())
             .filter(|a| authored_entry(a).is_none())
             .collect();
         assert!(
@@ -1585,7 +1260,7 @@ mod tests {
     }
 
     #[test]
-    fn every_default_action_has_a_binding_builder_or_is_unbound() {
+    fn every_default_chord_builds_a_binding() {
         let cx = gpui::TestAppContext::single();
         cx.read(|cx| {
             for (action, key) in default_bindings() {
@@ -1596,7 +1271,7 @@ mod tests {
                     );
                     assert!(
                         make_binding(action, key, cx).is_some(),
-                        "no make_binding arm for action {action}"
+                        "could not build the default binding for {action}"
                     );
                 }
             }
@@ -1604,19 +1279,13 @@ mod tests {
     }
 
     #[test]
-    fn every_action_has_a_binding_arm() {
+    fn every_agent_launch_action_builds_a_binding() {
         let cx = gpui::TestAppContext::single();
         cx.read(|cx| {
-            // The sibling test above only reaches actions that ship with a default
-            // keystroke, which leaves the unbound ones — the majority — free to be
-            // listed in `default_bindings` with no `make_binding` arm behind them.
-            // Nothing surfaces that: the action shows up in Settings, the user
-            // assigns a key, and the key silently does nothing.
-            for (action, _) in default_bindings() {
+            for (_, action) in crate::ui::agent_launch::launch_action_names() {
                 assert!(
                     make_binding(action, "ctrl-f12", cx).is_some(),
-                    "no make_binding arm for action {action}; \
-                     anyone who binds a key to it in Settings gets nothing"
+                    "could not build a binding for {action}"
                 );
             }
         })
@@ -1633,7 +1302,7 @@ mod tests {
                 );
                 assert!(
                     make_binding(&action, &key, cx).is_some(),
-                    "tmux preset action {action} has no make_binding arm"
+                    "could not build the tmux preset binding for {action}"
                 );
             }
         })
@@ -1733,14 +1402,14 @@ mod tests {
         );
         // The two ways out, both of which the control-code validator has to
         // let through: retire the chord, or hand it the whole screen. Both are
-        // one line in a `config.json`, so both are asserted against the whole
+        // one line in a `app.json`, so both are asserted against the whole
         // default table with that line applied — a bare one-entry table would
         // pass either assertion without the escape hatch working at all.
         let with = |action: &str, value: KeybindingOverride| {
             let overrides = std::collections::HashMap::from([(action.to_string(), value)]);
             flatten_chords(&resolve_chords("default", "ctrl-b", &overrides))
         };
-        let retired = with("AlternatePaste", KeybindingOverride::Add(String::new()));
+        let retired = with("AlternatePaste", KeybindingOverride::Exact(Vec::new()));
         assert!(
             dispatched(&retired, "ctrl-v", "Terminal").is_empty(),
             "an emptied AlternatePaste gives Ctrl+V back to the shell"
@@ -2128,6 +1797,7 @@ mod tests {
 mod gpui_tests {
     use super::*;
     use crate::core::config::Config;
+    use crate::core::session::WorkspaceStore;
     use gpui::TestAppContext;
 
     #[gpui::test]
@@ -2135,6 +1805,7 @@ mod gpui_tests {
         cx.update(|cx| {
             gpui::component::init(cx);
             cx.set_global(Config::default());
+            WorkspaceStore::init(cx);
             init(cx);
 
             {
@@ -2169,12 +1840,13 @@ mod gpui_tests {
         });
     }
 
-    /// An app whose `config.json` reads `json`, keymap and all. Parsed from
+    /// An app whose `app.json` reads `json`, keymap and all. Parsed from
     /// text rather than built in Rust, because the file is the surface #868 is
     /// about: what a hand-written line means is the thing under test.
     fn running_on_json(cx: &mut gpui::App, json: &str) {
         gpui::component::init(cx);
         cx.set_global::<Config>(serde_json::from_str(json).expect("the config parses"));
+        WorkspaceStore::init(cx);
         init(cx);
     }
 
@@ -2224,18 +1896,6 @@ mod gpui_tests {
                 Some(&PrevTab::name_for_type())
             );
             assert_eq!(effective_key("NextTab", cx).as_deref(), Some("ctrl-tab"));
-        });
-    }
-
-    #[gpui::test]
-    fn an_empty_chord_still_unbinds_the_action(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            // What config files already say to retire a default — the docs spell
-            // `"AlternatePaste": ""` — and what Settings used to write for an
-            // action that lost its chord. It has to keep meaning "no key".
-            running_on_json(cx, r#"{"keybindings": {"NextTab": ""}}"#);
-            assert!(fired(cx, "ctrl-tab").is_empty());
-            assert_eq!(effective_key("NextTab", cx), None);
         });
     }
 
@@ -2299,9 +1959,8 @@ mod gpui_tests {
             );
             assert_eq!(effective_key("ActivateTab2", cx), None);
 
-            // The half that reads as "老是自动恢复": whatever the app saves has
-            // to load back as the same thing. A `Config` serialized and read
-            // again is exactly what a restart does with `config.json`.
+            // Whatever the app saves has to load back as the same thing.
+            // A restart serializes and reads `Config` through `app.json`.
             let saved =
                 serde_json::to_string(cx.global::<Config>()).expect("the config serializes");
             cx.set_global::<Config>(serde_json::from_str(&saved).expect("the saved config parses"));
@@ -2393,7 +2052,7 @@ mod gpui_tests {
             // `ctrl-tab` is `NextTab`'s default, and `NewTab` sits above it in the
             // table. The keymap resolves a tie to the binding added last, so a
             // user chord laid down in table order lost to the default whenever
-            // its action happened to come first — the line in config.json was
+            // its action happened to come first — the line in app.json was
             // read and did nothing.
             running_on_json(cx, r#"{"keybindings": {"NewTab": "ctrl-tab"}}"#);
             assert_eq!(
@@ -2428,6 +2087,7 @@ mod gpui_tests {
         cx.update(|cx| {
             gpui::component::init(cx);
             cx.set_global(Config::default());
+            WorkspaceStore::init(cx);
             init(cx);
             let size = cx.key_bindings().borrow().bindings().len();
             // A rebind that clears first stays the same size however many
@@ -2471,6 +2131,7 @@ mod gpui_tests {
                 "gpui-component binds backspace before tty7 touches the keymap"
             );
 
+            WorkspaceStore::init(cx);
             init(cx);
             assert_eq!(backspace(cx), inherited, "init must not drop them");
             rebind(cx);

@@ -127,49 +127,52 @@ pub async fn execute(cli: Cli, context: &Context) -> Result<Outcome> {
         }
         Command::Exec(args) => {
             let pane_id = address::pane(args.target.as_deref(), context)?;
-            let mut request = tonic::Request::new(ExecuteCommandRequest {
-                pane_id: Some(pane_id.clone()),
-                command: Some(args.cmd.join(" ")),
-            });
-            if let Some(seconds) = args.timeout {
-                request.set_timeout(Duration::from_secs(seconds));
-            }
-            let mut stream = client.rpc.execute_command(request).await?.into_inner();
             let mut segments = Vec::new();
-            let mut size = terminal_size();
-            let result = loop {
-                let message = match stream.message().await {
-                    Ok(Some(message)) => message,
-                    Ok(None) => bail!("execution stream ended without a result"),
-                    Err(error) if error.code() == tonic::Code::DeadlineExceeded => {
-                        let output = crate::screen::render(&segments);
-                        return Ok(Outcome::Exit(
-                            124,
-                            Report {
-                                human: output.clone(),
-                                json: json!({"pane": pane_id, "output": output, "timed_out": true}),
-                            },
-                        ));
-                    }
-                    Err(error) => return Err(error.into()),
-                };
-                match message.event.unwrap() {
-                    execute_command_response::Event::Size(value) => size = value,
-                    execute_command_response::Event::Output(bytes) => {
-                        if let Some(last) = segments
-                            .last_mut()
-                            .filter(|last: &&mut CaptureSegment| last.size == size)
-                        {
-                            last.bytes.extend(bytes);
-                        } else {
-                            segments.push(CaptureSegment {
-                                size: size.clone(),
-                                bytes,
-                            });
+            let read = async {
+                let mut stream = client
+                    .rpc
+                    .execute_command(ExecuteCommandRequest {
+                        pane_id: Some(pane_id.clone()),
+                        command: Some(args.cmd.join(" ")),
+                    })
+                    .await?
+                    .into_inner();
+                let mut size = terminal_size();
+                loop {
+                    let message = stream.message().await?.ok_or_else(|| {
+                        tonic::Status::unavailable("execution stream ended without a result")
+                    })?;
+                    match message.event.unwrap() {
+                        execute_command_response::Event::Size(value) => size = value,
+                        execute_command_response::Event::Output(bytes) => {
+                            if let Some(last) = segments
+                                .last_mut()
+                                .filter(|last: &&mut CaptureSegment| last.size == size)
+                            {
+                                last.bytes.extend(bytes);
+                            } else {
+                                segments.push(CaptureSegment {
+                                    size: size.clone(),
+                                    bytes,
+                                });
+                            }
+                        }
+                        execute_command_response::Event::Finished(result) => {
+                            return Ok::<_, tonic::Status>(result);
                         }
                     }
-                    execute_command_response::Event::Finished(result) => break result,
                 }
+            };
+            let result = match args.timeout {
+                Some(seconds) => tokio::time::timeout(Duration::from_secs(seconds), read)
+                    .await
+                    .unwrap_or_else(|_| Err(tonic::Status::deadline_exceeded("exec timed out"))),
+                None => read.await,
+            };
+            let result = match result {
+                Ok(result) => Some(result),
+                Err(error) if error.code() == tonic::Code::DeadlineExceeded => None,
+                Err(error) => return Err(error.into()),
             };
             let output = if args.raw {
                 String::from_utf8_lossy(
@@ -180,62 +183,47 @@ pub async fn execute(cli: Cli, context: &Context) -> Result<Outcome> {
                 )
                 .into_owned()
             } else {
-                crate::screen::render(&segments)
+                crate::screen::render(&segments)?
+            };
+            let (exit, json) = match result {
+                Some(result) => (
+                    if result.ran {
+                        result.exit_code.unwrap_or(1)
+                    } else {
+                        1
+                    },
+                    json!({"pane": pane_id, "output": output, "ran": result.ran, "exit": result.exit_code}),
+                ),
+                None => (
+                    124,
+                    json!({"pane": pane_id, "output": output, "timed_out": true}),
+                ),
             };
             Ok(Outcome::Exit(
-                if result.ran {
-                    result.exit_code.unwrap_or(1)
-                } else {
-                    1
-                },
+                exit,
                 Report {
-                    human: output.clone(),
-                    json: json!({"pane": pane_id, "output": output, "ran": result.ran, "exit": result.exit_code}),
+                    human: output,
+                    json,
                 },
             ))
         }
         Command::Capture(args) => {
             let id = address::pane(args.target.as_deref(), context)?;
-            let snapshot = tty7_client::terminal::capture(&mut client, id.clone()).await?;
-            let mut segments: Vec<CaptureSegment> = Vec::new();
-            let mut size = terminal_size();
-            for event in snapshot.events {
-                match event.event.unwrap() {
-                    terminal_replay_event::Event::Size(value) => size = value,
-                    terminal_replay_event::Event::Output(bytes) => {
-                        if let Some(last) = segments.last_mut().filter(|last| last.size == size) {
-                            last.bytes.extend(bytes);
-                        } else {
-                            segments.push(CaptureSegment {
-                                size: size.clone(),
-                                bytes,
-                            });
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            if !args.scrollback && segments.len() > 1 {
-                let mut modes = tty7_common::term_modes::TerminalModes::new();
-                for segment in segments.drain(..segments.len() - 1) {
-                    modes.feed(&segment.bytes);
-                }
-                if let Some(mut prefix) = modes.restore_bytes() {
-                    prefix.append(&mut segments[0].bytes);
-                    segments[0].bytes = prefix;
-                }
-            }
-            let mut output = if args.plain {
-                crate::screen::render(&segments)
+            let snapshot =
+                tty7_client::terminal::capture(&mut client, id.clone(), args.scrollback).await?;
+            let decoder = tty7_ghostty::SnapshotDecoder::new(std::io::Cursor::new(snapshot.data))?;
+            let mut terminal = if args.scrollback {
+                decoder.decode()?
             } else {
-                String::from_utf8_lossy(
-                    &segments
-                        .iter()
-                        .flat_map(|segment| segment.bytes.iter().copied())
-                        .collect::<Vec<_>>(),
-                )
-                .into_owned()
+                decoder.ready()?
             };
+            if !args.scrollback {
+                for _ in 0..snapshot.records {
+                    terminal.decode_next()?;
+                }
+            }
+            let output = crate::screen::format(&terminal, args.plain)?;
+            let mut output = String::from_utf8_lossy(output.as_ref()).into_owned();
             if let Some(tail) = args.tail {
                 let lines: Vec<_> = output.lines().collect();
                 output = lines[lines.len().saturating_sub(tail as usize)..].join("\n");
@@ -306,9 +294,11 @@ pub async fn execute(cli: Cli, context: &Context) -> Result<Outcome> {
                 }
                 client
                     .rpc
-                    .send_input(SendInputRequest {
+                    .send_key(SendKeyRequest {
                         pane_id: Some(id.clone()),
-                        data: key.bytes.clone(),
+                        key: key.key as i32,
+                        mods: u32::from(key.mods),
+                        text: key.text.clone(),
                     })
                     .await?;
                 previous = true;
@@ -413,22 +403,6 @@ pub async fn execute(cli: Cli, context: &Context) -> Result<Outcome> {
                 }
             }
         }
-        Command::Status | Command::Server(ServerCmd::Status) => {
-            let stats = client
-                .rpc
-                .get_server_stats(GetServerStatsRequest {})
-                .await?
-                .into_inner();
-            Ok(Outcome::Report(Report {
-                human: format!(
-                    "pid: {}\npanes: {}\nsocket: {}",
-                    stats.pid.unwrap(),
-                    stats.pane_count,
-                    stats.socket.as_deref().unwrap()
-                ),
-                json: serde_json::to_value(stats)?,
-            }))
-        }
         Command::Doctor => {
             let hooks = client
                 .rpc
@@ -460,7 +434,7 @@ pub async fn execute(cli: Cli, context: &Context) -> Result<Outcome> {
             Ok(Outcome::Report(Report {
                 human: format!(
                     "server: {}\nAPI: {}\n{}",
-                    info.build.as_deref().unwrap(),
+                    info.version.as_deref().unwrap(),
                     info.api_version.unwrap(),
                     crate::output::table(&["AGENT", "HOOK", "CONFIG"], &rows)
                 ),
@@ -494,7 +468,7 @@ pub async fn execute(cli: Cli, context: &Context) -> Result<Outcome> {
                         .collect::<Vec<_>>();
                     let ids = tabs
                         .iter()
-                        .flat_map(|tab| address::pane_ids(tab.layout.as_ref().unwrap()))
+                        .flat_map(|tab| tab.layout.as_ref().unwrap().pane_ids())
                         .collect::<Vec<_>>();
                     json!({"workspace": workspace, "tabs": tabs, "panes": state.panes.iter().filter(|pane| ids.contains(&pane.id.as_deref().unwrap())).collect::<Vec<_>>()})
                 }
@@ -658,11 +632,7 @@ pub async fn execute(cli: Cli, context: &Context) -> Result<Outcome> {
                             } as i32),
                             ratio: Some(args.ratio),
                             first: Some(false),
-                            start: Some(PaneStart {
-                                cwd: None,
-                                shell: None,
-                                size: Some(terminal_size()),
-                            }),
+                            start: None,
                         })
                         .await?
                         .into_inner(),
@@ -678,16 +648,15 @@ pub async fn execute(cli: Cli, context: &Context) -> Result<Outcome> {
                             .tab_ids
                             .iter()
                             .flat_map(|id| {
-                                address::pane_ids(
-                                    state
-                                        .tabs
-                                        .iter()
-                                        .find(|tab| tab.id.as_ref() == Some(id))
-                                        .unwrap()
-                                        .layout
-                                        .as_ref()
-                                        .unwrap(),
-                                )
+                                state
+                                    .tabs
+                                    .iter()
+                                    .find(|tab| tab.id.as_ref() == Some(id))
+                                    .unwrap()
+                                    .layout
+                                    .as_ref()
+                                    .unwrap()
+                                    .pane_ids()
                             })
                             .collect::<Vec<_>>();
                         json!(
@@ -705,7 +674,7 @@ pub async fn execute(cli: Cli, context: &Context) -> Result<Outcome> {
                         let assigned = state
                             .tabs
                             .iter()
-                            .flat_map(|tab| address::pane_ids(tab.layout.as_ref().unwrap()))
+                            .flat_map(|tab| tab.layout.as_ref().unwrap().pane_ids())
                             .collect::<Vec<_>>();
                         state
                             .panes

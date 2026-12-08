@@ -123,9 +123,6 @@ pub enum Command {
     #[command(about = "Stream server events, one per line (NDJSON with --json)")]
     Events,
 
-    #[command(about = "Server health at a glance (= tty7 server status)")]
-    Status,
-
     #[command(
         about = "Check this install: socket, dialect, config, versions, agent hooks, links, \
                  context"
@@ -590,9 +587,6 @@ pub enum MachineCmd {
 
 #[derive(Debug, Subcommand)]
 pub enum ServerCmd {
-    #[command(about = "Version, uptime, panes, links")]
-    Status,
-
     #[command(about = "Tail the server log")]
     Logs,
 }
@@ -655,10 +649,6 @@ mod tests {
         assert!(matches!(
             parse(&["tty7", "events"]).command,
             Some(Command::Events)
-        ));
-        assert!(matches!(
-            parse(&["tty7", "status"]).command,
-            Some(Command::Status)
         ));
         assert!(matches!(
             parse(&["tty7", "doctor"]).command,
@@ -753,7 +743,7 @@ mod tests {
         assert_eq!(args.first.as_deref(), Some("%42"));
         assert!(args.second.is_none());
         assert_eq!(args.keys.len(), 1);
-        assert_eq!(args.keys[0].bytes, vec![0x03]);
+        assert_eq!(args.keys[0], crate::keys::parse("C-c").unwrap());
 
         // A sequence keeps the order it was written in — that is the whole
         // point for a menu that has to be walked down and then confirmed.
@@ -871,17 +861,10 @@ mod tests {
             parse(&["tty7", "machine", "disconnect", "devbox"]).command,
             Some(Command::Machine(MachineCmd::Disconnect { machine })) if machine == "devbox"
         ));
-        for (verb, want) in [("status", ServerCmd::Status), ("logs", ServerCmd::Logs)] {
-            let cli = parse(&["tty7", "server", verb]);
-            let Some(Command::Server(got)) = cli.command else {
-                panic!("server {verb} did not parse");
-            };
-            assert_eq!(
-                std::mem::discriminant(&got),
-                std::mem::discriminant(&want),
-                "server {verb} parsed as the wrong verb"
-            );
-        }
+        assert!(matches!(
+            parse(&["tty7", "server", "logs"]).command,
+            Some(Command::Server(ServerCmd::Logs))
+        ));
         for verb in ["start", "stop", "restart"] {
             assert!(Cli::try_parse_from(["tty7", "server", verb]).is_err());
         }

@@ -27,10 +27,6 @@ impl LoopbackUrl {
     pub fn forwarded_url(&self, local_port: u16) -> String {
         format!("{}://127.0.0.1:{}{}", self.scheme, local_port, self.suffix)
     }
-
-    pub fn forward_host(&self) -> &'static str {
-        self.host.forward_host()
-    }
 }
 
 impl LoopbackHost {
@@ -42,7 +38,7 @@ impl LoopbackHost {
         }
     }
 
-    fn forward_host(self) -> &'static str {
+    pub(super) fn forward_host(self) -> &'static str {
         match self {
             LoopbackHost::Localhost => "localhost",
             LoopbackHost::Ipv4 => "127.0.0.1",
@@ -160,18 +156,21 @@ mod tests {
         assert_eq!(
             parse_loopback_url("http://127.0.0.1:8080")
                 .unwrap()
+                .host
                 .forward_host(),
             "127.0.0.1"
         );
         assert_eq!(
             parse_loopback_url("http://localhost:8080")
                 .unwrap()
+                .host
                 .forward_host(),
             "localhost"
         );
         assert_eq!(
             parse_loopback_url("http://[::1]:5173")
                 .unwrap()
+                .host
                 .forward_host(),
             "::1"
         );

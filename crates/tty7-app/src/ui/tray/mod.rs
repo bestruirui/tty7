@@ -1,4 +1,3 @@
-use crate::ui::agent_display::AgentDisplay as _;
 mod icon;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod native;
@@ -43,23 +42,13 @@ pub(crate) fn icon_is_up() -> bool {
     ICON_UP.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Actions that arrived before the dispatch loop existed, replayed by `init`.
-///
-/// A toast click can reach a process before it has a window: Windows launches
-/// tty7 over COM to deliver a click on a toast in notification history, and
-/// calls in as soon as the class object is registered — well before the first
-/// window, and with it this loop, is up. Bounded so a process whose loop never
-/// starts cannot grow it without limit; the oldest click is the one to lose.
+/// Actions awaiting the UI loop or a server snapshot containing their pane.
+/// Bounded because notification clicks can arrive before either is available.
 static PENDING: Mutex<std::collections::VecDeque<TrayAction>> =
     Mutex::new(std::collections::VecDeque::new());
 const MAX_PENDING: usize = 8;
 
 /// Hand `action` to the tray dispatch loop, or hold it until the loop starts.
-// Only the platform notification callbacks call this, and Linux has none.
-#[cfg_attr(
-    any(test, not(any(target_os = "macos", target_os = "windows"))),
-    allow(dead_code)
-)]
 pub(crate) fn send_or_queue(action: TrayAction) {
     // Checked under the SENDER lock, which `init` also holds while it drains
     // the queue, so an action can never land in the queue after the drain.
@@ -80,6 +69,7 @@ pub(crate) fn send_or_queue(action: TrayAction) {
 pub(crate) enum TrayAction {
     ShowWindow,
     RevealPane { leaf_id: u64 },
+    RevealSession { pane_id: uuid::Uuid },
     SetNotifyMode(NotifyMode),
     OpenSettings,
     CheckForUpdates,
@@ -102,7 +92,7 @@ pub(crate) struct AgentRow {
     pub status: AgentStatus,
     pub detail: String,
     /// When the agent entered `status`, by its daemon's clock.
-    pub since_ms: Option<u64>,
+    pub since_ms: u64,
     /// A finished turn whose result nobody has looked at yet.
     pub unread: bool,
     /// "waiting 3m" on a waiting row, already rendered: in whole minutes, so
@@ -119,9 +109,7 @@ pub(crate) struct AgentRow {
 /// just left it because looking at it marked its turn read) it starts over at
 /// the head, which is the most overdue row still left.
 ///
-/// `rows` come in window, tab and pane order. That order breaks ties, and a
-/// row with no `since_ms` (from a daemon that predates it) queues behind the
-/// stamped ones of its kind.
+/// Window, tab and pane order breaks ties.
 pub(crate) fn next_needing_attention(rows: &[AgentRow], current: Option<u64>) -> Option<u64> {
     let mut queue: Vec<&AgentRow> = rows
         .iter()
@@ -131,25 +119,13 @@ pub(crate) fn next_needing_attention(rows: &[AgentRow], current: Option<u64>) ->
             AgentStatus::Working | AgentStatus::Idle | AgentStatus::Unspecified => false,
         })
         .collect();
-    queue.sort_by_key(|r| {
-        (
-            r.status != AgentStatus::Waiting,
-            r.since_ms.is_none(),
-            r.since_ms,
-        )
-    });
+    queue.sort_by_key(|r| (r.status != AgentStatus::Waiting, r.since_ms));
     let at = current.and_then(|id| queue.iter().position(|r| r.leaf_id == id));
     let next = match at {
         Some(i) => queue.get(i + 1).or(queue.first()),
         None => queue.first(),
     };
     next.map(|r| r.leaf_id)
-}
-
-/// Reveal a pane in whichever window owns it, the way picking it from the
-/// tray menu does.
-pub(crate) fn reveal_pane(leaf_id: u64, cx: &mut App) {
-    dispatch(TrayAction::RevealPane { leaf_id }, cx);
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -305,7 +281,7 @@ mod tests {
                 agent: crate::ui::agent_display::CLIAgent::Claude,
                 status,
                 detail: "tty7 @ main".into(),
-                since_ms: None,
+                since_ms: 0,
                 unread: false,
                 waited: None,
             }],
@@ -313,7 +289,7 @@ mod tests {
         }
     }
 
-    fn row(leaf_id: u64, status: AgentStatus, since_ms: Option<u64>, unread: bool) -> AgentRow {
+    fn row(leaf_id: u64, status: AgentStatus, since_ms: u64, unread: bool) -> AgentRow {
         AgentRow {
             leaf_id,
             agent: crate::ui::agent_display::CLIAgent::Claude,
@@ -328,12 +304,12 @@ mod tests {
     #[test]
     fn the_longest_wait_comes_first_then_unread_results() {
         let rows = [
-            row(1, AgentStatus::Done, Some(10), true),
-            row(2, AgentStatus::Waiting, Some(500), false),
-            row(3, AgentStatus::Working, Some(1), false),
-            row(4, AgentStatus::Waiting, Some(100), false),
-            row(5, AgentStatus::Done, Some(5), false),
-            row(6, AgentStatus::Idle, None, false),
+            row(1, AgentStatus::Done, 10, true),
+            row(2, AgentStatus::Waiting, 500, false),
+            row(3, AgentStatus::Working, 1, false),
+            row(4, AgentStatus::Waiting, 100, false),
+            row(5, AgentStatus::Done, 5, false),
+            row(6, AgentStatus::Idle, 0, false),
         ];
         // From a pane outside the queue, or from nowhere: the oldest wait.
         assert_eq!(next_needing_attention(&rows, Some(3)), Some(4));
@@ -349,8 +325,8 @@ mod tests {
         // Revealing pane 1 marked its turn read, so it left the queue. The
         // next press starts again from the oldest wait rather than stalling.
         let rows = [
-            row(1, AgentStatus::Done, Some(10), false),
-            row(2, AgentStatus::Waiting, Some(500), false),
+            row(1, AgentStatus::Done, 10, false),
+            row(2, AgentStatus::Waiting, 500, false),
         ];
         assert_eq!(next_needing_attention(&rows, Some(1)), Some(2));
         // A queue of one stays where it is.
@@ -358,22 +334,10 @@ mod tests {
     }
 
     #[test]
-    fn an_unstamped_wait_queues_behind_stamped_ones_in_pane_order() {
-        let rows = [
-            row(7, AgentStatus::Waiting, None, false),
-            row(8, AgentStatus::Waiting, None, false),
-            row(9, AgentStatus::Waiting, Some(900), false),
-        ];
-        assert_eq!(next_needing_attention(&rows, None), Some(9));
-        assert_eq!(next_needing_attention(&rows, Some(9)), Some(7));
-        assert_eq!(next_needing_attention(&rows, Some(7)), Some(8));
-    }
-
-    #[test]
     fn nothing_to_attend_to_reveals_nothing() {
         let rows = [
-            row(1, AgentStatus::Working, Some(1), false),
-            row(2, AgentStatus::Done, Some(2), false),
+            row(1, AgentStatus::Working, 1, false),
+            row(2, AgentStatus::Done, 2, false),
         ];
         assert_eq!(next_needing_attention(&rows, None), None);
         assert_eq!(next_needing_attention(&[], Some(1)), None);
@@ -488,8 +452,79 @@ fn app_snapshot(cx: &mut App) -> TraySnapshot {
     }
 }
 
-fn dispatch(action: TrayAction, cx: &mut App) {
+pub(super) fn dispatch(action: TrayAction, cx: &mut App) {
+    use crate::core::session::{RemoteRef, WorkspaceStore};
+    use crate::ui::host_registry::HostRegistry;
     use crate::ui::windows::WindowRegistry;
+
+    if let TrayAction::RevealSession { pane_id } = action {
+        let mut workspace = WindowRegistry::open_windows(cx)
+            .into_iter()
+            .find_map(|(id, app)| {
+                let app = app.upgrade()?;
+                app.read(cx)
+                    .tabs
+                    .iter()
+                    .flat_map(|tab| tab.pane.leaves())
+                    .any(|leaf| leaf.pane_id(cx) == pane_id)
+                    .then_some(id)
+            });
+        if workspace.is_none() {
+            let pane = pane_id.to_string();
+            let location = HostRegistry::ids(cx).into_iter().find_map(|id| {
+                let host = HostRegistry::lookup(cx, id)?;
+                let state = host.state.read().unwrap();
+                let tab = state.tabs.iter().find(|tab| {
+                    tab.layout
+                        .as_ref()
+                        .unwrap()
+                        .pane_ids()
+                        .contains(&pane.as_str())
+                })?;
+                let workspace = state
+                    .workspaces
+                    .iter()
+                    .find(|workspace| workspace.tab_ids.contains(tab.id.as_ref().unwrap()))?;
+                Some((
+                    id,
+                    workspace
+                        .id
+                        .as_ref()
+                        .unwrap()
+                        .parse::<uuid::Uuid>()
+                        .unwrap(),
+                ))
+            });
+            if let Some((host, id)) = location {
+                workspace = if host.is_local() {
+                    Some(id)
+                } else {
+                    let target = WorkspaceStore::all(cx)
+                        .views
+                        .iter()
+                        .filter_map(|view| view.host.as_ref())
+                        .find(|remote| remote.target.host_id() == host)
+                        .map(|remote| remote.target.clone());
+                    target
+                        .map(|target| WorkspaceStore::claim_remote(cx, RemoteRef::new(target, id)))
+                };
+            }
+        }
+        if let Some(workspace) = workspace {
+            crate::ui::windows::open_at_ready(cx, Some(workspace), None, move |workspace, cx| {
+                if let Some(workspace) = workspace {
+                    deliver(action, workspace, cx);
+                }
+            });
+        } else if let Ok(mut pending) = PENDING.lock() {
+            // A restored remote connection may not have delivered its panes yet.
+            if pending.len() == MAX_PENDING {
+                pending.pop_front();
+            }
+            pending.push_back(action);
+        }
+        return;
+    }
 
     let target = match action {
         TrayAction::RevealPane { leaf_id } => WindowRegistry::open_windows(cx)
@@ -531,6 +566,20 @@ fn dispatch(action: TrayAction, cx: &mut App) {
         return;
     };
     deliver(action, workspace, cx);
+}
+
+pub(crate) fn retry_pending(cx: &mut App) {
+    if !SENDER.lock().is_ok_and(|sender| sender.is_some()) {
+        return;
+    }
+    let pending = PENDING
+        .lock()
+        .map(|mut pending| std::mem::take(&mut *pending));
+    if let Ok(pending) = pending {
+        for action in pending {
+            dispatch(action, cx);
+        }
+    }
 }
 
 /// Hand an action to the window that owns `workspace`.

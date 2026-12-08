@@ -90,7 +90,7 @@ pub fn install(role: &'static str) {
     if level == LevelFilter::Off {
         return;
     }
-    let Some(path) = log_path() else {
+    let Some(path) = crate::config::config_path("logs/tty7.log") else {
         return;
     };
     static LOGGER: OnceLock<FileLogger> = OnceLock::new();
@@ -292,10 +292,6 @@ fn duplicate_stderr() -> Option<std::fs::File> {
 #[cfg(not(any(unix, windows)))]
 pub fn capture_stderr() -> std::io::Result<()> {
     Ok(())
-}
-
-fn log_path() -> Option<PathBuf> {
-    crate::config::config_path("logs/tty7.log")
 }
 
 fn timestamp() -> String {

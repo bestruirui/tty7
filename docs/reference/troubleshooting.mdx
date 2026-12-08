@@ -9,9 +9,8 @@ description: "The things that go wrong, and what they actually mean."
 tty7 doctor
 ```
 
-One table: whether the server is reachable, whether its wire dialect matches
-your binary, the three environment variables, pid/uptime/panes, and how many
-machine links exist. Most of what follows is a specific answer this gives you.
+The report shows the server version and API version, then lists the status and
+configuration path of each agent hook.
 
 ## `tty7: command not found`
 
@@ -92,18 +91,6 @@ process in every pane**. There is no hurry — do it when your panes are idle.
 `tty7 -m <machine>` never dials a fresh connection by design — it uses a link
 the local server already holds. Connect from the GUI first.
 
-## <kbd>⇥</kbd> or <kbd>⌃ R</kbd> is not doing what I expect
-
-Both are switches, and turning one off hands the key straight back to your
-shell:
-
-- **Settings → Terminal → Prompt & command history → Tab completion**
-- **Settings → Terminal → Prompt & command history → Command history search**
-
-If they do nothing at all in a particular pane, the shell there probably has no
-[shell integration](/reference/shell-integration) — elvish, xonsh and friends
-run fine but do not get the prompt layer.
-
 ## The directory stopped following my shell
 
 The Files panel, new splits, and the sidebar's repo grouping all follow the
@@ -165,7 +152,7 @@ Two other reasons a pane never reports its directory:
 - **The shell is not one tty7 integrates.** It injects into zsh, bash, fish,
   PowerShell and nushell locally, and into zsh, bash and fish over SSH — a
   remote host whose `$SHELL` is anything else gets no bootstrap, silently.
-- **You gave the shell your own arguments** in `shell` or a `custom_shells`
+- **You gave the shell your own arguments** in `shell` or a `customShells`
   entry, which turns the injection off by design.
 
 Where tty7 can see the pane's processes it falls back to reading the
@@ -200,8 +187,8 @@ If the file cannot be parsed, tty7 starts on defaults and keeps your original at
 `app.json.corrupt` — check for that file. Otherwise:
 
 - An out-of-range number is **clamped**, not applied literally.
-- An unrecognised enum value falls back to the default with a log line.
-- `scrollback_limit` applies to **new** panes only.
+- Unknown settings and invalid enum values cause `app.json` to be rejected. Correct them and restart.
+- Scrollback is set by `terminal.maxScrollbackLines` in `server.json`.
 - An unknown action name in `keybindings` is skipped with a warning.
 
 ## Selecting text inside vim / less selects the app's own thing
@@ -209,20 +196,13 @@ If the file cannot be parsed, tty7 starts on defaults and keeps your original at
 Hold <kbd>⇧</kbd> while dragging to keep the gesture local, or turn off
 **Settings → Keyboard & Mouse → Mouse → Report mouse to apps**.
 
-## `tty7 capture … | head -1` printed a Rust panic
-
-An old build's behaviour when the reader hangs up. The data you asked for still
-arrived. On such a build, redirect to a file and slice the file instead of
-piping into `head`. Current builds exit `141` on Unix, which is exactly what
-`cat` does.
-
 ## Still stuck
 
 <CardGroup cols={2}>
   <Card title="Discord" icon="discord" href="https://discord.gg/s3dethqz2V">
     Ask — someone has probably hit it.
   </Card>
-  <Card title="Report an issue" icon="github" href="https://github.com/l0ng-ai/tty7/issues/new">
+  <Card title="Report an issue" icon="github" href="https://github.com/bestruirui/tty7/issues/new">
     Include `tty7 doctor` output and your platform.
   </Card>
 </CardGroup>

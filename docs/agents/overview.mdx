@@ -15,14 +15,13 @@ need, and what changed.
 
 ## Which agents
 
-Twenty-eight CLIs are recognised on sight, by the command running in the pane:
+Twenty-three CLIs are recognised on sight, by the command running in the pane:
 
 | Agent | Command |
 |---|---|
 | Claude Code | `claude`, `claude-code` |
 | Codex | `codex`, `codex-cli` |
 | TraeCode | `traecli`, `traex` |
-| Gemini | `gemini`, `gemini-cli` |
 | Copilot | `copilot` |
 | Cursor | `cursor-agent` |
 | Amp | `amp` |
@@ -40,13 +39,9 @@ Twenty-eight CLIs are recognised on sight, by the command running in the pane:
 | Auggie | `auggie` |
 | Hermes | `hermes` |
 | Vibe | `vibe`, `vibe-acp` |
-| Antigravity | `agy`, `antigravity` |
+| Antigravity | `agy`, `antigravity-cli` |
 | Pi | `pi` |
 | Oh My Pi | `omp` |
-| Prime Agent | `prime-agent` |
-| Empryo | `empryo` |
-| Muse Code | `muse`, `muse-bin-<version>` |
-| jcode | `jcode` |
 
 Detection sees through the usual disguises: a full path, a `.cmd` or `.exe` on
 Windows, leading environment assignments, and an interpreter in front
@@ -59,7 +54,7 @@ If you launch agents through a wrapper script, map its name to an agent in
 
 ```json
 {
-  "agent_commands": {
+  "agentCommands": {
     "cc": "claude",
     "work": "codex"
   }
@@ -67,9 +62,9 @@ If you launch agents through a wrapper script, map its name to an agent in
 ```
 
 The key is your command's name; the value is one of the slugs above (`claude`,
-`codex`, `traecli`, `gemini`, `aider`, `amp`, `opencode`, `copilot`, `cursor`, `goose`,
+`codex`, `traecli`, `aider`, `amp`, `opencode`, `copilot`, `cursor`, `goose`,
 `droid`, `pi`, `auggie`, `hermes`, `vibe`, `antigravity`, `grok`, `qwen`,
-`omp`, `kimi`, `qodercli`, `qoderclicn`, `crush`, `codebuddy`, `empryo`, `prime-agent`, `muse`, `jcode`).
+`omp`, `kimi`, `qodercli`, `qoderclicn`, `crush`, `codebuddy`).
 
 ## Quick launch
 
@@ -87,11 +82,11 @@ exactly as if you had typed it — and quitting it leaves you at the prompt. Eac
 `Agent: …` command is bindable too, as `LaunchAgent:<slug>`.
 
 By default an agent launches as its bare binary (`claude`, `codex`,
-`cursor-agent`, …). Give it a command line of its own with `agent_launch`:
+`cursor-agent`, …). Give it a command line of its own with `agentLaunch` in `server.json`:
 
 ```json
 {
-  "agent_launch": {
+  "agentLaunch": {
     "claude": "claude --dangerously-skip-permissions",
     "codex": "cx --profile work"
   }
@@ -99,9 +94,9 @@ By default an agent launches as its bare binary (`claude`, `codex`,
 ```
 
 A wrapper named there (`cx` above) is recognised as that agent without an
-`agent_commands` entry. To keep the flags a running agent was started with,
+`agentCommands` entry. To keep the flags a running agent was started with,
 right-click its pane and choose **Set Current Launch Args as Default**; tty7
-writes them into `agent_launch`, minus the session they resumed and any prompt.
+writes them into `agentLaunch`, minus the session they resumed and any prompt.
 
 The GUI asks the current machine's server which agents are installed. Wrapper
 commands and launch defaults come from that server's `server.json`.

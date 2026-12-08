@@ -39,9 +39,20 @@ pub fn on_state(cx: &mut App, host_id: HostId, full: bool) {
         .filter(|pane| old_panes.get(pane.id.as_deref().unwrap()).copied() != Some(*pane))
         .map(|pane| (pane.id.as_deref().unwrap(), pane))
         .collect();
-    let config_changed = before
+    let settings_changed = before
         .as_ref()
-        .is_none_or(|before| before.config != state.config);
+        .is_none_or(|before| before.settings != state.settings);
+    let inventory_changed = before.as_ref().is_none_or(|previous| {
+        previous.server_instance_id != state.server_instance_id
+            || match (&previous.settings, &state.settings) {
+                (Some(old), Some(new)) => {
+                    old.shell != new.shell
+                        || old.custom_shells != new.custom_shells
+                        || old.agent_launch != new.agent_launch
+                }
+                _ => settings_changed,
+            }
+    });
     let access_changed = before
         .as_ref()
         .is_none_or(|before| before.access != state.access);
@@ -76,22 +87,20 @@ pub fn on_state(cx: &mut App, host_id: HostId, full: bool) {
             });
         let _ = window.update(cx, |_, window, cx| {
             let _ = weak.update(cx, |app, cx| {
+                if owns_host && inventory_changed {
+                    app.refresh_shells(cx);
+                }
                 if owns_host && (layout_changed || app.creation_revision.is_some()) {
                     app.apply_server_state(&state, &target, window, cx);
                 } else {
                     if owns_host && !app.creating_terminal {
-                        if config_changed {
-                            app.server_config = state.config.clone();
+                        if settings_changed {
+                            app.server_config = state.settings.clone();
                             cx.notify();
                         }
                         for tab in &mut app.tabs {
-                            if let Some(data) =
-                                changed_tabs.get(tab.tree_id.get().to_string().as_str())
-                            {
-                                tab.name = data.name.clone();
-                                tab.group
-                                    .set(data.group_id.as_ref().map(|id| id.parse().unwrap()));
-                                *tab.auto_group.borrow_mut() = data.auto_group.clone();
+                            if let Some(data) = changed_tabs.get(tab.data.id.as_deref().unwrap()) {
+                                tab.data = (**data).clone();
                                 cx.notify();
                             }
                         }
@@ -121,17 +130,7 @@ pub fn on_state(cx: &mut App, host_id: HostId, full: bool) {
             });
         });
     }
-}
-
-pub fn pane_ids(layout: &PaneLayout) -> Vec<uuid::Uuid> {
-    match layout.node.as_ref().unwrap() {
-        pane_layout::Node::PaneId(id) => vec![uuid::Uuid::parse_str(id).unwrap()],
-        pane_layout::Node::Split(split) => {
-            let mut ids = pane_ids(split.a.as_ref().unwrap());
-            ids.extend(pane_ids(split.b.as_ref().unwrap()));
-            ids
-        }
-    }
+    crate::ui::tray::retry_pending(cx);
 }
 
 impl Tty7App {
@@ -145,18 +144,15 @@ impl Tty7App {
         if self.creating_terminal {
             return;
         }
-        if let Some((server, revision)) = &self.creation_revision {
-            if state.revision < *revision
-                && crate::ui::host_registry::HostRegistry::lookup(cx, self.spawn_host(cx))
-                    .is_some_and(|host| host.info.instance.as_ref() == Some(server))
-            {
+        if let Some((instance, revision)) = &self.creation_revision {
+            if instance == &state.server_instance_id && state.revision < *revision {
                 return;
             }
             self.creation_revision = None;
         }
-        self.server_config = state.config.clone();
+        self.server_config = state.settings.clone();
         if let Some(access) = &state.access {
-            self.mobile_state_changed(self.spawn_host(cx), access, cx);
+            self.mobile_state_changed(WorkspaceStore::host_of(cx, self.workspace), access, cx);
         }
         let Some(workspace) = state
             .workspaces
@@ -169,16 +165,19 @@ impl Tty7App {
             cx.notify();
             return;
         };
-        let selected = self.tabs.get(self.active).map(|tab| tab.tree_id.get());
+        let selected = self
+            .tabs
+            .get(self.active)
+            .and_then(|tab| tab.data.id.clone());
         let mut existing = std::collections::HashMap::new();
         for tab in &self.tabs {
             for slot in tab.pane.leaves() {
-                existing.insert(slot.pane_id(cx).unwrap(), slot);
+                existing.insert(slot.pane_id(cx), slot);
             }
         }
         let mut previous: std::collections::HashMap<_, _> = std::mem::take(&mut self.tabs)
             .into_iter()
-            .map(|tab| (tab.tree_id.get().to_string(), tab))
+            .map(|tab| (tab.data.id.clone().unwrap(), tab))
             .collect();
         let mut tabs = Vec::new();
         for id in &workspace.tab_ids {
@@ -199,16 +198,16 @@ impl Tty7App {
                 window,
                 cx,
             );
-            tab.tree_id.set(id.parse().unwrap());
-            tab.name = data.name.clone();
-            tab.group
-                .set(data.group_id.as_ref().map(|id| id.parse().unwrap()));
-            *tab.auto_group.borrow_mut() = data.auto_group.clone();
+            tab.data = data.clone();
             tabs.push(tab);
         }
         self.tabs = tabs;
         self.active = selected
-            .and_then(|id| self.tabs.iter().position(|tab| tab.tree_id.get() == id))
+            .and_then(|id| {
+                self.tabs
+                    .iter()
+                    .position(|tab| tab.data.id.as_ref() == Some(&id))
+            })
             .unwrap_or(0);
         self.sidebar_groups = workspace.groups.clone().unwrap();
         for tab in &self.tabs {
@@ -226,11 +225,18 @@ impl Tty7App {
                 }
             }
         }
+        if let Some(pane_id) = self.pending_pane {
+            self.handle_tray_action(
+                crate::ui::tray::TrayAction::RevealSession { pane_id },
+                window,
+                cx,
+            );
+        }
         cx.notify();
     }
 
     pub(crate) fn save_split_ratios(&self, cx: &mut gpui::Context<Self>) {
-        let host = self.spawn_host(cx);
+        let host = WorkspaceStore::host_of(cx, self.workspace);
         let Some(client) = control_for(cx, host) else {
             return;
         };
@@ -239,7 +245,7 @@ impl Tty7App {
         };
         let mut requests = Vec::new();
         for tab in &self.tabs {
-            let id = tab.tree_id.get().to_string();
+            let id = tab.data.id.clone().unwrap();
             let Some(server) = state.tabs.iter().find(|tab| tab.id.as_ref() == Some(&id)) else {
                 continue;
             };
@@ -299,7 +305,7 @@ impl Tty7App {
                         .unwrap()
                         .clone();
                     crate::ui::app::attach_terminal(
-                        self.window_workspace(cx),
+                        crate::ui::remote_workspace::pane_workspace_for(cx, self.workspace),
                         self.workspace,
                         self.font_size,
                         pane,
@@ -396,9 +402,6 @@ pub fn rename_workspace(cx: &mut App, workspace: WorkspaceId, name: Option<Strin
     }
 }
 
-pub fn resync_after_local_daemon_change(cx: &mut App) {
-    crate::ui::local_link::LocalLink::invalidate(cx);
-}
 pub fn workspace_is_disposable(cx: &App, workspace: WorkspaceId) -> bool {
     crate::ui::machine_mirror::MachineMirrors::machine(cx, WorkspaceStore::host_of(cx, workspace))
         .is_some_and(|state| {

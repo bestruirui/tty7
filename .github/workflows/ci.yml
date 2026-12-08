@@ -46,7 +46,7 @@ jobs:
   # Docs-only PRs skip the Rust jobs: no markdown or docs/ file is compiled in.
   # Workflow-level `paths-ignore` would leave the required checks pending
   # forever, and a matrix job skipped by a job-level `if` reports under an
-  # unexpanded name, so `build` runs and skips its steps instead.
+  # unexpanded name, so the matrix jobs run and skip their steps instead.
   changes:
     name: changes
     runs-on: ubuntu-latest
@@ -103,21 +103,33 @@ jobs:
         if: needs.changes.outputs.code == 'true'
         uses: actions/checkout@v5
 
+      - name: Get Linux runner image version
+        id: apt
+        if: needs.changes.outputs.code == 'true' && runner.os == 'Linux'
+        run: echo "version=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+
       # gpui's Linux backends need the x11/wayland/xkb/font dev packages at
       # build time (build scripts resolve them via pkg-config). Same set the
       # README documents for building from source on Linux.
       - name: Install Linux system dependencies
         if: needs.changes.outputs.code == 'true' && runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y pkg-config cmake clang libxkbcommon-dev \
-            libxkbcommon-x11-dev libfontconfig1-dev libfreetype6-dev \
+        uses: awalsh128/cache-apt-pkgs-action@v2.0.4
+        with:
+          packages: >-
+            pkg-config cmake clang libxkbcommon-dev
+            libxkbcommon-x11-dev libfontconfig1-dev libfreetype6-dev
             libwayland-dev libx11-dev libxcb1-dev libzstd-dev libssl-dev
+          version: ${{ steps.apt.outputs.version }}
 
       - uses: dtolnay/rust-toolchain@stable
         if: needs.changes.outputs.code == 'true'
         with:
           targets: ${{ matrix.target }}
+
+      - uses: mlugg/setup-zig@v2
+        if: needs.changes.outputs.code == 'true'
+        with:
+          version: 0.17.0
 
       # Saved only from main (and manual runs): a cache saved on a PR ref is
       # readable by that ref alone, while main's is readable by every branch,
@@ -128,17 +140,17 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
           cache-on-failure: true
 
-      # Tests include the desktop libraries and updater; mobile has its own workflow.
+      # Tests include the desktop libraries; mobile has separate build jobs.
       # --locked makes a stale Cargo.lock fail instead of updating it in CI.
       - name: Test
         if: needs.changes.outputs.code == 'true'
         timeout-minutes: 40
-        run: cargo test --locked --workspace --exclude tty7-mobile --features tty7-app/updater --config "${{ env.DENY_WARNINGS }}" --target ${{ matrix.target }}
+        run: cargo test --locked --workspace --exclude tty7-mobile --config "${{ env.DENY_WARNINGS }}" --target ${{ matrix.target }}
 
       - name: Build
         if: needs.changes.outputs.code == 'true'
         timeout-minutes: 30
-        run: cargo build --locked --features tty7-app/updater --config "${{ env.DENY_WARNINGS }}" --target ${{ matrix.target }}
+        run: cargo build --locked --config "${{ env.DENY_WARNINGS }}" --target ${{ matrix.target }}
 
       # The runner has the VC++ redistributable installed, so tests cannot catch
       # an accidental dynamic CRT dependency in binaries shipped to other PCs.
@@ -151,48 +163,234 @@ jobs:
             "target/${{ matrix.target }}/debug/tty7.exe" `
             "target/${{ matrix.target }}/debug/tty7-server.exe"
 
-      # Zig supplies the musl sysroot and C cross-compiler for both architectures.
-      - name: Install musl targets and Zig
-        if: needs.changes.outputs.code == 'true' && runner.os == 'Linux'
+      - name: Archive desktop binaries
+        if: needs.changes.outputs.code == 'true'
+        shell: python
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
-          rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
-          python3 -m venv .zig-venv
-          .zig-venv/bin/python -m pip install ziglang==0.16.0
-          echo "CARGO_ZIGBUILD_PYTHON_PATH=$GITHUB_WORKSPACE/.zig-venv/bin/python" >> "$GITHUB_ENV"
+          import os
+          import pathlib
+          import zipfile
+          target = os.environ["TARGET"]
+          suffix = ".exe" if os.name == "nt" else ""
+          pathlib.Path("dist").mkdir(exist_ok=True)
+          with zipfile.ZipFile(f"dist/tty7-{target}.zip", "w", zipfile.ZIP_DEFLATED) as archive:
+              for name in ["tty7-app", "tty7-server", "tty7"]:
+                  binary = pathlib.Path("target", target, "debug", name + suffix)
+                  archive.write(binary, binary.name)
+
+      - uses: actions/upload-artifact@v7
+        if: needs.changes.outputs.code == 'true'
+        with:
+          path: dist/*.zip
+          archive: false
+          if-no-files-found: error
+
+  mobile:
+    name: ${{ matrix.platform }}-arm64
+    needs: changes
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: android
+            runner: ubuntu-latest
+            target: aarch64-linux-android
+          - platform: ios
+            runner: macos-26
+            target: aarch64-apple-ios
+    steps:
+      - uses: actions/checkout@v5
+        if: needs.changes.outputs.code == 'true'
+
+      - name: Set mobile version
+        if: needs.changes.outputs.code == 'true'
+        shell: python
+        run: |
+          import json
+          import pathlib
+          import tomllib
+          version = tomllib.loads(pathlib.Path("Cargo.toml").read_text())["workspace"]["package"]["version"]
+          path = pathlib.Path("crates/tty7-mobile/src-tauri/tauri.conf.json")
+          config = json.loads(path.read_text())
+          config["version"] = version
+          path.write_text(json.dumps(config, indent=2) + "\n")
+
+      - uses: actions/setup-java@v4
+        if: needs.changes.outputs.code == 'true' && matrix.platform == 'android'
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - uses: actions/setup-node@v4
+        if: needs.changes.outputs.code == 'true'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: crates/tty7-mobile/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: needs.changes.outputs.code == 'true'
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: mlugg/setup-zig@v2
+        if: needs.changes.outputs.code == 'true'
+        with:
+          version: 0.17.0
+
+      - uses: Swatinem/rust-cache@v2
+        if: needs.changes.outputs.code == 'true'
+        with:
+          key: mobile-${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
+          cache-on-failure: true
+
+      - name: Install Android NDK
+        if: needs.changes.outputs.code == 'true' && matrix.platform == 'android'
+        run: |
+          set -euo pipefail
+          (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;28.2.13676358" > /dev/null
+          echo "NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
+      - name: Install frontend dependencies
+        if: needs.changes.outputs.code == 'true'
+        working-directory: crates/tty7-mobile
+        run: npm ci
+
+      - name: Build Android APK
+        if: needs.changes.outputs.code == 'true' && matrix.platform == 'android'
+        working-directory: crates/tty7-mobile
+        shell: python
+        run: |
+          import pathlib
+          import shutil
+          import subprocess
+          import time
+          for attempt in range(3):
+              rate_limited = False
+              with subprocess.Popen(["npx", "tauri", "android", "build", "--debug", "--apk", "--target", "aarch64"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as build:
+                  for line in build.stdout:
+                      print(line, end="", flush=True)
+                      rate_limited |= "Received status code 429 from server: Too Many Requests" in line
+                  status = build.wait()
+              if status == 0:
+                  break
+              if not rate_limited or attempt == 2:
+                  raise SystemExit(status)
+              print(f"Maven Central rate limit; retrying in {60 * (attempt + 1)} seconds", flush=True)
+              time.sleep(60 * (attempt + 1))
+          pathlib.Path("../../dist").mkdir(exist_ok=True)
+          shutil.copyfile("src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk", "../../dist/tty7-android-arm64-debug.apk")
+
+      - name: Build unsigned iOS IPA
+        if: needs.changes.outputs.code == 'true' && matrix.platform == 'ios'
+        working-directory: crates/tty7-mobile
+        run: |
+          npx tauri ios init --ci
+          printf '\nsettings:\n  OTHER_LDFLAGS: "$(inherited) -lresolv"\n' >> src-tauri/gen/apple/project.yml
+          xcodegen generate --spec src-tauri/gen/apple/project.yml
+          cp src-tauri/icons/ios/*.png src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset/
+          npx tauri ios build --no-sign --target aarch64
+          mkdir -p ../../dist
+          cp src-tauri/gen/apple/build/arm64/tty7.ipa ../../dist/tty7-ios-arm64-unsigned.ipa
+
+      - uses: actions/upload-artifact@v7
+        if: needs.changes.outputs.code == 'true'
+        with:
+          path: dist/*
+          archive: false
+          if-no-files-found: error
+
+  server:
+    name: server (${{ matrix.target }})
+    needs: changes
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+          - runner: macos-latest
+            target: aarch64-apple-darwin
+            label: arm64
+          - runner: macos-latest
+            target: x86_64-apple-darwin
+            label: x86_64
+    steps:
+      - uses: actions/checkout@v5
+        if: needs.changes.outputs.code == 'true'
+
+      - name: Get Linux runner image version
+        id: apt
+        if: needs.changes.outputs.code == 'true' && runner.os == 'Linux'
+        run: echo "version=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+
+      - name: Install Linux build dependencies
+        if: needs.changes.outputs.code == 'true' && runner.os == 'Linux'
+        uses: awalsh128/cache-apt-pkgs-action@v2.0.4
+        with:
+          packages: pkg-config cmake clang
+          version: ${{ steps.apt.outputs.version }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: needs.changes.outputs.code == 'true'
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: mlugg/setup-zig@v2
+        if: needs.changes.outputs.code == 'true'
+        with:
+          version: 0.17.0
 
       - uses: taiki-e/install-action@v2
         if: needs.changes.outputs.code == 'true' && runner.os == 'Linux'
         with:
           tool: cargo-zigbuild
 
-      - name: Build and verify static servers
+      - uses: Swatinem/rust-cache@v2
+        if: needs.changes.outputs.code == 'true'
+        with:
+          key: server-${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
+          cache-on-failure: true
+
+      - name: Build and verify static server
         if: needs.changes.outputs.code == 'true' && runner.os == 'Linux'
         timeout-minutes: 90
-        shell: bash
         env:
           RUSTFLAGS: -D warnings -C strip=symbols
         run: |
-          for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
-            cargo zigbuild --release --locked -p tty7-server --no-default-features --target "$target"
-            bash .github/scripts/assert-static.sh "target/$target/release/tty7-server"
-          done
+          cargo zigbuild --release --locked -p tty7-server --no-default-features --target ${{ matrix.target }}
+          bash .github/scripts/assert-static.sh target/${{ matrix.target }}/release/tty7-server
 
-      - name: Install macOS Intel target
-        if: needs.changes.outputs.code == 'true' && runner.os == 'macOS'
-        run: rustup target add x86_64-apple-darwin
-
-      # Remote servers keep release-mode linking and signature checks for both
-      # architectures on the same runner used by the desktop build.
-      - name: Build and verify macOS servers
+      - name: Build and verify macOS server
         if: needs.changes.outputs.code == 'true' && runner.os == 'macOS'
         timeout-minutes: 90
-        shell: bash
         env:
           RUSTFLAGS: -D warnings -C strip=symbols
         run: |
-          for arch in aarch64 x86_64; do
-            cargo build --release --locked -p tty7-server --no-default-features --target "$arch-apple-darwin"
-            codesign --force --sign - "target/$arch-apple-darwin/release/tty7-server"
-            bash .github/scripts/assert-macho.sh \
-              "target/$arch-apple-darwin/release/tty7-server" "${arch/aarch64/arm64}"
-          done
+          cargo build --release --locked -p tty7-server --no-default-features --target ${{ matrix.target }}
+          codesign --force --sign - target/${{ matrix.target }}/release/tty7-server
+          bash .github/scripts/assert-macho.sh target/${{ matrix.target }}/release/tty7-server ${{ matrix.label }}
+
+      - name: Name server binary
+        if: needs.changes.outputs.code == 'true'
+        run: |
+          mkdir -p dist
+          cp target/${{ matrix.target }}/release/tty7-server dist/tty7-server-${{ matrix.target }}
+
+      - uses: actions/upload-artifact@v7
+        if: needs.changes.outputs.code == 'true'
+        with:
+          path: dist/tty7-server-${{ matrix.target }}
+          archive: false
+          if-no-files-found: error

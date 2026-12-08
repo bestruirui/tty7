@@ -19,9 +19,12 @@ if [ ! -f "$BIN" ]; then
 fi
 
 echo "--- file ---"
-file "$BIN"
+file_info=$(LC_ALL=C file "$BIN")
+echo "$file_info"
+program_headers=$(LC_ALL=C readelf -lW "$BIN")
 echo "--- readelf -d ---"
-readelf -d "$BIN" || true
+dynamic_section=$(LC_ALL=C readelf -dW "$BIN")
+echo "$dynamic_section"
 
 fail=0
 
@@ -29,7 +32,7 @@ fail=0
 # linked" for a position-independent one. Rust's musl targets have shipped both
 # shapes depending on toolchain version, and both are equally self-contained, so
 # accept either — but nothing else.
-if ! file "$BIN" | grep -Eq 'statically linked|static-pie linked'; then
+if [[ "$file_info" != *"statically linked"* && "$file_info" != *"static-pie linked"* ]]; then
   echo "::error::$BIN is not statically linked (D10 requires a self-contained binary)"
   fail=1
 fi
@@ -37,13 +40,13 @@ fi
 # The decisive check: a static binary has no PT_INTERP segment, i.e. no
 # request for /lib/ld-musl-*.so or ld-linux-*.so. This catches the case `file`
 # alone would not, where a dynamic loader is still required.
-if readelf -l "$BIN" | grep -q 'Requesting program interpreter'; then
+if [[ "$program_headers" =~ [[:space:]]INTERP[[:space:]] ]]; then
   echo "::error::$BIN requires a dynamic loader (PT_INTERP present) — not a static build"
   fail=1
 fi
 
 # Belt and braces: no DT_NEEDED entries, i.e. no shared libraries to resolve.
-if readelf -d "$BIN" 2>/dev/null | grep -q 'NEEDED'; then
+if [[ "$dynamic_section" == *"(NEEDED)"* ]]; then
   echo "::error::$BIN has shared-library dependencies (DT_NEEDED) — not a static build"
   fail=1
 fi

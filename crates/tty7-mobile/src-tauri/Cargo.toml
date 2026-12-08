@@ -1,6 +1,6 @@
 [package]
 name = "tty7-mobile"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 description = "tty7 on a phone: watch and drive your desktop's panes and agents from anywhere"
 license = "Apache-2.0"

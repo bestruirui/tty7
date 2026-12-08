@@ -1,7 +1,7 @@
 //! Integrations: the agent hooks that put each agent's live status in the
 //! sidebar, per machine, and the `tty7` command on PATH.
 
-use crate::ui::agent_display::AgentDisplay as _;
+use crate::ui::agent_display;
 use tty7_client::v1::{AgentKind as HookAgent, HookStatus as HooksState};
 
 use super::kit::{self, BtnKind, Tk, fs};
@@ -19,7 +19,7 @@ impl Tty7App {
     pub(crate) fn render_command_line_rows(&self, cx: &mut Context<Self>) -> AnyElement {
         let on = cx.global::<Config>().install_cli_on_path;
         let control = self.settings_switch("install-cli-on-path", on, cx, |this, on, _, cx| {
-            this.set_install_cli_on_path(on, cx)
+            this.update_config(cx, |cfg| cfg.install_cli_on_path = on)
         });
         self.settings_group(
             Some(t(L10nKey::SettingsCommandLine)),
@@ -38,7 +38,7 @@ impl Tty7App {
 
     fn render_agent_hooks_group(&self, cx: &mut Context<Self>) -> AnyElement {
         let tk = Tk::of(cx);
-        let Some(s) = self.active_settings() else {
+        let Some(s) = self.settings.as_ref() else {
             return div().into_any_element();
         };
         let view = s.agent_hooks_states.clone();
@@ -88,7 +88,7 @@ impl Tty7App {
                     },
                 ),
                 on_pick: std::rc::Rc::new(move |this, _w, cx| {
-                    if let Some(s) = this.active_settings_mut() {
+                    if let Some(s) = this.settings.as_mut() {
                         s.agent_touched.clear();
                     }
                     this.select_agent_hooks_host(host, cx)
@@ -101,15 +101,14 @@ impl Tty7App {
                 t_plural(L10nKey::SettingsOfflineMachines, offline, &[]).into(),
             ));
         }
-        let machine_icon = Icon::empty()
-            .path(if selected.is_local() {
-                "icons/settings/machine-local.svg"
-            } else {
-                "icons/settings/machine-remote.svg"
-            })
-            .size(px(12.))
-            .text_color(tk.k5)
-            .into_any_element();
+        let machine_icon = Icon::new(if selected.is_local() {
+            gpui::assets::IconName::Monitor
+        } else {
+            gpui::assets::IconName::Server
+        })
+        .size(px(12.))
+        .text_color(tk.k5)
+        .into_any_element();
         let machine = self.settings_dropdown(
             "agent-hooks-machine",
             current.clone(),
@@ -155,7 +154,7 @@ impl Tty7App {
                     .w(px(240.))
                     .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                         if ev.keystroke.key.as_str() == "escape" {
-                            let input = this.active_settings().map(|s| s.agent_query.clone());
+                            let input = this.settings.as_ref().map(|s| s.agent_query.clone());
                             if let Some(input) = input
                                 && !input.read(cx).value().is_empty()
                             {
@@ -302,7 +301,7 @@ impl Tty7App {
                                 )
                                 .on_click(cx.listener(
                                     |this, _, _w, cx| {
-                                        if let Some(s) = this.active_settings_mut() {
+                                        if let Some(s) = this.settings.as_mut() {
                                             s.agent_show_all = !s.agent_show_all;
                                             s.agent_touched.clear();
                                         }
@@ -358,14 +357,15 @@ impl Tty7App {
         let menu_id: SharedString = format!("agent-menu-{i}").into();
         let open = menu_open == Some(menu_id.as_ref());
         let local = self
-            .active_settings()
+            .settings
+            .as_ref()
             .is_some_and(|s| s.agent_hooks_host.is_local());
         let target = row.target.clone().unwrap();
         let menu = has_menu.then(|| {
             let mut entries = vec![MenuEntry::item(
                 t(L10nKey::SettingsReinstall),
                 false,
-                move |this, _w, cx| this.settings_install_agent_hooks(agent, cx),
+                move |this, _w, cx| this.run_agent_hooks_action(agent, true, cx),
             )];
             if local {
                 entries.push(MenuEntry::item(
@@ -373,9 +373,9 @@ impl Tty7App {
                     false,
                     move |_this, _w, cx| {
                         let path = crate::core::ssh::profile::expand_tilde(&target);
-                        cx.reveal_path(&crate::ui::path_display::native_separators(
-                            std::path::Path::new(&path),
-                        ));
+                        cx.reveal_path(&tty7_common::path::local_spelling(std::path::Path::new(
+                            &path,
+                        )));
                     },
                 ));
             }
@@ -386,7 +386,7 @@ impl Tty7App {
                 danger: true,
                 trailing: None,
                 on_pick: std::rc::Rc::new(move |this, _w, cx| {
-                    this.settings_uninstall_agent_hooks(agent, cx)
+                    this.run_agent_hooks_action(agent, false, cx)
                 }),
             });
             let toggle = menu_id.clone();
@@ -406,8 +406,7 @@ impl Tty7App {
                         .when(open, |d| d.bg(tk.k05))
                         .hover(move |s| s.bg(tk.k05))
                         .child(
-                            Icon::empty()
-                                .path("icons/settings/more.svg")
+                            Icon::new(IconName::Ellipsis)
                                 .size(px(12.))
                                 .text_color(tk.k5),
                         )
@@ -437,25 +436,13 @@ impl Tty7App {
                     .gap(px(12.))
                     .items_center()
                     .child(
-                        // The tab bar's agent disc: the brand field, the mark
-                        // on it, and a hairline where the field is the page.
                         div()
                             .size(px(20.))
                             .flex_shrink_0()
-                            .rounded_full()
-                            .bg(rgb(mark.accent_rgb()))
-                            .when(presets::needs_edge(mark.accent_rgb(), tk.page), |d| {
-                                d.shadow(vec![kit::ring(tk.k15, 0.5, false)])
-                            })
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(
-                                gpui::svg()
-                                    .path(mark.icon_path())
-                                    .size(px(11.))
-                                    .text_color(rgb(mark.icon_rgb())),
-                            ),
+                            .child(agent_display::agent_icon(mark, 18., tk.fg)),
                     )
                     .child(
                         v_flex()
@@ -465,7 +452,7 @@ impl Tty7App {
                             .child(agent.display_name())
                             .child(
                                 div()
-                                    .font_family(Tk::mono(cx))
+                                    .font_family(cx.theme().mono_font_family.clone())
                                     .text_size(fs(11.5))
                                     .text_color(tk.k45)
                                     .truncate()
@@ -498,7 +485,7 @@ impl Tty7App {
                                     )
                                     .on_click(cx.listener(
                                         move |this, _, _w, cx| {
-                                            this.settings_install_agent_hooks(agent, cx)
+                                            this.run_agent_hooks_action(agent, true, cx)
                                         },
                                     )),
                                 )
@@ -519,5 +506,203 @@ impl Tty7App {
                 )
             })
             .into_any_element()
+    }
+
+    pub(crate) fn ensure_agent_hooks_loaded(&mut self, cx: &mut Context<Self>) {
+        if self
+            .settings
+            .as_ref()
+            .is_some_and(|s| s.section == SettingsSection::Agents)
+        {
+            self.load_agent_hooks_states(cx);
+        }
+    }
+
+    pub(crate) fn settings_machines(cx: &mut App) -> Vec<crate::ui::settings::AgentHooksMachine> {
+        use crate::ui::settings::AgentHooksMachine;
+        let mut out = vec![AgentHooksMachine {
+            host: crate::ui::host_ops::HostId::LOCAL,
+            label: t(L10nKey::AppAgentHooksThisComputer).to_string(),
+        }];
+        let configured = crate::ui::remote_connect::available_hosts(cx);
+        for id in crate::ui::host_registry::HostRegistry::ids(cx) {
+            if id.is_local() {
+                continue;
+            }
+            let label = configured
+                .iter()
+                .find(|h| h.target.host_id() == id)
+                .map(|h| h.label.clone())
+                .unwrap_or_else(|| t(L10nKey::AppAgentHooksRemoteMachine).to_string());
+            out.push(AgentHooksMachine { host: id, label });
+        }
+        out
+    }
+
+    pub(crate) fn agent_hooks_offline_count(&self, cx: &mut App) -> usize {
+        let connected = crate::ui::host_registry::HostRegistry::ids(cx);
+        cx.global::<Config>()
+            .ssh_profiles
+            .iter()
+            .filter(|p| {
+                !connected
+                    .contains(&crate::core::session::RemoteTarget::Profile { id: p.id }.host_id())
+            })
+            .count()
+    }
+
+    pub(crate) fn select_agent_hooks_host(
+        &mut self,
+        host: crate::ui::host_ops::HostId,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(s) = self.settings.as_mut() {
+            if s.agent_hooks_host == host {
+                return;
+            }
+            s.agent_hooks_host = host;
+            s.agent_hooks_note = None;
+            s.agent_busy.clear();
+        }
+        self.load_agent_hooks_states(cx);
+        cx.notify();
+    }
+
+    fn load_agent_hooks_states(&mut self, cx: &mut Context<Self>) {
+        use crate::ui::settings::AgentHooksView;
+        let Some(settings) = self.settings.as_mut() else {
+            return;
+        };
+        if !settings.agent_busy.is_empty() {
+            return;
+        }
+        settings.agent_hooks_states = AgentHooksView::Loading;
+        settings.agent_hooks_seq += 1;
+        let (host, seq) = (settings.agent_hooks_host, settings.agent_hooks_seq);
+        let Some(client) = crate::ui::tree_sync::control_for(cx, host) else {
+            self.settings.as_mut().unwrap().agent_hooks_states =
+                AgentHooksView::Unavailable(t(L10nKey::AppAgentHooksOffline).to_string());
+            cx.notify();
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let rows = crate::core::server::runtime()
+                .spawn(async move {
+                    client
+                        .rpc
+                        .clone()
+                        .list_hooks(tty7_client::v1::ListHooksRequest {})
+                        .await
+                        .map(|response| response.into_inner().hooks)
+                })
+                .await
+                .unwrap_or_else(|error| Err(tonic::Status::internal(error.to_string())));
+            let _ = this.update(cx, |this, cx| {
+                if let Some(settings) = this.settings.as_mut()
+                    && settings.agent_hooks_host == host
+                    && settings.agent_hooks_seq == seq
+                {
+                    settings.agent_hooks_states = match rows {
+                        Ok(rows) => AgentHooksView::Ready(rows),
+                        Err(error) => AgentHooksView::Unavailable(error.to_string()),
+                    };
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn run_agent_hooks_action(
+        &mut self,
+        agent: tty7_client::v1::AgentKind,
+        install: bool,
+        cx: &mut Context<Self>,
+    ) {
+        use tty7_client::v1::set_hook_response::Result as HookOutcome;
+        let Some((host_id, seq)) = self
+            .settings
+            .as_ref()
+            .map(|s| (s.agent_hooks_host, s.agent_hooks_seq))
+        else {
+            return;
+        };
+        let Some(client) = crate::ui::tree_sync::control_for(cx, host_id) else {
+            if let Some(s) = self.settings.as_mut() {
+                s.agent_hooks_states = crate::ui::settings::AgentHooksView::Unavailable(
+                    t(L10nKey::AppAgentHooksOffline).to_string(),
+                );
+            }
+            cx.notify();
+            return;
+        };
+
+        if let Some(s) = self.settings.as_mut() {
+            s.agent_busy.insert(agent);
+            s.agent_touched.insert(agent);
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = crate::core::server::runtime()
+                .spawn(async move {
+                    client
+                        .rpc
+                        .clone()
+                        .set_hook(tty7_client::v1::SetHookRequest {
+                            agent: Some(agent as i32),
+                            installed: Some(install),
+                        })
+                        .await
+                        .map(|response| response.into_inner())
+                })
+                .await
+                .unwrap_or_else(|error| Err(tonic::Status::internal(error.to_string())));
+            let _ = this.update(cx, |this, cx| {
+                if let Some(s) = this.settings.as_mut().filter(|settings| {
+                    settings.agent_hooks_host == host_id && settings.agent_hooks_seq == seq
+                }) {
+                    let result = result.map(|response| {
+                        if let crate::ui::settings::AgentHooksView::Ready(rows) =
+                            &mut s.agent_hooks_states
+                        {
+                            let hook = response.hook.unwrap();
+                            if let Some(current) =
+                                rows.iter_mut().find(|row| row.agent == hook.agent)
+                            {
+                                *current = hook;
+                            } else {
+                                rows.push(hook);
+                            }
+                        }
+                        response.result.unwrap()
+                    });
+                    s.agent_busy.remove(&agent);
+                    s.agent_hooks_note = match result {
+                        Ok(HookOutcome::Installed(_) | HookOutcome::Removed(_)) => None,
+                        Ok(HookOutcome::EnableFailed(error)) => Some(t_fmt(
+                            L10nKey::AppAgentHooksInstalledCodexEnableFailed,
+                            &[("error", &error)],
+                        )),
+                        Ok(HookOutcome::NoConfig(_)) => {
+                            Some(t(L10nKey::AppAgentHooksNothingInstalled).to_string())
+                        }
+                        Ok(HookOutcome::NoHooks(_)) => {
+                            Some(t(L10nKey::AppAgentHooksNoTty7Hooks).to_string())
+                        }
+                        Err(error) => Some(t_fmt(
+                            if install {
+                                L10nKey::AppAgentHooksInstallFailed
+                            } else {
+                                L10nKey::AppAgentHooksRemoveFailed
+                            },
+                            &[("error", &error.to_string())],
+                        )),
+                    }
+                    .map(|message| (agent, message));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }

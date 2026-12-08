@@ -1,0 +1,52 @@
+--- a/src/terminal/build_options.zig
++++ b/src/terminal/build_options.zig
+@@ -157,9 +157,8 @@
+         /// renderer uses to draw placed images. Disabled sequences are
+         /// still consumed and safely ignored.
+         ///
+-        /// This requires the ability to get timestamps from the OS, so
+-        /// it is always disabled on freestanding targets (e.g.
+-        /// wasm32-freestanding) regardless of this setting.
++        /// WebAssembly supports direct transmissions and snapshot images.
++        /// Other freestanding targets keep graphics disabled.
+         ///
+         /// C API: `ghostty_kitty_graphics_*`.
+         kitty_graphics: bool = true,
+@@ -266,13 +265,10 @@
+         }
+     };
+ 
+     /// Whether the Kitty graphics feature is effectively enabled for
+-    /// the given target. Kitty graphics requires the ability to get
+-    /// timestamps and there is no way to do that on freestanding
+-    /// targets, so it is always disabled there regardless of the
+-    /// feature setting.
++    /// the given target.
+     pub fn kittyGraphics(self: Options, target: std.Target) bool {
+-        if (target.os.tag == .freestanding) return false;
++        if (target.os.tag == .freestanding and !target.cpu.arch.isWasm()) return false;
+         return self.features.kitty_graphics;
+     }
+ 
+--- a/src/terminal/kitty/graphics_image.zig
++++ b/src/terminal/kitty/graphics_image.zig
+@@ -152,6 +152,8 @@
+             return result;
+         }
+ 
++        if (comptime builtin.target.os.tag == .freestanding) return error.UnsupportedMedium;
++
+         // Verify our capabilities and limits allow this.
+         {
+             // Special case if we don't support decoding PNGs and the format
+--- a/src/terminal/sys.zig
++++ b/src/terminal/sys.zig
+@@ -16,7 +16,7 @@
+ /// and the exact semantics are up to callers. For example, the Kitty Graphics
+ /// Protocol will work but cannot accept PNG images.
+ pub var decode_png: ?DecodePngFn = png: {
+-    if (build_options.artifact == .lib) break :png null;
++    if (build_options.artifact == .lib and !@import("builtin").target.cpu.arch.isWasm()) break :png null;
+     break :png &decodePngWuffs;
+ };
+ 

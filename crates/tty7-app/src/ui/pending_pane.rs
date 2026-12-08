@@ -74,10 +74,6 @@ impl PendingPane {
         Some(delay)
     }
 
-    pub fn is_failed(&self) -> bool {
-        matches!(self.state, PendingState::Failed(_))
-    }
-
     pub fn fail(&mut self, reason: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.state = PendingState::Failed(reason.into());
         cx.notify();

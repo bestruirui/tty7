@@ -13,9 +13,12 @@ use crate::core::session::{RemoteTarget, RouteSnapshot, WorkspaceId};
 use uuid::Uuid as TabId;
 
 use crate::core::actions::{SwitcherAcross, SwitcherAcrossBack};
+use crate::core::config::Config;
 use crate::core::remote::InstallPhase;
 use crate::core::session::WorkspaceStore;
+use crate::core::ssh::profile::SshProfile;
 use crate::ui::app::Tty7App;
+use crate::ui::dialog::popover_rungs;
 use crate::ui::i18n::{L10nKey, t, t_fmt};
 use crate::ui::machine_mirror::Liveness;
 use crate::ui::remote_connect::{self, HostChoice, RemoteWorkspaceRow};
@@ -81,11 +84,6 @@ enum Link {
     Connecting,
     Failed,
     Offline,
-}
-
-/// Whether this machine has a connection to disconnect.
-fn link_is_engaged(link: Link) -> bool {
-    matches!(link, Link::Connected)
 }
 
 /// How one machine's row is drawn, from the two things that know.
@@ -178,7 +176,6 @@ pub(crate) struct TabRow {
     /// "waiting 3m" while an agent in the tab is blocked on the user, counted
     /// from the longest wait. Only this window's own tabs know it.
     pub(crate) waited: Option<String>,
-    pub(crate) ssh: Option<u32>,
     pub(crate) active: bool,
 }
 
@@ -197,34 +194,6 @@ type Nav = (usize, usize);
 pub(crate) struct HostSnapshot {
     pub target: RemoteTarget,
     pub rows: Vec<RemoteWorkspaceRow>,
-}
-
-/// A pane the daemon runs that no workspace holds — what an interrupted
-/// `tty7 run` leaves behind, and what `tty7 pane ls --all` points the CLI's
-/// reaper at. The switcher is where a GUI user finds and closes one (#596).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct OrphanPane {
-    pub pane_id: uuid::Uuid,
-    pub title: String,
-    pub cwd: Option<String>,
-}
-
-/// The registry's live panes minus the ones a workspace holds. Dead entries
-/// drop out too: a corpse the daemon has not reaped yet is not something the
-/// user can act on.
-pub(crate) fn orphan_panes_of(
-    listed: Vec<tty7_client::v1::Pane>,
-    held: &HashSet<uuid::Uuid>,
-) -> Vec<OrphanPane> {
-    listed
-        .into_iter()
-        .filter(|info| !held.contains(&uuid::Uuid::parse_str(info.id.as_ref().unwrap()).unwrap()))
-        .map(|info| OrphanPane {
-            pane_id: info.id.unwrap().parse().unwrap(),
-            title: info.terminal_title.unwrap_or_default(),
-            cwd: info.cwd,
-        })
-        .collect()
 }
 
 /// Which face the card is showing: the workspace list, or the create form.
@@ -272,11 +241,11 @@ pub(crate) struct Switcher {
     /// Panes the local daemon runs that no workspace holds (#596). Filled
     /// asynchronously after the panel opens; empty both while the listing is
     /// in flight and when there is nothing to reap.
-    orphans: Vec<OrphanPane>,
+    orphans: Vec<tty7_client::v1::Pane>,
     /// Why the last Close on an orphan did not take, by pane id. Said on the
     /// orphan's own line: a Close that fails in silence reads as a dead
     /// button.
-    orphan_failures: HashMap<uuid::Uuid, String>,
+    orphan_failures: HashMap<String, String>,
     column: Column,
     left_sel: usize,
     right_sel: usize,
@@ -304,14 +273,6 @@ impl Switcher {
     fn text(&self, cx: &App) -> String {
         self.query.read(cx).value().trim().to_lowercase()
     }
-
-    /// The pointer is parked in the card but off the tab column — on a
-    /// workspace row, the search box, a banner. Letting go of Ctrl there is
-    /// not a commit: the user is reaching for the mouse, and closing the panel
-    /// out from under them makes the workspace list unreachable by hand.
-    fn hover_keeps_open(&self) -> bool {
-        self.hover_card && !self.hover_tabs
-    }
 }
 
 /// Everything the panel needs for one frame: the groups (one per machine,
@@ -324,12 +285,8 @@ struct Layout {
 
 impl Layout {
     /// Which workspace row the tab column is showing.
-    fn subject(&self, sel: usize) -> Option<(usize, usize)> {
-        self.nav.get(sel).copied()
-    }
-
     fn subject_row(&self, sel: usize) -> Option<&Row> {
-        let (g, r) = self.subject(sel)?;
+        let &(g, r) = self.nav.get(sel)?;
         self.groups[g].rows.get(r)
     }
 }
@@ -392,12 +349,8 @@ impl Tty7App {
         if self.switcher.is_some() {
             self.close_switcher(window, cx);
         } else {
-            self.open_switcher(window, cx);
+            self.open_switcher_in(Column::Left, None, window, cx);
         }
-    }
-
-    pub(crate) fn open_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_switcher_in(Column::Left, None, window, cx);
     }
 
     fn open_switcher_in(
@@ -483,29 +436,33 @@ impl Tty7App {
         ) else {
             return;
         };
-        let held = state
+        let held: HashSet<&str> = state
             .tabs
             .iter()
-            .flat_map(|tab| crate::ui::tree_sync::pane_ids(tab.layout.as_ref().unwrap()))
+            .flat_map(|tab| tab.layout.as_ref().unwrap().pane_ids())
             .collect();
-        sw.orphans = orphan_panes_of(state.panes.clone(), &held);
+        sw.orphans = state
+            .panes
+            .iter()
+            .filter(|pane| !held.contains(pane.id.as_deref().unwrap()))
+            .cloned()
+            .collect();
     }
 
-    fn close_orphan_pane(&mut self, pane_id: uuid::Uuid, cx: &mut Context<Self>) {
+    fn close_orphan_pane(&mut self, pane_id: String, cx: &mut Context<Self>) {
         let Some(client) =
             crate::ui::tree_sync::control_for(cx, crate::core::server::HostId::LOCAL)
         else {
             return;
         };
         cx.spawn(async move |this, cx| {
+            let id = pane_id.clone();
             let result = crate::core::server::runtime()
                 .spawn(async move {
                     client
                         .rpc
                         .clone()
-                        .close_pane(tty7_client::v1::ClosePaneRequest {
-                            pane_id: Some(pane_id.to_string()),
-                        })
+                        .close_pane(tty7_client::v1::ClosePaneRequest { pane_id: Some(id) })
                         .await
                 })
                 .await
@@ -515,7 +472,7 @@ impl Tty7App {
                     match result {
                         Ok(_) => {
                             sw.orphan_failures.remove(&pane_id);
-                            sw.orphans.retain(|pane| pane.pane_id != pane_id);
+                            sw.orphans.retain(|pane| pane.id.as_ref() != Some(&pane_id));
                         }
                         Err(error) => {
                             sw.orphan_failures.insert(pane_id, error.to_string());
@@ -575,7 +532,10 @@ impl Tty7App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(hold) = self.switcher.as_ref().and_then(|sw| sw.hold) else {
+        let Some(sw) = self.switcher.as_ref() else {
+            return;
+        };
+        let Some(hold) = sw.hold else {
             return;
         };
         if now.modified() && hold.is_subset_of(now) {
@@ -584,11 +544,7 @@ impl Tty7App {
         // The pointer is already on the workspace list or the search box, so
         // the release is the user's hand leaving the keyboard, not a pick.
         // Drop the hold and leave the panel up for the mouse to finish in.
-        if self
-            .switcher
-            .as_ref()
-            .is_some_and(Switcher::hover_keeps_open)
-        {
+        if sw.hover_card && !sw.hover_tabs {
             self.switcher_release_hold(cx);
             return;
         }
@@ -680,17 +636,13 @@ impl Tty7App {
                     });
                     groups.len() - 1
                 });
-                // A row's path is on the workspace's own machine, so that is
-                // the machine whose home may shorten it (#580).
-                let home = crate::ui::path_display::home_for_host(app, w.host_id());
                 groups[slot].rows.push(Row {
                     id: w.id,
                     name: crate::ui::machine_mirror::display_name(app, w)
                         .unwrap_or_else(|| t(L10nKey::WindowUntitled).to_string()),
                     path: crate::ui::machine_mirror::subject_path(app, w)
-                        .map(|p| {
-                            crate::ui::home::display_path(std::path::Path::new(&p), home.as_deref())
-                        })
+                        .as_deref()
+                        .map(crate::ui::home::display_path)
                         .unwrap_or_default(),
                     when: crate::ui::home::relative_time(now, w.last_active),
                     last_active: w.last_active,
@@ -797,7 +749,6 @@ impl Tty7App {
             let app: &App = cx;
             // Unclaimed *local* workspaces: their paths are on this machine,
             // so this machine's home is the right one to measure them by.
-            let local_home = crate::ui::path_display::local_home();
             let rows: Vec<Row> = crate::ui::machine_mirror::unclaimed_local_workspaces(app)
                 .into_iter()
                 .filter(|ws| !listed.contains(&ws.id))
@@ -806,12 +757,8 @@ impl Tty7App {
                     name: ws.name,
                     path: ws
                         .path
-                        .map(|p| {
-                            crate::ui::home::display_path(
-                                std::path::Path::new(&p),
-                                local_home.as_deref(),
-                            )
-                        })
+                        .as_deref()
+                        .map(crate::ui::home::display_path)
                         .unwrap_or_default(),
                     when: crate::ui::home::relative_time(now, ws.last_active),
                     last_active: ws.last_active,
@@ -853,8 +800,8 @@ impl Tty7App {
             // not retried, labeled from the snapshot, forget-not-retry for
             // actions. A live link is exempt — its panes keep working
             // regardless of what happened to the profile that made them.
-            group.parked =
-                group.link != Link::Connected && !remote_connect::route_resolvable(cx, &target);
+            group.parked = group.link != Link::Connected
+                && !target.resolvable(&cx.global::<Config>().ssh_profiles);
             if let Some(ConnectFlow::Failed { choice, error }) = &self.connect
                 && choice.target == target
             {
@@ -900,68 +847,92 @@ impl Tty7App {
                 .map(|i| {
                     let tab = &self.tabs[i];
                     TabRow {
-                        id: tab.tree_id.get(),
+                        id: tab.id(),
                         index: i,
                         label: tab.label(cx),
-                        named: tab.name.as_deref().is_some_and(|n| !n.trim().is_empty())
+                        named: tab
+                            .data
+                            .name
+                            .as_deref()
+                            .is_some_and(|n| !n.trim().is_empty())
                             || tab.agent(cx).is_some(),
                         path: tab
                             .pane
                             .terminals()
                             .first()
-                            .and_then(|leaf| {
-                                let leaf = leaf.read(cx);
-                                Some((leaf.cwd()?, leaf.display_home(cx)))
-                            })
-                            .map(|(p, home)| crate::ui::home::display_path(&p, home.as_deref()))
+                            .and_then(|leaf| leaf.read(cx).terminal.display_cwd())
+                            .as_deref()
+                            .map(crate::ui::home::display_path)
                             .unwrap_or_default(),
                         agent: tab.agent(cx),
                         status: tab.agent_status(cx),
                         unread: tab.agent_unread_count(cx),
                         waited: tab.agent_waited(now_ms, cx),
-                        ssh: self.tab_ssh_dot(tab, cx),
                         active: i == self.active,
                     }
                 })
                 .collect();
         }
 
-        let Some(views) = crate::ui::machine_mirror::tab_views_for(cx, id) else {
+        let entry = WorkspaceStore::all(cx).get(id);
+        let host = entry.map_or(crate::core::server::HostId::LOCAL, |entry| entry.host_id());
+        let Some(state) = crate::ui::machine_mirror::MachineMirrors::machine(cx, host) else {
             return Vec::new();
         };
-        let host = WorkspaceStore::all(cx).get(id).map(|w| w.host_id());
-        // These rows describe a workspace on `host`, and the cwds they carry
-        // are that machine's. Only its home may shorten them (#580).
-        let home = host.and_then(|host| crate::ui::path_display::home_for_host(cx, host));
-        views
-            .into_iter()
+        let target = entry
+            .and_then(|entry| entry.host.as_ref())
+            .map_or(id, |remote| remote.workspace)
+            .to_string();
+        let Some(workspace) = state
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.id.as_ref() == Some(&target))
+        else {
+            return Vec::new();
+        };
+        workspace
+            .tab_ids
+            .iter()
             .enumerate()
-            .map(|(i, v)| TabRow {
-                label: v
-                    .name
-                    .as_ref()
-                    .or(v.osc_title.as_ref())
-                    .cloned()
-                    .unwrap_or_default(),
-                // The label only stands in for the path when it came *from* the
-                // path; a name or an agent leaves the location still worth
-                // printing.
-                named: v.name.as_deref().is_some_and(|n| !n.trim().is_empty()) || v.agent.is_some(),
-                path: v
-                    .cwd
-                    .as_deref()
-                    .map(|p| {
-                        crate::ui::home::display_path(std::path::Path::new(p), home.as_deref())
-                    })
-                    .unwrap_or_default(),
-                agent: v.agent,
-                status: v.status,
-                unread: 0,
-                waited: None,
-                ssh: None,
-                active: false,
-                index: i,
-                id: v.id,
+            .map(|(index, id)| {
+                let tab = state
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.id.as_ref() == Some(id))
+                    .unwrap();
+                let ids = tab.layout.as_ref().unwrap().pane_ids();
+                let pane = state
+                    .panes
+                    .iter()
+                    .find(|pane| pane.id.as_deref() == Some(ids[0]));
+                let agent = pane.and_then(|pane| pane.agent.as_ref());
+                let kind = agent
+                    .and_then(|agent| agent.kind)
+                    .map(|kind| kind.try_into().unwrap());
+                TabRow {
+                    id: id.parse().unwrap(),
+                    index,
+                    label: tab
+                        .name
+                        .as_ref()
+                        .or_else(|| pane.and_then(|pane| pane.terminal_title.as_ref()))
+                        .cloned()
+                        .unwrap_or_default(),
+                    named: tab
+                        .name
+                        .as_deref()
+                        .is_some_and(|name| !name.trim().is_empty())
+                        || kind.is_some(),
+                    path: pane
+                        .and_then(|pane| pane.display_cwd.as_deref())
+                        .map(crate::ui::home::display_path)
+                        .unwrap_or_default(),
+                    agent: kind,
+                    status: agent.map(|agent| agent.status.unwrap().try_into().unwrap()),
+                    unread: 0,
+                    waited: None,
+                    active: false,
+                }
             })
             .collect()
     }
@@ -1011,7 +982,7 @@ impl Tty7App {
         self.close_switcher(window, cx);
         match row.adopt {
             Some((target, remote)) => self.open_remote_workspace(target, *remote, window, cx),
-            None if new_window => crate::ui::windows::open(cx, Some(row.id)),
+            None if new_window => crate::ui::windows::open_at(cx, Some(row.id), None),
             None => self.reveal_workspace(row.id, window, cx),
         }
     }
@@ -1042,7 +1013,7 @@ impl Tty7App {
         };
         let value = input.read(cx).value().trim().to_string();
         crate::ui::tree_sync::rename_workspace(cx, id, (!value.is_empty()).then_some(value));
-        crate::ui::windows::refresh_menu(cx);
+        crate::ui::theme::set_menus(cx);
         if id == self.workspace {
             self.sync_window_title(window, cx);
         }
@@ -1095,7 +1066,7 @@ impl Tty7App {
     /// so `⌘⇧N`, a name, then Enter is a fresh local workspace.
     pub(crate) fn open_workspace_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.switcher.is_none() {
-            self.open_switcher(window, cx);
+            self.open_switcher_in(Column::Left, None, window, cx);
         }
         self.switcher_to_form(None, window, cx);
     }
@@ -1214,7 +1185,7 @@ impl Tty7App {
             HostItem::Host(choice) => self.switcher_form_choose(Some(choice), window, cx),
             HostItem::AddHost => {
                 self.close_switcher(window, cx);
-                self.open_new_ssh_host(window, cx);
+                self.open_ssh_profile_form(SshProfile::new(String::new()), window, cx);
             }
         }
     }
@@ -1709,7 +1680,7 @@ impl Tty7App {
                     .flex_shrink_0()
                     .border_r_1()
                     .border_color(border)
-                    .child(crate::ui::scrollbar::with_vertical_scrollbar(
+                    .child(crate::ui::scrollbar::with_inset_vertical_scrollbar(
                         "switcher-workspaces-scrollbar",
                         div()
                             .id("switcher-workspaces")
@@ -1719,6 +1690,7 @@ impl Tty7App {
                             .p(px(COLUMN_PAD))
                             .child(list),
                         &left_scroll,
+                        px(0.),
                     )),
             )
             .child(
@@ -1731,7 +1703,7 @@ impl Tty7App {
                             sw.hover_tabs = *hovered;
                         }
                     }))
-                    .child(crate::ui::scrollbar::with_vertical_scrollbar(
+                    .child(crate::ui::scrollbar::with_inset_vertical_scrollbar(
                         "switcher-tabs-scrollbar",
                         div()
                             .id("switcher-tabs")
@@ -1741,6 +1713,7 @@ impl Tty7App {
                             .p(px(COLUMN_PAD))
                             .child(self.render_tabs(&layout, sel, column, cx)),
                         &right_scroll,
+                        px(0.),
                     )),
             );
 
@@ -1781,7 +1754,7 @@ impl Tty7App {
     fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let (fg, muted, border) = (theme.foreground, theme.muted_foreground, theme.border);
-        let hover = hover_fill(cx);
+        let hover = gpui::rgb(popover_rungs(cx).hover);
         let holding = self.switcher.as_ref().is_some_and(|sw| sw.hold.is_some());
         // With a query in the box, ← and → belong to the caret and Tab becomes
         // the way across. That remap is deliberate, and until now it was also
@@ -2085,20 +2058,25 @@ impl Tty7App {
         let Some(switcher) = self.switcher.as_ref() else {
             return v_flex();
         };
-        let lines: Vec<(uuid::Uuid, String, Option<String>)> = switcher
+        let lines: Vec<(String, String, Option<String>)> = switcher
             .orphans
             .iter()
             .map(|orphan| {
-                let mut bits = vec![format!("%{}", orphan.pane_id)];
+                let id = orphan.id.as_ref().unwrap();
+                let mut bits = vec![format!("%{id}")];
                 if let Some(cwd) = &orphan.cwd {
                     bits.push(cwd.clone());
-                } else if !orphan.title.is_empty() {
-                    bits.push(orphan.title.clone());
+                } else if let Some(title) = orphan
+                    .terminal_title
+                    .as_ref()
+                    .filter(|title| !title.is_empty())
+                {
+                    bits.push(title.clone());
                 }
                 (
-                    orphan.pane_id,
+                    id.clone(),
                     bits.join(" · "),
-                    switcher.orphan_failures.get(&orphan.pane_id).cloned(),
+                    switcher.orphan_failures.get(id).cloned(),
                 )
             })
             .collect();
@@ -2136,7 +2114,7 @@ impl Tty7App {
                             .xsmall()
                             .on_click(cx.listener(
                                 move |this, _, _window, cx| {
-                                    this.close_orphan_pane(pane_id, cx);
+                                    this.close_orphan_pane(pane_id.clone(), cx);
                                 },
                             )),
                         ),
@@ -2281,7 +2259,7 @@ impl Tty7App {
                 .h(px(WS_ROW_H))
                 .px(px(ROW_PAD))
                 .rounded(px(LIST_RADIUS))
-                .bg(hover_fill(cx))
+                .bg(gpui::rgb(popover_rungs(cx).hover))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(Input::new(input).appearance(false).xsmall())
                 .into_any_element();
@@ -2293,7 +2271,7 @@ impl Tty7App {
         // a solid accent slab: it is where the cursor is, not an action, and
         // a saturated block with white text was the loudest thing on screen.
         // The row keeps its own inks, so a warning still reads as one.
-        let sf = rungs(cx);
+        let sf = popover_rungs(cx);
         let (hover, picked_bg) = (gpui::rgb(sf.hover), gpui::rgb(sf.selected));
         let rref = RowRef::of(group, row);
         let click_ref = rref.clone();
@@ -2546,7 +2524,7 @@ impl Tty7App {
         let theme = cx.theme();
         let border = theme.border;
         let (fg, muted) = (theme.foreground, theme.muted_foreground);
-        let sf = rungs(cx);
+        let sf = popover_rungs(cx);
         let (hover, picked_bg) = (gpui::rgb(sf.hover), gpui::rgb(sf.selected));
         let viewport = window.viewport_size();
         let card_w = FORM_W
@@ -2635,15 +2613,11 @@ impl Tty7App {
                 .rounded_full()
                 .bg(color)
                 .into_any_element(),
-            None if local => gpui::svg()
-                .path("icons/machine-local.svg")
-                .flex_shrink_0()
+            None if local => Icon::new(gpui::assets::IconName::Monitor)
                 .size(px(12.))
                 .text_color(muted)
                 .into_any_element(),
-            None => gpui::svg()
-                .path("icons/machine-remote.svg")
-                .flex_shrink_0()
+            None => Icon::new(gpui::assets::IconName::Server)
                 .size(px(12.))
                 .text_color(muted)
                 .into_any_element(),
@@ -2881,7 +2855,7 @@ impl Tty7App {
             return note(t(L10nKey::SwitcherNoTabMatch).to_string());
         }
 
-        let sf = rungs(cx);
+        let sf = popover_rungs(cx);
         let (hover, picked_bg) = (gpui::rgb(sf.hover), gpui::rgb(sf.selected));
         let right_sel = self.switcher.as_ref().map(|sw| sw.right_sel).unwrap_or(0);
         let holding = self.switcher.as_ref().is_some_and(|sw| sw.hold.is_some());
@@ -2934,8 +2908,7 @@ impl Tty7App {
                         ("switcher-avatar", index),
                         tab.agent,
                         tab.status,
-                        tab.unread,
-                        tab.ssh,
+                        Some(tab.unread),
                         TAB_AVATAR,
                         cx,
                     ))
@@ -3133,20 +3106,6 @@ impl RowRef {
     }
 }
 
-/// What a host row offering the form says, or `None` for a machine that has no
-/// SSH host behind it at all — WSL and the local stdio server are configured
-/// nowhere this form could edit.
-///
-/// Shared with the tab menu, which offers the same row for the connection a tab
-/// is on (#438), so the two surfaces cannot drift on which machines are
-/// editable or on what the row is called.
-pub(crate) fn host_form_label(target: &RemoteTarget) -> Option<&'static str> {
-    match target {
-        RemoteTarget::Profile { .. } => Some(t(L10nKey::SwitcherEditHost)),
-        RemoteTarget::Direct { .. } => Some(t(L10nKey::SwitcherSaveAsHost)),
-    }
-}
-
 fn row_menu(
     menu: gpui::component::menu::PopupMenu,
     row: &RowRef,
@@ -3173,7 +3132,7 @@ fn row_menu(
                     move |_, window, cx| {
                         let _ = a2.update(cx, |this, cx| {
                             this.close_switcher(window, cx);
-                            crate::ui::windows::open(cx, Some(id));
+                            crate::ui::windows::open_at(cx, Some(id), None);
                         });
                     },
                 ),
@@ -3218,7 +3177,6 @@ fn host_menu(
     let menu = menu
         .separator()
         .item(PopupMenuItem::label(host.label.clone()));
-    let engaged = link_is_engaged(host.link);
     let create_choice = HostChoice {
         target: target.clone(),
         label: host.label.clone(),
@@ -3231,24 +3189,17 @@ fn host_menu(
             });
         }),
     );
-    // The host as it is configured, reachable from the one place it is on
-    // screen. A machine dialled by address has no profile yet, so the same
-    // row offers to make one instead (#438).
-    let menu = match host_form_label(&target) {
-        Some(label) => {
-            let for_edit = target.clone();
-            menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                let for_edit = for_edit.clone();
-                let _ = a4.update(cx, |this, cx| {
-                    this.close_switcher(window, cx);
-                    this.edit_ssh_host_of_target(&for_edit, window, cx);
-                });
-            }))
-        }
-        None => menu,
-    };
-    let menu = match engaged {
-        true => {
+    let RemoteTarget::Profile { id } = target.clone();
+    let menu = menu.item(PopupMenuItem::new(t(L10nKey::SwitcherEditHost)).on_click(
+        move |_, window, cx| {
+            let _ = a4.update(cx, |this, cx| {
+                this.close_switcher(window, cx);
+                this.open_ssh_profile_in_settings(id, window, cx);
+            });
+        },
+    ));
+    let menu = match host.link {
+        Link::Connected => {
             let for_disconnect = target.clone();
             menu.item(PopupMenuItem::new(t(L10nKey::SwitcherDisconnect)).on_click(
                 move |_, _window, cx| {
@@ -3256,7 +3207,7 @@ fn host_menu(
                 },
             ))
         }
-        false => {
+        _ => {
             let connect_choice = HostChoice {
                 target: target.clone(),
                 label: host.label.clone(),
@@ -3281,14 +3232,6 @@ fn host_menu(
             });
         }),
     )
-}
-
-fn rungs(cx: &App) -> crate::ui::presets::Surface {
-    cx.global::<crate::ui::presets::Surfaces>().popover
-}
-
-fn hover_fill(cx: &App) -> gpui::Rgba {
-    gpui::rgb(rungs(cx).hover)
 }
 
 /// What the panel wants to do with a keystroke, before any of the state that
@@ -3366,10 +3309,8 @@ mod tests {
         use crate::ui::windows::WindowRegistry;
 
         let (app, mut vcx) = crate::ui::app::test_window::harness(cx);
-        let target = RemoteTarget::Direct {
-            user: String::new(),
-            host: "build-box".into(),
-            port: 22,
+        let target = RemoteTarget::Profile {
+            id: uuid::Uuid::new_v4(),
         };
         let handle = vcx.window_handle();
         let workspace = vcx.update(|_, cx| app.read(cx).workspace);
@@ -3498,24 +3439,13 @@ mod tests {
     /// screen here, so its host row is too — worded for what the row can
     /// actually do, since a machine reached by address has no profile to open.
     #[test]
-    fn every_ssh_machine_offers_its_host_form_and_nothing_else_does() {
-        crate::ui::i18n::set_locale("en");
-        assert_eq!(
-            host_form_label(&RemoteTarget::Profile {
-                id: uuid::Uuid::new_v4()
-            }),
-            Some("Edit Host…")
-        );
-        assert_eq!(
-            host_form_label(&RemoteTarget::direct("me", "10.0.0.5", 22)),
-            Some("Save as SSH Host…")
-        );
-    }
-
-    #[test]
     fn this_windows_own_attempt_is_only_ever_about_its_own_machine() {
-        let build = RemoteTarget::direct("me", "build-box", 22);
-        let gpu = RemoteTarget::direct("me", "gpu-lab", 22);
+        let build = RemoteTarget::Profile {
+            id: uuid::Uuid::new_v4(),
+        };
+        let gpu = RemoteTarget::Profile {
+            id: uuid::Uuid::new_v4(),
+        };
         let flow = ConnectFlow::Connecting {
             choice: HostChoice {
                 target: gpu,
@@ -3542,7 +3472,6 @@ mod tests {
             status: None,
             unread: 0,
             waited: None,
-            ssh: None,
             active: false,
         }
     }
@@ -3587,7 +3516,9 @@ mod tests {
         Group {
             key: label.to_lowercase(),
             label: label.to_string(),
-            target: Some(RemoteTarget::direct("me", label, 22)),
+            target: Some(RemoteTarget::Profile {
+                id: uuid::Uuid::new_v4(),
+            }),
             link: Link::Offline,
             ..group(rows)
         }
@@ -3682,14 +3613,16 @@ mod tests {
             groups: vec![group(vec![row("a", vec![]), row("b", vec![])])],
             nav: vec![(0, 1), (0, 0)],
         };
-        assert_eq!(layout.subject(0), Some((0, 1)));
-        assert_eq!(layout.subject(1), Some((0, 0)));
-        assert_eq!(layout.subject(2), None, "past the end is nothing");
+        assert_eq!(layout.subject_row(0).unwrap().name, "b");
+        assert_eq!(layout.subject_row(1).unwrap().name, "a");
+        assert!(layout.subject_row(2).is_none(), "past the end is nothing");
     }
 
     fn host(label: &str) -> HostChoice {
         HostChoice {
-            target: RemoteTarget::direct("me", label, 22),
+            target: RemoteTarget::Profile {
+                id: uuid::Uuid::new_v4(),
+            },
             label: label.to_string(),
             detail: format!("me@{label}:22"),
         }
@@ -3759,10 +3692,8 @@ mod gpui_tests {
         let handle = vcx.window_handle();
         let weak = app.downgrade();
 
-        let target = RemoteTarget::Direct {
-            user: String::new(),
-            host: "build-box".into(),
-            port: 22,
+        let target = RemoteTarget::Profile {
+            id: uuid::Uuid::new_v4(),
         };
         let machine_ws = WorkspaceId::new_v4();
         let kept_ws = WorkspaceId::new_v4();
@@ -3797,7 +3728,7 @@ mod gpui_tests {
             );
         });
 
-        // From a plain app context, the way `confirm_and_delete`'s spawned
+        // From a plain app context, the way `confirm_destructive`'s spawned
         // task calls it — inside the entity's own update this would abort on
         // the reentrant read (#617's lesson).
         cx.update(|cx| {

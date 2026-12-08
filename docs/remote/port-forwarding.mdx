@@ -27,9 +27,8 @@ ports** (`ssh_loopback_forward: false`).
 
 <Note>
   In a remote workspace the ports are found by the **`tty7-server` on that
-  machine** — the panes are its, and this machine's daemon has never heard of
-  them. A server too old to answer says so in the Ports section rather than
-  showing an empty list; updating it is what fixes that. Panes that ssh'd
+  machine**. The Ports section distinguishes a failed query from an empty
+  list of listeners. Panes that ssh'd
   somewhere from inside a local pane are a different case: those processes
   belong to no tty7 server, so nothing lists them.
 </Note>

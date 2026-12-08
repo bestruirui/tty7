@@ -8,8 +8,8 @@ use gpui::{Axis, Entity, InteractiveElement as _, prelude::*, px};
 use crate::terminal::view::TerminalView;
 use crate::ui::pending_pane::PendingPane;
 
-const MIN_RATIO: f32 = 0.1;
-const MAX_RATIO: f32 = 0.9;
+const MIN_RATIO: f32 = 0.05;
+const MAX_RATIO: f32 = 0.95;
 const DIVIDER_THICKNESS: f32 = 5.;
 
 /// How opaque a dragged (lifted) pane's terminal paints, blended toward the
@@ -37,10 +37,10 @@ impl PartialEq for PaneSlot {
 }
 
 impl PaneSlot {
-    pub fn pane_id(&self, cx: &App) -> Option<uuid::Uuid> {
+    pub fn pane_id(&self, cx: &App) -> uuid::Uuid {
         match self {
-            PaneSlot::Ready(view) => Some(view.read(cx).pane_id),
-            PaneSlot::Connecting(pending) => Some(pending.read(cx).pane_id()),
+            PaneSlot::Ready(view) => view.read(cx).pane_id,
+            PaneSlot::Connecting(pending) => pending.read(cx).pane_id(),
         }
     }
 
@@ -106,10 +106,6 @@ impl Dir {
     /// that holds it — the side the layout draws first.
     pub fn leads(self) -> bool {
         matches!(self, Dir::Left | Dir::Up)
-    }
-
-    fn grows(self) -> bool {
-        matches!(self, Dir::Right | Dir::Down)
     }
 
     /// The direction that undoes a move this way.
@@ -179,7 +175,7 @@ impl<L: Clone> Pane<L> {
             axis,
             a: Box::new(a),
             b: Box::new(b),
-            ratio: Rc::new(Cell::new(ratio.clamp(MIN_RATIO, MAX_RATIO))),
+            ratio: Rc::new(Cell::new(ratio)),
             dragging: Rc::new(Cell::new(false)),
         }
     }
@@ -225,23 +221,6 @@ impl<L: Clone> Pane<L> {
             .into_iter()
             .find(|l| pred(l))
             .or_else(|| self.first_leaf())
-    }
-
-    fn replace_leaf_where(&mut self, is_target: &impl Fn(&L) -> bool, new: L) -> bool {
-        match self {
-            Pane::Leaf(v) => {
-                if is_target(v) {
-                    *v = new;
-                    true
-                } else {
-                    false
-                }
-            }
-            Pane::Split { a, b, .. } => {
-                a.replace_leaf_where(is_target, new.clone()) || b.replace_leaf_where(is_target, new)
-            }
-            Pane::Empty => false,
-        }
     }
 
     fn close_leaf_where(&mut self, is_target: &impl Fn(&L) -> bool) -> CloseOutcome {
@@ -294,9 +273,12 @@ impl<L: Clone> Pane<L> {
     /// Answers `None` for the last pane in the tab: there is nowhere to put it
     /// back that is not where it already is, and a tree with no leaves is not a
     /// state this type is allowed to be in.
-    fn take_leaf_where(&mut self, is_target: &impl Fn(&L) -> bool) -> Option<L> {
-        let taken = self.leaves().into_iter().find(|l| is_target(l))?;
-        match self.close_leaf_where(is_target) {
+    pub fn take_leaf(&mut self, target: &L) -> Option<L>
+    where
+        L: PartialEq,
+    {
+        let taken = self.leaves().into_iter().find(|leaf| leaf == target)?;
+        match self.close_leaf_where(&|leaf| leaf == target) {
             CloseOutcome::Collapsed => Some(taken),
             CloseOutcome::RemoveSelf | CloseOutcome::NotFound => None,
         }
@@ -315,36 +297,19 @@ impl<L: Clone> Pane<L> {
         }
     }
 
-    /// Lifts a leaf out of this tree, for whoever is taking it somewhere this
-    /// tree cannot reach — a tab of its own, say.
-    ///
-    /// `None` when the tree holds nothing else: the last pane in a tab has
-    /// nowhere to go that is not where it already is.
-    pub fn take_leaf(&mut self, target: &L) -> Option<L>
-    where
-        L: PartialEq,
-    {
-        self.take_leaf_where(&|v| v == target)
-    }
-
     /// Trades two panes' places, each keeping the other's size.
     pub fn swap_leaves(&mut self, a: &L, b: &L) -> bool
     where
         L: PartialEq,
     {
-        a != b && self.swap_leaves_where(&|v| v == a, &|v| v == b)
-    }
-
-    fn swap_leaves_where(
-        &mut self,
-        is_a: &impl Fn(&L) -> bool,
-        is_b: &impl Fn(&L) -> bool,
-    ) -> bool {
+        if a == b {
+            return false;
+        }
         let leaves = self.leaves();
-        let Some(i) = leaves.iter().position(is_a) else {
+        let Some(i) = leaves.iter().position(|leaf| leaf == a) else {
             return false;
         };
-        let Some(j) = leaves.iter().position(is_b) else {
+        let Some(j) = leaves.iter().position(|leaf| leaf == b) else {
             return false;
         };
         self.swap_leaf_indices(i, j)
@@ -396,7 +361,7 @@ impl<L: Clone> Pane<L> {
             Pane::Split {
                 axis, a, b, ratio, ..
             } => {
-                let r = ratio.get().clamp(MIN_RATIO, MAX_RATIO);
+                let r = ratio.get();
                 match axis {
                     Axis::Horizontal => {
                         let aw = area.w * r;
@@ -509,13 +474,13 @@ impl<L: Clone> Pane<L> {
         }
         let target_axis = dir.axis();
         for (node, went_a) in path.iter().rev() {
-            if let Pane::Split { axis, ratio, .. } = node {
-                if *axis == target_axis {
-                    let delta = if *went_a == dir.grows() { step } else { -step };
-                    let r = (ratio.get() + delta).clamp(MIN_RATIO, MAX_RATIO);
-                    ratio.set(r);
-                    return true;
-                }
+            if let Pane::Split { axis, ratio, .. } = node
+                && *axis == target_axis
+            {
+                let delta = if *went_a == dir.leads() { -step } else { step };
+                let r = (ratio.get() + delta).clamp(MIN_RATIO, MAX_RATIO);
+                ratio.set(r);
+                return true;
             }
         }
         false
@@ -557,12 +522,9 @@ impl Pane<PaneSlot> {
         }
     }
 
-    pub fn focused_or_first_slot(&self, window: &Window, cx: &App) -> Option<PaneSlot> {
-        self.focused_leaf(window, cx).or_else(|| self.first_leaf())
-    }
-
     pub fn focused_or_first(&self, window: &Window, cx: &App) -> Option<Entity<TerminalView>> {
-        self.focused_or_first_slot(window, cx)
+        self.focused_leaf(window, cx)
+            .or_else(|| self.first_leaf())
             .and_then(|slot| slot.terminal().cloned())
     }
 
@@ -609,7 +571,16 @@ impl Pane<PaneSlot> {
     }
 
     pub fn replace_leaf(&mut self, target: gpui::EntityId, new: PaneSlot) -> bool {
-        self.replace_leaf_where(&|v| v.entity_id() == target, new)
+        match self {
+            Pane::Leaf(slot) if slot.entity_id() == target => {
+                *slot = new;
+                true
+            }
+            Pane::Split { a, b, .. } => {
+                a.replace_leaf(target, new.clone()) || b.replace_leaf(target, new)
+            }
+            Pane::Leaf(_) | Pane::Empty => false,
+        }
     }
 
     pub(crate) fn render(
@@ -646,7 +617,7 @@ impl Pane<PaneSlot> {
                     })
                     .map(|d| match v {
                         PaneSlot::Ready(t) => {
-                            t.update(cx, |v, _cx| v.set_dim(dim));
+                            t.update(cx, |v, _cx| v.dim = dim);
                             d.child(t.clone())
                         }
                         PaneSlot::Connecting(p) => {
@@ -672,7 +643,7 @@ impl Pane<PaneSlot> {
                 dragging,
             } => {
                 let row = *axis == Axis::Horizontal;
-                let r = ratio.get().clamp(MIN_RATIO, MAX_RATIO);
+                let r = ratio.get();
 
                 // At rest the split is a v4 hairline in the divider tone — the
                 // line between two panes that already carry their own content,
@@ -872,19 +843,12 @@ mod tests {
     }
 
     #[test]
-    fn split_node_clamps_restored_ratio_into_legal_band() {
-        for (given, expected) in [
-            (0.0, MIN_RATIO),
-            (-1.0, MIN_RATIO),
-            (1.0, MAX_RATIO),
-            (7.5, MAX_RATIO),
-            (0.3, 0.3),
-        ] {
-            let node = TestPane::split_node(Axis::Vertical, given, Pane::Leaf(1), Pane::Leaf(2));
-            match &node {
-                Pane::Split { ratio, .. } => assert_eq!(ratio.get(), expected),
-                _ => unreachable!(),
-            }
+    fn split_geometry_preserves_server_ratios() {
+        for ratio in [0.05, 0.07, 0.3, 0.93, 0.95] {
+            let node = TestPane::split_node(Axis::Vertical, ratio, Pane::Leaf(1), Pane::Leaf(2));
+            let rects = node.leaf_rects();
+            assert_eq!(rects[0].1.h, ratio);
+            assert_eq!(rects[1].1.y, ratio);
         }
     }
 
@@ -1432,9 +1396,9 @@ mod tests {
     #[test]
     fn swapping_two_leaves_trades_their_places_by_identity() {
         let mut pane = grid();
-        assert!(pane.swap_leaves_where(&is(0), &is(3)));
+        assert!(pane.swap_leaves(&0, &3));
         assert_eq!(pane.leaves(), vec![3, 1, 2, 0]);
-        assert!(!pane.swap_leaves_where(&is(0), &is(99)));
+        assert!(!pane.swap_leaves(&0, &99));
         assert_well_formed(&pane);
     }
 

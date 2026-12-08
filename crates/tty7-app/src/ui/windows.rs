@@ -5,9 +5,9 @@ use gpui::{
 
 use crate::core::config::{Config, StartupMode};
 use crate::core::session::{WorkspaceId, WorkspaceStore};
-use crate::core::window_state::WindowState;
 use crate::ui::app::Tty7App;
 use crate::ui::i18n::{L10nKey, t, t_fmt, t_plural};
+use crate::ui::theme::set_menus;
 
 const CASCADE_STEP: f32 = 28.0;
 
@@ -178,10 +178,6 @@ impl WindowRegistry {
     }
 }
 
-pub fn open(cx: &mut App, workspace: Option<WorkspaceId>) {
-    open_at(cx, workspace, None);
-}
-
 /// Reveals `workspace` and activates one of its tabs. The window may already be
 /// open, may belong to this process but be behind, or may not exist yet — the
 /// caller does not care which. The tab is named by id rather than position
@@ -230,7 +226,7 @@ pub fn open_at_ready(
         }) {
             Ok((handle, app)) => {
                 WindowRegistry::register(cx, id, handle.into(), app.downgrade());
-                refresh_menu(cx);
+                set_menus(cx);
                 ready(Some(id), cx);
             }
             Err(error) => {
@@ -243,22 +239,25 @@ pub fn open_at_ready(
     let host =
         crate::ui::host_registry::HostRegistry::lookup(cx, crate::core::server::HostId::LOCAL);
     let task = crate::core::server::runtime().spawn(async move {
-        let mut client = match &host {
-            Some(host) => (*host.client).clone(),
-            None => tty7_client::Client::local().await?,
-        };
-        let workspace = client
-            .rpc
-            .create_workspace(tty7_client::v1::CreateWorkspaceRequest { name: None })
-            .await?
-            .into_inner();
         let host = match host {
             Some(host) => host,
             None => {
-                crate::core::server::Host::connect(crate::core::server::HostId::LOCAL, client)
-                    .await?
+                let (client, info) = tty7_client::Client::open_local().await?;
+                crate::core::server::Host::subscribe(
+                    crate::core::server::HostId::LOCAL,
+                    client,
+                    info,
+                )
+                .await?
             }
         };
+        let workspace = host
+            .client
+            .rpc
+            .clone()
+            .create_workspace(tty7_client::v1::CreateWorkspaceRequest { name: None })
+            .await?
+            .into_inner();
         Ok::<_, tonic::Status>((workspace, host))
     });
     cx.spawn(async move |cx| {
@@ -273,7 +272,7 @@ pub fn open_at_ready(
                 )
                 .is_none()
                 {
-                    crate::ui::local_link::LocalLink::connected(cx, host);
+                    crate::ui::host_registry::HostRegistry::insert(cx, host);
                 }
                 open_at_ready(
                     cx,
@@ -307,7 +306,7 @@ pub fn open_at_ready(
 /// where the CLI has no opinion and this process picks.
 pub fn open_named_workspace_from_cli(cx: &mut App, workspace: WorkspaceId) {
     cx.activate(true);
-    open(cx, Some(workspace));
+    open_at(cx, Some(workspace), None);
     if let Some(handle) = WindowRegistry::window_for(cx, workspace) {
         let _ = handle.update(cx, |_, window, _| window.activate_window());
     }
@@ -383,37 +382,6 @@ fn run_local_command_in(
     cx.activate(true);
     let _ = handle.update(cx, move |_, window, cx| {
         app.update(cx, |app, cx| app.new_tab_running(cwd, command, window, cx));
-        window.activate_window();
-    });
-}
-
-/// Opens an `ssh://` link in the most recently active window, restoring or
-/// creating one if none is up. Goes through the same restore as every other
-/// windowless entry point, so a tray-resident tty7 comes back to the workspace
-/// it retired with instead of claiming a fresh one.
-pub fn quick_connect_from_url(cx: &mut App, ssh: crate::core::ssh::profile::QuickConnect) {
-    let workspace =
-        WindowRegistry::most_recent_local(cx).or_else(|| WindowRegistry::most_recent(cx));
-    let Some(workspace) = workspace else {
-        let restore = restore_target(cx, None);
-        open_at_ready(cx, restore.map(|(id, _)| id), None, move |workspace, cx| {
-            if workspace.is_some() {
-                quick_connect_from_url(cx, ssh);
-            }
-        });
-        return;
-    };
-    // A window still pulling its layout would take this tab as the whole
-    // workspace and push it back over what it is about to restore.
-    let Some(handle) = WindowRegistry::window_for(cx, workspace) else {
-        return;
-    };
-    let Some(app) = WindowRegistry::app_for(cx, workspace).and_then(|app| app.upgrade()) else {
-        return;
-    };
-    cx.activate(true);
-    let _ = handle.update(cx, move |_, window, cx| {
-        app.update(cx, |app, cx| app.quick_connect(ssh, cx));
         window.activate_window();
     });
 }
@@ -522,10 +490,6 @@ fn reopen_with(
     }
 }
 
-pub fn refresh_menu(cx: &mut App) {
-    crate::ui::theme::set_menus(cx);
-}
-
 pub const MENU_SLOTS: usize = 9;
 
 /// The workspaces behind `SelectWorkspace1`…`9` and the Workspaces menu, in
@@ -541,29 +505,6 @@ pub fn menu_order(cx: &App) -> Vec<(WorkspaceId, bool)> {
         .collect()
 }
 
-pub struct PaneCountQuery {
-    claimed: Vec<uuid::Uuid>,
-}
-
-pub fn pane_count_query(cx: &App, workspace: WorkspaceId) -> Option<PaneCountQuery> {
-    let ws = WorkspaceStore::all(cx).get(workspace)?;
-    Some(PaneCountQuery {
-        claimed: crate::ui::machine_mirror::pane_ids(cx, ws)?,
-    })
-}
-
-pub fn live_pane_count(query: &PaneCountQuery) -> Option<usize> {
-    Some(query.claimed.len())
-}
-
-pub fn confirm_and_stop(cx: &mut App, window: &mut Window, workspace: WorkspaceId) {
-    confirm_destructive(cx, window, workspace, "Stop", stop_workspace);
-}
-
-pub fn confirm_and_delete(cx: &mut App, window: &mut Window, workspace: WorkspaceId) {
-    confirm_destructive(cx, window, workspace, "Delete", delete_workspace);
-}
-
 fn destructive_detail(live: Option<usize>, verb: &str) -> String {
     match (live, verb) {
         (None, "Delete") => t(L10nKey::WindowDeleteUnreachable).to_string(),
@@ -574,7 +515,7 @@ fn destructive_detail(live: Option<usize>, verb: &str) -> String {
     }
 }
 
-fn confirm_destructive(
+pub(super) fn confirm_destructive(
     cx: &mut App,
     window: &mut Window,
     workspace: WorkspaceId,
@@ -583,18 +524,12 @@ fn confirm_destructive(
 ) {
     let name = crate::ui::machine_mirror::display_name_for(cx, workspace)
         .unwrap_or_else(|| t(L10nKey::WindowThisWorkspace).to_string());
-    let query = pane_count_query(cx, workspace);
+    let live = WorkspaceStore::all(cx)
+        .get(workspace)
+        .and_then(|entry| crate::ui::machine_mirror::pane_count(cx, entry));
     let handle = window.window_handle();
 
     cx.spawn(async move |cx| {
-        let live = match query {
-            Some(q) => {
-                cx.background_spawn(async move { live_pane_count(&q) })
-                    .await
-            }
-            None => None,
-        };
-
         if live == Some(0) && verb == "Stop" {
             let _ = cx.update(|cx| act(cx, workspace));
             return;
@@ -635,23 +570,24 @@ pub fn stop_workspace(cx: &mut App, workspace: WorkspaceId) {
     stop_workspace_keeping(cx, workspace, doomed);
 }
 
-fn doomed_pane_ids(cx: &App, workspace: WorkspaceId) -> Vec<uuid::Uuid> {
+fn doomed_pane_ids(cx: &App, workspace: WorkspaceId) -> Vec<String> {
     WorkspaceStore::all(cx)
         .get(workspace)
         .and_then(|ws| crate::ui::machine_mirror::pane_ids(cx, ws))
         .unwrap_or_default()
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
 }
 
-fn stop_workspace_keeping(cx: &mut App, workspace: WorkspaceId, ids: Vec<uuid::Uuid>) {
+fn stop_workspace_keeping(cx: &mut App, workspace: WorkspaceId, ids: Vec<String>) {
     let route = crate::ui::remote_workspace::pane_route_for(cx, workspace);
     crate::core::server::runtime().spawn(async move {
         if let Ok(mut client) = route.client().await {
             for id in ids {
                 if let Err(error) = client
                     .rpc
-                    .close_pane(tty7_client::v1::ClosePaneRequest {
-                        pane_id: Some(id.to_string()),
-                    })
+                    .close_pane(tty7_client::v1::ClosePaneRequest { pane_id: Some(id) })
                     .await
                 {
                     log::warn!("terminal close failed: {error}");
@@ -662,7 +598,7 @@ fn stop_workspace_keeping(cx: &mut App, workspace: WorkspaceId, ids: Vec<uuid::U
 
     close_window_for(cx, workspace);
     WorkspaceStore::close_window(cx, workspace);
-    refresh_menu(cx);
+    set_menus(cx);
 }
 
 pub fn delete_workspace(cx: &mut App, workspace: WorkspaceId) {
@@ -674,7 +610,7 @@ pub fn delete_workspace(cx: &mut App, workspace: WorkspaceId) {
         scrub_host_snapshots(cx, &remote);
     }
     release_unused_hosts(cx);
-    refresh_menu(cx);
+    set_menus(cx);
 }
 
 /// Drops a deleted workspace's row from every window's machine-listing
@@ -686,7 +622,7 @@ pub fn delete_workspace(cx: &mut App, workspace: WorkspaceId) {
 /// *not* do this: forgetting keeps the machine's session, and re-discovering
 /// it from the listing is that flow's whole point (#485).
 fn scrub_host_snapshots(cx: &mut App, remote: &crate::core::session::RemoteRef) {
-    let host = remote.host_id();
+    let host = remote.target.host_id();
     let machine_ws = remote.workspace;
     for (_, app) in WindowRegistry::open_windows(cx) {
         let Some(app) = app.upgrade() else {
@@ -710,7 +646,7 @@ fn scrub_host_snapshots(cx: &mut App, remote: &crate::core::session::RemoteRef) 
 pub fn forget_workspace(cx: &mut App, workspace: WorkspaceId) {
     WorkspaceStore::remove(cx, workspace);
     release_unused_hosts(cx);
-    refresh_menu(cx);
+    set_menus(cx);
 }
 
 /// The local entries routing through a profile, minus the ones a profile
@@ -736,7 +672,7 @@ pub fn cascade_for_profile(cx: &mut App, profile: uuid::Uuid) -> Vec<WorkspaceId
         .collect()
 }
 
-fn delete_from_tree(cx: &mut App, workspace: WorkspaceId) -> Vec<uuid::Uuid> {
+fn delete_from_tree(cx: &mut App, workspace: WorkspaceId) -> Vec<String> {
     let doomed = doomed_pane_ids(cx, workspace);
     crate::ui::tree_sync::remove_workspace(cx, workspace);
     doomed
@@ -790,10 +726,7 @@ fn window_options(cx: &mut App, workspace: Option<WorkspaceId>) -> WindowOptions
         .then(|| {
             workspace
                 .and_then(|id| WorkspaceStore::all(cx).get(id).and_then(|w| w.window))
-                .or(cx
-                    .global::<Config>()
-                    .default_window
-                    .filter(WindowState::is_usable))
+                .or(cx.global::<Config>().default_window)
         })
         .flatten();
 
@@ -851,11 +784,8 @@ fn window_options(cx: &mut App, workspace: Option<WorkspaceId>) -> WindowOptions
 
 /// Grow a remembered bound back up to `MIN_SIZE`.
 ///
-/// `window_min_size` only governs what a *drag* may do to a window; the bounds
-/// we open with are taken as given. A window that got under the minimum — an
-/// older build that had no minimum, a hand-edited `views.json`, a display that
-/// went away — was reopened at whatever it had been saved at, and the settings
-/// page it opened onto had never been laid out for that width.
+/// `window_min_size` only constrains dragging. Apply the same minimum when
+/// restoring bounds from `app.json`.
 fn at_least_min_size(bounds: Bounds<gpui::Pixels>) -> Bounds<gpui::Pixels> {
     Bounds {
         origin: bounds.origin,
@@ -1014,8 +944,6 @@ mod tests {
         // The Dock icon after the last window retired to the tray: the
         // process is alive with nothing on screen, and the click has to bring
         // back the layout that was there, not mint a blank workspace beside it.
-        // The restore saves `views.json`; run alone, this test would otherwise
-        // write it into the real config dir.
         crate::core::config::pin_test_config_dir();
         let view = WindowView::default();
         let restored = view.id;
@@ -1102,7 +1030,9 @@ mod tests {
         // The directory is a path on this computer, so a remote workspace is
         // the one restore candidate a path-carrying launch declines.
         let remote = WindowView::on_remote(RemoteRef::new(
-            RemoteTarget::direct("me", "test-host", 22),
+            RemoteTarget::Profile {
+                id: uuid::Uuid::new_v4(),
+            },
             WorkspaceId::new_v4(),
         ));
         let remote_id = remote.id;

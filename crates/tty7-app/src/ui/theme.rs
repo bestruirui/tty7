@@ -177,23 +177,11 @@ fn window_menu_items(cx: &App) -> Vec<MenuItem> {
     items
 }
 
-pub(crate) fn window_background(bg: &presets::ActiveBackground) -> Background {
-    window_background_with_alpha(bg, bg.opacity.unwrap_or(1.0))
-}
-
-/// The same preset fill with the alpha channel forced to 1 — used by the
-/// settings overlay, which must stay opaque (workspace translucency must
-/// never show through it) while still rendering the preset's gradient
-/// design instead of collapsing to a flat solid color.
-pub(crate) fn window_background_opaque(bg: &presets::ActiveBackground) -> Background {
-    window_background_with_alpha(bg, 1.0)
-}
-
 /// The workspace's own fill: the preset at whatever alpha the window opacity
 /// and backdrop material asked for.
 pub(crate) fn workspace_background(cx: &App) -> Background {
     match cx.try_global::<presets::ActiveBackground>() {
-        Some(bg) => window_background(bg),
+        Some(bg) => window_background_with_alpha(bg, bg.opacity.unwrap_or(1.0)),
         None => cx.theme().background.into(),
     }
 }
@@ -206,7 +194,7 @@ pub(crate) fn workspace_background(cx: &App) -> Background {
 /// theme background image the workspace root paints beneath them.
 pub(crate) fn overlay_background(cx: &App) -> Background {
     match cx.try_global::<presets::ActiveBackground>() {
-        Some(bg) => window_background_opaque(bg),
+        Some(bg) => window_background_with_alpha(bg, 1.0),
         None => cx.theme().background.alpha(1.0).into(),
     }
 }
@@ -365,11 +353,6 @@ pub(crate) fn supported_backdrops_for(build: u32) -> &'static [WindowBackdrop] {
 }
 
 #[cfg(target_os = "windows")]
-pub(crate) fn supported_backdrops() -> &'static [WindowBackdrop] {
-    supported_backdrops_for(windows_build_number())
-}
-
-#[cfg(target_os = "windows")]
 pub(crate) fn windows_build_number() -> u32 {
     static BUILD: OnceLock<u32> = OnceLock::new();
     *BUILD.get_or_init(|| {
@@ -408,7 +391,7 @@ pub(crate) fn resolved_background_appearance(
         // also clobbers opacity). If any variant pinned the appearance
         // here, the local blur switch would silently show a checked state
         // that isn't rendered — so every variant, including Off and Blur,
-        // defers to the legacy toggle. (A Windows-synced "off" therefore
+        // defers to the local blur toggle. (A Windows-synced "off" therefore
         // does not force transparency on macOS/Linux; the local blur switch
         // stays authoritative.)
         if blur {
@@ -426,12 +409,8 @@ pub(crate) fn resolved_background_appearance(
 /// `Blur`/`Acrylic` fall back to `Transparent`, and a
 /// see-through window with no material behind it gets no special opacity.
 ///
-/// `Auto` never counts, even when the legacy blur toggle resolves it to
-/// `Blurred`. It is the default for every config written before this
-/// setting existed, and those windows were opaque with opaque sidebars —
-/// treating them as materials would silently turn an untouched install
-/// see-through on first launch after an update. Only an explicit pick in
-/// the backdrop dropdown opts a window into the translucent defaults.
+/// Only an explicit material opts into translucent defaults. `Auto` keeps
+/// the default opacity even when window blur is enabled.
 pub(crate) fn material_active(backdrop: WindowBackdrop, blur: bool) -> bool {
     #[cfg(target_os = "windows")]
     if backdrop == WindowBackdrop::Acrylic && windows_build_number() >= 22_621 {
@@ -504,7 +483,7 @@ fn translucent_surface(base: Hsla, cx: &App) -> Hsla {
 /// showing "Auto" while a fallback appearance is applied.
 #[cfg(target_os = "windows")]
 pub(crate) fn backdrop_options(current: WindowBackdrop) -> Vec<WindowBackdrop> {
-    let mut list = supported_backdrops().to_vec();
+    let mut list = supported_backdrops_for(windows_build_number()).to_vec();
     if !list.contains(&current) {
         list.push(current);
     }
@@ -742,19 +721,6 @@ pub(crate) fn apply_theme(mut window: Option<&mut Window>, cx: &mut App) {
         refresh_system_appearance(cx);
     }
     let theme = presets::by_id(cx, &effective_preset_id(cx));
-    if let Some(client) = crate::ui::local_link::LocalLink::client(cx) {
-        let dark = theme.dark;
-        crate::core::server::runtime().spawn(async move {
-            if let Err(error) = client
-                .rpc
-                .clone()
-                .set_appearance(tty7_client::v1::SetAppearanceRequest { dark: Some(dark) })
-                .await
-            {
-                log::debug!("appearance update failed: {error}");
-            }
-        });
-    }
     let config = cx.global::<Config>();
     let mode = if theme.dark {
         ThemeMode::Dark
@@ -776,7 +742,7 @@ pub(crate) fn apply_theme(mut window: Option<&mut Window>, cx: &mut App) {
     let surfaces = theme.surfaces();
     let sem = theme.semantics();
     let interaction = theme.interactions();
-    let active = theme.active_palette(config.theme_legible_palette);
+    let active = theme.active_palette();
 
     let backdrop = config.window_backdrop;
     let ui_font_family = config.ui_font_family.clone();
@@ -1203,7 +1169,6 @@ mod tests {
             windows_background_appearance(b, blur, build)
         };
 
-        // Auto keeps the legacy blur/translucent choice.
         assert_eq!(
             a(WindowBackdrop::Auto, false, 22_621),
             WindowBackgroundAppearance::Transparent
@@ -1297,11 +1262,6 @@ mod tests {
     #[test]
     fn auto_never_counts_as_a_material() {
         use crate::core::config::WindowBackdrop;
-        // Every config written before this setting existed carries `Auto`,
-        // and many of them carry `window_blur: true` from the old switch.
-        // Those windows were opaque, with opaque sidebars — an update must
-        // not silently turn them see-through, so `Auto` gets the plain 1.0
-        // default no matter which way the legacy toggle points.
         for blur in [false, true] {
             assert!(!material_active(WindowBackdrop::Auto, blur));
             assert_eq!(default_window_opacity(WindowBackdrop::Auto, blur), 1.0);

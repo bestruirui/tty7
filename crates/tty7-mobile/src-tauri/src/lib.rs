@@ -6,7 +6,7 @@ mod link;
 // its key, the list of paired machines and every live stream live here, and
 // the frontend reaches them through a handful of commands. Terminal output
 // crosses to the WebView as raw bytes on a Tauri channel — an `ArrayBuffer`
-// on the far side, handed to xterm.js as-is — batched so a flood of output
+// on the far side, handed to Ghostty WASM as-is — batched so a flood of output
 // costs a few dozen bridge crossings a second rather than one per chunk.
 
 use std::collections::HashMap;
@@ -16,15 +16,13 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use crate::link::{Host, LinkInfo, Session};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{Manager, State};
 use tokio::sync::{Mutex, OnceCell, mpsc};
 use tty7_client::v1::{
-    StateEvent, TakeTerminalLeaseRequest, TerminalCreated, TerminalEvent, TerminalInput,
-    TerminalLeaseRequest, TerminalOpen, terminal_event, terminal_input, terminal_lease_request,
+    StateEvent, TerminalCreated, TerminalEvent, TerminalInput, TerminalOpen, terminal_event,
 };
-use tty7_common::term_modes::{BRACKETED_PASTE, TerminalModes, keyboard, paste};
 use tty7_transport::iroh::{self, Address, Endpoint, Peer, SecretKey};
 
 /// How often the link's path and round trip are reported while a machine is
@@ -40,35 +38,13 @@ struct AppState {
     /// Cancellation handles for each host state stream.
     controls: Mutex<HashMap<u32, (String, tokio::sync::oneshot::Sender<()>)>>,
     next_watch: AtomicU32,
-    panes: Mutex<HashMap<u32, mpsc::UnboundedSender<PaneInput>>>,
+    panes: Mutex<HashMap<u32, mpsc::UnboundedSender<TerminalInput>>>,
     next_pane: AtomicU32,
     uploads: Mutex<HashMap<u32, Arc<Mutex<tty7_client::upload::Upload>>>>,
     next_upload: AtomicU32,
 }
 
 type CmdResult<T> = Result<T, String>;
-
-#[derive(Deserialize)]
-struct GridSize {
-    cols: u16,
-    rows: u16,
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum PaneInput {
-    Raw {
-        data: String,
-    },
-    Key {
-        key: keyboard::Keystroke,
-    },
-    Paste {
-        data: String,
-    },
-    #[serde(skip)]
-    Request(TerminalInput),
-}
 
 #[cfg(test)]
 mod tests {
@@ -109,10 +85,6 @@ impl AppState {
             .await
     }
 
-    fn hosts_path(&self) -> PathBuf {
-        self.dir.join("hosts.json")
-    }
-
     fn host(&self, id: &str) -> CmdResult<Host> {
         self.hosts
             .lock()
@@ -144,26 +116,51 @@ impl AppState {
         }
         let host = self.host(host_id)?;
         let endpoint = self.endpoint().await.map_err(err)?;
-        let session = Session::connect(endpoint, &host).await.map_err(err)?;
-        let mut sessions = self.sessions.lock().await;
-        // Forgotten while dialing: the session is not wanted.
-        if self.host(host_id).is_err() {
-            session.close();
-            return Err("that machine is not paired".into());
-        }
-        sessions.insert(host_id.to_string(), session.clone());
-        Ok(session)
+        cache_after_dial(
+            Session::connect(endpoint, &host),
+            host_id,
+            &self.hosts,
+            &self.sessions,
+            Session::close,
+        )
+        .await
     }
+}
+
+async fn cache_after_dial<S: Clone>(
+    dial: impl Future<Output = anyhow::Result<S>>,
+    host_id: &str,
+    hosts: &std::sync::Mutex<Vec<Host>>,
+    sessions: &Mutex<HashMap<String, S>>,
+    close: impl FnOnce(&S),
+) -> CmdResult<S> {
+    let session = dial.await.map_err(err)?;
+    let mut sessions = sessions.lock().await;
+    if !hosts
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|host| host.id.as_deref() == Some(host_id))
+    {
+        close(&session);
+        return Err("that machine is not paired".into());
+    }
+    sessions.insert(host_id.to_owned(), session.clone());
+    Ok(session)
 }
 
 /// The phone's identity. Kept in the app's private data directory; moving it
 /// to the Keychain / Keystore is a follow-up.
 fn load_or_create_key(path: &std::path::Path) -> anyhow::Result<SecretKey> {
-    if let Ok(bytes) = std::fs::read(path) {
-        let bytes: [u8; 32] = bytes
-            .try_into()
-            .map_err(|_| anyhow::anyhow!("this phone's pairing key is damaged — pair again"))?;
-        return Ok(SecretKey::from_bytes(&bytes));
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            let bytes: [u8; 32] = bytes
+                .try_into()
+                .map_err(|_| anyhow::anyhow!("this phone's pairing key is damaged — pair again"))?;
+            return Ok(SecretKey::from_bytes(&bytes));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
     }
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -222,20 +219,31 @@ async fn pair(
         }),
     };
     let mut hosts = state.hosts.lock().unwrap();
-    hosts.retain(|h| h.id != host.id);
-    hosts.push(host.clone());
-    tty7_common::config::write_json(&state.hosts_path(), &*hosts, true).map_err(err)?;
+    let mut updated = hosts.clone();
+    updated.retain(|h| h.id != host.id);
+    updated.push(host.clone());
+    tty7_common::config::write_json(&state.dir.join("hosts.json"), &updated, true).map_err(err)?;
+    *hosts = updated;
     Ok(host)
+}
+
+fn forget_paired_host(
+    hosts: &std::sync::Mutex<Vec<Host>>,
+    path: &std::path::Path,
+    host_id: &str,
+) -> CmdResult<()> {
+    let mut hosts = hosts.lock().unwrap();
+    let mut updated = hosts.clone();
+    updated.retain(|host| host.id.as_deref() != Some(host_id));
+    tty7_common::config::write_json(path, &updated, true).map_err(err)?;
+    *hosts = updated;
+    Ok(())
 }
 
 #[tauri::command]
 async fn forget(state: State<'_, Arc<AppState>>, host_id: String) -> CmdResult<()> {
     // Off the list first, so a dial still under way finds it gone.
-    {
-        let mut hosts = state.hosts.lock().unwrap();
-        hosts.retain(|h| h.id.as_ref() != Some(&host_id));
-        tty7_common::config::write_json(&state.hosts_path(), &*hosts, true).map_err(err)?;
-    }
+    forget_paired_host(&state.hosts, &state.dir.join("hosts.json"), &host_id)?;
     if let Some(s) = state.sessions.lock().await.remove(&host_id) {
         s.close();
     }
@@ -370,6 +378,26 @@ async fn set_workspace_groups(
         .map_err(err)
 }
 
+#[tauri::command]
+async fn set_server_settings(
+    state: State<'_, Arc<AppState>>,
+    host_id: String,
+    settings: tty7_client::v1::ServerSettings,
+) -> CmdResult<()> {
+    state
+        .session(&host_id)
+        .await?
+        .client
+        .rpc
+        .clone()
+        .set_server_settings(tty7_client::v1::SetServerSettingsRequest {
+            settings: Some(settings),
+        })
+        .await
+        .map_err(err)?;
+    Ok(())
+}
+
 /// Closes a pane on the machine for good, ending whatever runs in it — not
 /// [`pane_close`], which only stops this phone watching one. The tree drops
 /// it on its own.
@@ -502,13 +530,6 @@ async fn pane_open(
     let created = terminal.created;
     let mut screen = terminal.events;
     let keys = terminal.input;
-    let mut modes = TerminalModes::new();
-    for event in &terminal.snapshot.events {
-        if let Some(tty7_client::v1::terminal_replay_event::Event::Output(bytes)) = &event.event {
-            modes.feed(bytes);
-        }
-    }
-    modes.take_queries();
     on_output
         .send(InvokeResponseBody::Json(
             serde_json::to_string(&TerminalEvent {
@@ -518,7 +539,7 @@ async fn pane_open(
         ))
         .map_err(err)?;
     let handle = state.next_pane.fetch_add(1, Ordering::Relaxed);
-    let (input_tx, mut input_rx) = mpsc::unbounded_channel::<PaneInput>();
+    let (input_tx, mut input_rx) = mpsc::unbounded_channel::<TerminalInput>();
     state.panes.lock().await.insert(handle, input_tx);
     let app_state = state.inner().clone();
     tokio::spawn(async move {
@@ -526,21 +547,6 @@ async fn pane_open(
             tokio::select! {
                 input = input_rx.recv() => {
                     let Some(input) = input else { break };
-                    let input = match input {
-                        PaneInput::Request(request) => request,
-                        input => {
-                            let bytes = match input {
-                                PaneInput::Raw { data } => data.into_bytes(),
-                                PaneInput::Key { key } => {
-                                    let Some(bytes) = keyboard::keystroke_to_bytes(&key, modes.key_flags(session.conpty)) else { continue; };
-                                    bytes
-                                }
-                                PaneInput::Paste { data } => paste::paste_bytes(data.as_bytes(), modes.is_on(BRACKETED_PASTE)),
-                                PaneInput::Request(_) => unreachable!(),
-                            };
-                            TerminalInput { payload: Some(terminal_input::Payload::Input(bytes)) }
-                        }
-                    };
                     let result = keys.send(input).await;
                     if let Err(error) = result {
                         let event = TerminalEvent { event: Some(terminal_event::Event::Error(tty7_client::proto::google::rpc::Status {
@@ -563,8 +569,6 @@ async fn pane_open(
                     let ended = matches!(event.event, Some(terminal_event::Event::Exited(_)) | Some(terminal_event::Event::Error(_)));
                     let sent = match event.event {
                         Some(terminal_event::Event::Output(bytes)) => {
-                            modes.feed(&bytes);
-                            modes.take_queries();
                             on_output.send(InvokeResponseBody::Raw(bytes))
                         }
                         _ => on_output.send(InvokeResponseBody::Json(serde_json::to_string(&event).unwrap())),
@@ -582,43 +586,11 @@ async fn pane_open(
 async fn pane_input(
     state: State<'_, Arc<AppState>>,
     handle: u32,
-    input: PaneInput,
+    input: TerminalInput,
 ) -> CmdResult<()> {
     match state.panes.lock().await.get(&handle) {
         Some(tx) => tx
             .send(input)
-            .map_err(|_| "the pane has closed".to_string()),
-        None => Err("the pane has closed".into()),
-    }
-}
-
-/// Runs the pane at `size` — the phone's screen — or, with none, gives it
-/// back to the desktop's. Answered on the pane's channel with a `lease` event.
-#[tauri::command]
-async fn pane_lease(
-    state: State<'_, Arc<AppState>>,
-    handle: u32,
-    size: Option<GridSize>,
-) -> CmdResult<()> {
-    let request = TerminalInput {
-        payload: Some(terminal_input::Payload::Lease(TerminalLeaseRequest {
-            request: Some(match size {
-                Some(size) => terminal_lease_request::Request::Take(TakeTerminalLeaseRequest {
-                    size: Some(tty7_client::v1::TerminalSize {
-                        cols: Some(u32::from(size.cols)),
-                        rows: Some(u32::from(size.rows)),
-                        cell_w: 8,
-                        cell_h: 16,
-                    }),
-                    by: Some("phone".into()),
-                }),
-                None => terminal_lease_request::Request::Release(Default::default()),
-            }),
-        })),
-    };
-    match state.panes.lock().await.get(&handle) {
-        Some(tx) => tx
-            .send(PaneInput::Request(request))
             .map_err(|_| "the pane has closed".to_string()),
         None => Err("the pane has closed".into()),
     }
@@ -666,8 +638,14 @@ pub fn run() {
             let hosts: Vec<Host> =
                 tty7_common::config::read_json(&dir.join("hosts.json"))?.unwrap_or_default();
             for host in &hosts {
-                if host.id.is_none() || host.name.is_none() {
-                    return Err("paired host needs an ID and name".into());
+                if host.id.is_none()
+                    || host.name.is_none()
+                    || host.machine.is_none()
+                    || host.paired_at.is_none()
+                {
+                    return Err(
+                        "paired host needs an ID, name, machine ID and pairing timestamp".into(),
+                    );
                 }
             }
             app.manage(Arc::new(AppState {
@@ -694,6 +672,7 @@ pub fn run() {
             alive,
             keep_alive,
             set_workspace_groups,
+            set_server_settings,
             tab_close,
             pane_kill,
             upload_start,
@@ -702,7 +681,6 @@ pub fn run() {
             upload_abort,
             pane_open,
             pane_input,
-            pane_lease,
             pane_close,
             appearance,
             insets,

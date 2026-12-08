@@ -1,3 +1,5 @@
+mod agent;
+
 pub mod google {
     pub mod rpc {
         include!(concat!(env!("OUT_DIR"), "/google.rpc.rs"));
@@ -13,3 +15,23 @@ pub mod tty7 {
 }
 
 pub use tty7::v1;
+
+pub const API_VERSION: u32 = 1;
+
+impl v1::PaneLayout {
+    pub fn pane_ids(&self) -> Vec<&str> {
+        let mut ids = Vec::new();
+        self.collect_pane_ids(&mut ids);
+        ids
+    }
+
+    fn collect_pane_ids<'a>(&'a self, ids: &mut Vec<&'a str>) {
+        match self.node.as_ref().unwrap() {
+            v1::pane_layout::Node::PaneId(id) => ids.push(id),
+            v1::pane_layout::Node::Split(split) => {
+                split.a.as_ref().unwrap().collect_pane_ids(ids);
+                split.b.as_ref().unwrap().collect_pane_ids(ids);
+            }
+        }
+    }
+}

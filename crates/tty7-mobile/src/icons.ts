@@ -1,14 +1,17 @@
 // The app's icons, drawn in the desktop's grammar: 24-unit box, 1.8 stroke,
-// round caps and joins. Agent marks are the desktop's own files.
+// round caps and joins. Agent marks share their index and SVGs with the desktop.
+
+import iconIndex from "../../../assets/icons/agents/index.json";
+import type { AgentKind } from "./proto/model";
 
 const stroke = (body: string, width = 1.8) =>
-  `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+  `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
 
 export const icon = {
   back: stroke(`<path d="M15 5 8 12l7 7"/>`, 2.2),
   chevron: stroke(`<path d="m9.5 6 6 6-6 6"/>`, 2),
   plus: stroke(`<path d="M12 5v14M5 12h14"/>`, 2),
-  more: `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5.5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="18.5" cy="12" r="1.7"/></svg>`,
+  more: `<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5.5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="18.5" cy="12" r="1.7"/></svg>`,
   terminal: stroke(`<path d="M5.8 8.4 9.7 12l-3.9 3.6"/><path d="M12.9 15.6h5.6"/>`),
   machine: stroke(`<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/>`),
   server: stroke(
@@ -47,61 +50,19 @@ export const icon = {
   ),
   history: stroke(`<path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3L4.5 9"/><path d="M4.5 4.5V9H9"/><path d="M12 8v4.2l2.8 1.8"/>`),
   alert: stroke(`<path d="M12 4 2.8 19.5h18.4Z"/><path d="M12 10v4M12 17h.01"/>`),
+  bot: stroke(
+    `<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2M20 14h2M15 13v2M9 13v2"/>`,
+  ),
 };
 
-/** Which desktop mark and colours an agent wears — `accent_rgb`,
- * `icon_rgb` and `icon_path` in tty7-proto's agent.rs. */
-const AGENTS: Record<string, { name: string; field: string; ink?: string; mark?: string }> = {
-  claude: { name: "Claude Code", field: "#D97757" },
-  codex: { name: "Codex", field: "#000000" },
-  traecli: { name: "TraeCode", field: "#000000", ink: "#32F08C" },
-  gemini: { name: "Gemini", field: "#4285F4" },
-  aider: { name: "Aider", field: "#14B014", mark: "" },
-  amp: { name: "Amp", field: "#F34E3F" },
-  opencode: { name: "OpenCode", field: "#6E56CF" },
-  copilot: { name: "Copilot", field: "#8957E5" },
-  cursor: { name: "Cursor", field: "#9AA0A6" },
-  goose: { name: "Goose", field: "#3ECC5F" },
-  droid: { name: "Droid", field: "#EF6F2E" },
-  pi: { name: "Pi", field: "#0EA5E9" },
-  auggie: { name: "Auggie", field: "#16A34A", mark: "" },
-  hermes: { name: "Hermes", field: "#8B5CF6", mark: "" },
-  vibe: { name: "Vibe", field: "#FA520F", mark: "" },
-  antigravity: { name: "Antigravity", field: "#3186FF", mark: "" },
-  grok: { name: "Grok", field: "#000000" },
-  qwen: { name: "Qwen Code", field: "#6D44E8" },
-  omp: { name: "Oh My Pi", field: "#F97316" },
-  kimi: { name: "Kimi Code", field: "#027AFF" },
-  qodercli: { name: "Qoder CLI", field: "#FFFFFF", ink: "#000000" },
-  crush: { name: "Crush", field: "#6B50FF" },
-  codebuddy: { name: "CodeBuddy", field: "#1F1F1F" },
-};
-
-const marks = import.meta.glob<string>("./assets/agents/*.svg", {
-  query: "?url",
+const iconFiles: Partial<Record<AgentKind, string>> = iconIndex;
+const marks = import.meta.glob<string>("../../../assets/icons/agents/*.svg", {
+  query: "?raw",
   import: "default",
   eager: true,
 });
 
-export interface AgentLook {
-  name: string;
-  field: string;
-  ink: string;
-  /** URL of the mark, drawn as a mask so it takes `ink`; null draws the
-   * terminal glyph instead, as the desktop does for agents with no mark. */
-  mark: string | null;
-}
-
-export function agentLook(kind: string | undefined): AgentLook {
-  kind = kind?.replace("AGENT_KIND_", "").toLowerCase().replaceAll("_", "") ?? "";
-  if (kind === "traecode") kind = "traecli";
-  if (kind === "ohmypi") kind = "omp";
-  const known = AGENTS[kind];
-  const mark = marks[`./assets/agents/${kind}.svg`] ?? null;
-  return {
-    name: known?.name ?? kind,
-    field: known?.field ?? "#6B7280",
-    ink: known?.ink ?? "#FFFFFF",
-    mark: known?.mark === "" ? null : mark,
-  };
+export function agentSvg(kind: AgentKind | undefined): string {
+  const file = kind && iconFiles[kind];
+  return (file && marks[`../../../assets/icons/agents/${file}`]) ?? icon.bot;
 }

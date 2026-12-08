@@ -286,19 +286,11 @@ impl AuthSheetQueue {
 }
 
 impl Tty7App {
-    pub(crate) fn spawn_host(&self, cx: &gpui::App) -> HostId {
-        WorkspaceStore::host_of(cx, self.workspace)
-    }
-
-    pub(crate) fn can_spawn_locally(&self, cx: &gpui::App) -> bool {
-        self.spawn_host(cx).is_local()
-    }
-
     pub(crate) fn guard_local_spawn(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.can_spawn_locally(cx) {
+        if WorkspaceStore::host_of(cx, self.workspace).is_local() {
             return true;
         }
-        match self.window_workspace(cx) {
+        match pane_workspace_for(cx, self.workspace) {
             Some(ws) if ws.ssh_spec().is_ok() => true,
             _ => {
                 let machine = self.remote_machine_label(cx);
@@ -311,13 +303,6 @@ impl Tty7App {
         }
     }
 
-    pub(crate) fn window_workspace(
-        &self,
-        cx: &gpui::App,
-    ) -> Option<crate::terminal::PaneWorkspace> {
-        pane_workspace_for(cx, self.workspace)
-    }
-
     pub(crate) fn remote_machine_label(&self, cx: &gpui::App) -> String {
         match WorkspaceStore::remote_ref(cx, self.workspace) {
             Some(host) => remote_connect::route_label(cx, &host),
@@ -325,26 +310,25 @@ impl Tty7App {
         }
     }
 
-    pub(crate) fn default_shell_label(&self) -> String {
-        // ShellInventory maps configured programs to their displayed labels,
-        // including friendly Windows names that differ from the executable.
-        self.shells.default_name.clone().unwrap_or_default()
+    pub(crate) fn default_shell(&self) -> Option<&tty7_client::v1::ShellInfo> {
+        self.shells.iter().find(|shell| shell.is_default)
     }
 
     pub(crate) fn refresh_shells(&mut self, cx: &mut Context<Self>) {
-        let host_id = self.spawn_host(cx);
+        let host_id = WorkspaceStore::host_of(cx, self.workspace);
         if self.shells_host != host_id {
             self.server_config = None;
+            self.shells.clear();
             self.installed_agents.clear();
         }
         self.shells_host = host_id;
         let Some(host) = crate::ui::host_registry::HostRegistry::lookup(cx, host_id) else {
-            self.shells = Default::default();
+            self.shells.clear();
             cx.notify();
             return;
         };
         let requested_client = host.client.clone();
-        self.server_config = host.state.read().unwrap().config.clone();
+        self.server_config = host.state.read().unwrap().settings.clone();
         let out = crate::core::server::runtime().spawn(async move { host.shell_inventory().await });
         cx.spawn(async move |this, cx| {
             let out = out.await;
@@ -362,12 +346,12 @@ impl Tty7App {
                             .map(|agent| agent.try_into().unwrap())
                             .collect();
                         app.shells = shells;
+                        if app.settings.is_some() {
+                            app.refresh_settings_controls(L10nKey::SettingsProgram, window, cx);
+                            app.refresh_settings_controls(L10nKey::SettingsCustomPath, window, cx);
+                        }
                     }
                     result => log::warn!("shell query failed: {result:?}"),
-                }
-                if app.active_settings().is_some() {
-                    app.refresh_settings_controls(L10nKey::SettingsProgram, window, cx);
-                    app.refresh_settings_controls(L10nKey::SettingsCustomPath, window, cx);
                 }
                 cx.notify();
             });
@@ -390,7 +374,9 @@ impl Tty7App {
             return crate::ui::local_link::LocalLink::status_of(cx, self.workspace);
         };
         let supervised = RemoteLinks::status_of(cx, self.workspace);
-        let resolvable = remote_connect::route_resolvable(cx, &own.target);
+        let resolvable = own
+            .target
+            .resolvable(&cx.global::<crate::core::config::Config>().ssh_profiles);
         resolve_status(self.connect.as_ref(), &own.target, supervised, resolvable)
     }
 
@@ -543,9 +529,7 @@ impl Tty7App {
                     },
                 );
                 crate::ui::host_registry::HostRegistry::insert(cx, connected.host);
-                let listing: Vec<(WorkspaceId, String)> =
-                    rows.iter().map(|r| (r.id, r.name.clone())).collect();
-                WorkspaceStore::sync_remote(cx, &choice.target, &listing);
+                WorkspaceStore::sync_remote(cx, &choice.target, &rows);
                 self.connect = None;
                 // A create that was waiting on this link (the switcher's form,
                 // asked of a machine that was not connected yet) can now run:
@@ -659,10 +643,6 @@ impl Tty7App {
         RemoteLinks::ensure_running(cx);
         self.switch_workspace(Some(id), window, cx);
         cx.notify();
-    }
-
-    pub(crate) fn reopen_remote_at_startup(&self, cx: &mut Context<Self>) {
-        RemoteLinks::supervise(cx, self.workspace);
     }
 
     pub(crate) fn prompt_install_consent(
@@ -946,7 +926,7 @@ impl Tty7App {
         .detach();
     }
 
-    fn watch_for_remote_operation(
+    pub(crate) fn watch_for_remote_operation(
         &self,
         host: HostId,
         running: Arc<std::sync::atomic::AtomicBool>,
@@ -1026,7 +1006,7 @@ pub(crate) fn pane_workspace_for(
     let host = WorkspaceStore::remote_ref(cx, workspace)?;
     let spec = remote_connect::public_spec_for(&host.target, cx)
         .ok()
-        .map(|spec| Box::new(spec.without_secrets()));
+        .map(Box::new);
     // The workspace's own name where it has one, the machine's otherwise —
     // what the pane's tab falls back to when nothing has titled it, and what
     // a dead link's "— disconnected" suffix hangs off.
@@ -1184,7 +1164,6 @@ impl RemoteLinks {
                                             cx,
                                             connected.host,
                                         );
-                                        crate::ui::tree_sync::on_state(cx, id, true);
                                     }
                                     result => {
                                         let error = match result {
@@ -1242,7 +1221,7 @@ impl RemoteLinks {
         }
     }
     pub(crate) fn status_of(cx: &gpui::App, workspace: WorkspaceId) -> Option<RemoteStatus> {
-        let host = WorkspaceStore::remote_ref(cx, workspace)?.host_id();
+        let host = WorkspaceStore::remote_ref(cx, workspace)?.target.host_id();
         Some(match Self::machine_status(cx, host) {
             Some(MachineStatus::Attached) => RemoteStatus::Attached,
             Some(MachineStatus::Failed(error))
@@ -1276,7 +1255,7 @@ impl RemoteLinks {
     }
     pub(crate) fn retry_now(cx: &mut gpui::App, workspace: WorkspaceId) {
         if let Some(host) = WorkspaceStore::remote_ref(cx, workspace) {
-            Self::retry_machine_now(cx, host.host_id());
+            Self::retry_machine_now(cx, host.target.host_id());
         }
     }
     pub(crate) fn retry_machine_now(cx: &mut gpui::App, host: HostId) {
@@ -1329,23 +1308,20 @@ pub(crate) fn relink_panes(cx: &mut gpui::App, host: HostId) {
                 continue;
             };
             let size = view.update(cx, |view, _| {
-                view.mark_relinking();
-                view.terminal.size()
+                view.relink_inflight = true;
+                view.terminal.preferred_size
             });
             let route = route.clone();
-            let config = crate::terminal::remote::terminal_config_from_user(
-                cx.global::<crate::core::config::Config>(),
-            );
             let client = (*connection.client).clone();
             let result = crate::core::server::runtime().spawn(async move {
-                crate::terminal::RemoteTerminal::attach_on(client, &route, size, pane, config).await
+                crate::terminal::RemoteTerminal::attach_on(client, &route, size, pane).await
             });
             cx.spawn(async move |cx| {
                 let result = result.await;
                 view.update(cx, |view, cx| match result {
                     Ok(Ok(terminal)) => view.adopt_relink(terminal, cx),
                     result => {
-                        view.relink_settled();
+                        view.relink_inflight = false;
                         log::warn!(
                             "terminal reconnect failed: {}",
                             match result {
@@ -1409,14 +1385,14 @@ fn retract_abandoned_sheets(cx: &mut gpui::App) {
     if !cx.has_global::<crate::ui::windows::WindowRegistry>() {
         return;
     }
-    for (workspace, app) in crate::ui::windows::WindowRegistry::open_windows(cx) {
+    for (_, app) in crate::ui::windows::WindowRegistry::open_windows(cx) {
         let Some(app) = app.upgrade() else {
             continue;
         };
         if !app.read(cx).routed_auth_abandoned() {
             continue;
         }
-        let Some(handle) = crate::ui::windows::WindowRegistry::window_for(cx, workspace) else {
+        let Some(handle) = app.read(cx).ssh_prompt.window else {
             continue;
         };
         let _ = handle.update(cx, |_, window, cx| {
@@ -1434,21 +1410,48 @@ pub(crate) enum SheetOutcome {
 fn raise_auth_sheet(cx: &mut gpui::App, pending: remote_connect::PendingAuth) -> SheetOutcome {
     let host = pending.host;
     let windows = crate::ui::windows::WindowRegistry::open_windows(cx);
-    let target = windows.iter().find(|(_, app)| {
-        app.upgrade().is_some_and(|app| {
-            matches!(&app.read(cx).connect, Some(ConnectFlow::Connecting { choice }) if choice.target.host_id() == host)
+    let target = windows.iter()
+        .find(|(_, app)| {
+            app.upgrade().is_some_and(|app| {
+                app.read(cx).ssh_test.as_ref().is_some_and(|test| {
+                    test.result.is_none()
+                        && (RemoteTarget::Profile { id: test.profile }).host_id() == host
+                })
+            })
         })
-    }).or_else(|| windows.iter().find(|(workspace, _)| {
-        WorkspaceStore::remote_ref(cx, *workspace).is_some_and(|remote| remote.host_id() == host)
-    }));
+        .or_else(|| {
+            windows.iter().find(|(_, app)| {
+                app.upgrade().is_some_and(|app| {
+                    matches!(&app.read(cx).connect, Some(ConnectFlow::Connecting { choice }) if choice.target.host_id() == host)
+                })
+            })
+        })
+        .or_else(|| {
+            windows.iter().find(|(workspace, _)| {
+                WorkspaceStore::remote_ref(cx, *workspace)
+                    .is_some_and(|remote| remote.target.host_id() == host)
+            })
+        });
     let Some((workspace, app)) = target else {
-        return SheetOutcome::GiveBack(pending);
-    };
-    let Some(handle) = crate::ui::windows::WindowRegistry::window_for(cx, *workspace) else {
         return SheetOutcome::GiveBack(pending);
     };
     let Some(app) = app.upgrade() else {
         return SheetOutcome::GiveBack(pending);
+    };
+    let handle = match app.read(cx).ssh_test.as_ref() {
+        Some(test)
+            if test.result.is_none()
+                && (RemoteTarget::Profile { id: test.profile }).host_id() == host =>
+        {
+            test.window
+        }
+        _ => {
+            let Some(handle) = crate::ui::windows::WindowRegistry::window_for(cx, *workspace)
+            else {
+                return SheetOutcome::GiveBack(pending);
+            };
+            handle
+        }
     };
     handle
         .update(cx, move |_, window, cx| {

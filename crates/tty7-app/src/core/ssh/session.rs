@@ -39,7 +39,7 @@ pub struct SshConnection {
     /// the one before it: a workspace of twenty tabs on a 300ms link took ten
     /// seconds to come back, one tab at a time.
     handle: russh::client::Handle<ClientHandler>,
-    key: ConnectionKey,
+    pub(crate) key: ConnectionKey,
     remote_forwards: RemoteForwardTable,
     alive: AtomicBool,
 }
@@ -58,10 +58,6 @@ impl SshConnection {
         })
     }
 
-    pub fn key(&self) -> &ConnectionKey {
-        &self.key
-    }
-
     pub fn is_alive(&self) -> bool {
         if !self.alive.load(Ordering::SeqCst) {
             return false;
@@ -69,15 +65,11 @@ impl SshConnection {
         !self.handle.is_closed()
     }
 
-    pub(super) fn mark_dead(&self) {
-        self.alive.store(false, Ordering::SeqCst);
-    }
-
     pub async fn open_session_channel(&self) -> Result<Channel<Msg>, russh::Error> {
         match tokio::time::timeout(CHANNEL_OPEN_TIMEOUT, self.handle.channel_open_session()).await {
             Ok(result) => result,
             Err(_) => {
-                self.mark_dead();
+                self.alive.store(false, Ordering::SeqCst);
                 Err(russh::Error::ConnectionTimeout)
             }
         }
@@ -200,15 +192,30 @@ pub struct SshManager {
 }
 
 impl SshManager {
+    pub async fn test_connection(
+        spec: &SshSpec,
+        auth: Arc<dyn super::auth::AuthResponder>,
+    ) -> io::Result<()> {
+        let manager = Self {
+            conns: Mutex::new(HashMap::new()),
+        };
+        let connection = manager.connect(spec, auth).await?;
+        connection
+            .handle
+            .disconnect(
+                russh::Disconnect::ByApplication,
+                "connection test finished",
+                "en",
+            )
+            .await
+            .map_err(io::Error::other)
+    }
+
     pub fn global() -> &'static SshManager {
         static MANAGER: OnceLock<SshManager> = OnceLock::new();
         MANAGER.get_or_init(|| SshManager {
             conns: Mutex::new(HashMap::new()),
         })
-    }
-
-    pub fn handle(&self) -> tokio::runtime::Handle {
-        crate::core::server::runtime().handle().clone()
     }
 
     pub async fn connect(
@@ -270,7 +277,6 @@ impl SshManager {
                 host: spec.host.clone(),
                 port: spec.port,
                 verify_host_keys: spec.verify_host_keys,
-                skip_banner: spec.skip_banner,
                 broker: broker.clone(),
                 remote_forwards: remote_forwards.clone(),
             };
@@ -437,7 +443,6 @@ pub struct ClientHandler {
     pub host: String,
     pub port: u16,
     pub verify_host_keys: bool,
-    pub skip_banner: bool,
     pub broker: Arc<PromptBroker>,
     pub remote_forwards: RemoteForwardTable,
 }
@@ -523,21 +528,8 @@ impl ClientHandler {
             return false;
         }
         if remember {
-            // The superseded line has to go before the new one lands.
-            // `known_hosts::check` answers `Known` on any same-algorithm match,
-            // so an override that only appended left the key the user had just
-            // rejected trusted for good. If it cannot be dropped, do not append
-            // either: being asked again next time is the better half of that
-            // trade.
-            match known_hosts::forget_superseded(&self.host, self.port, key) {
-                Ok(()) => {
-                    if let Err(e) = known_hosts::append_trusted(&self.host, self.port, key) {
-                        log::warn!("failed to record host key in known_hosts: {e}");
-                    }
-                }
-                Err(e) => log::warn!(
-                    "not recording host key: the superseded known_hosts line could not be removed: {e}"
-                ),
+            if let Err(error) = known_hosts::remember(&self.host, self.port, key) {
+                log::warn!("failed to save SSH trust record: {error}");
             }
         }
         true
@@ -572,7 +564,9 @@ impl russh::client::Handler for ClientHandler {
             &self.host,
             self.port,
             server_public_key.algorithm().as_str().to_string(),
-            known_hosts::fingerprint_sha256(server_public_key),
+            server_public_key
+                .fingerprint(russh::keys::HashAlg::Sha256)
+                .to_string(),
         ) {
             HostKeyAction::Accept => Ok(true),
             HostKeyAction::Reject => Ok(false),
@@ -588,7 +582,7 @@ impl russh::client::Handler for ClientHandler {
         banner: &str,
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
-        if !self.skip_banner && !banner.is_empty() {
+        if !banner.is_empty() {
             self.broker.banner(banner.to_string());
         }
         Ok(())

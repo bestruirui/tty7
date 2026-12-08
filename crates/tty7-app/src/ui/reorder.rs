@@ -251,12 +251,8 @@ impl Reorder {
         self.rects[self.from].size.height + self.gap
     }
 
-    fn measured_slots(&self) -> impl Iterator<Item = &Bounds<Pixels>> {
-        self.rects.iter().filter(|r| r.size.height > px(0.))
-    }
-
     pub(crate) fn target(&self, pointer: Point<Pixels>) -> usize {
-        let leading = self.free_origin(pointer);
+        let leading = pointer.y - self.grab.y;
         let trailing = leading + self.rects[self.from].size.height;
         self.rects
             .iter()
@@ -277,18 +273,15 @@ impl Reorder {
             .count()
     }
 
-    fn free_origin(&self, pointer: Point<Pixels>) -> Pixels {
-        pointer.y - self.grab.y
-    }
-
     fn held_origin(&self, pointer: Point<Pixels>) -> Pixels {
-        let free = self.free_origin(pointer);
+        let free = pointer.y - self.grab.y;
         // Nothing drawn yet: there is no span to hold the row inside, so let
         // it follow the pointer rather than clamping against a made-up one.
-        let (Some(head), Some(tail)) = (self.measured_slots().next(), self.measured_slots().last())
-        else {
+        let mut measured = self.rects.iter().filter(|r| r.size.height > px(0.));
+        let Some(head) = measured.next() else {
             return free;
         };
+        let tail = measured.next_back().unwrap_or(head);
         let first = head.origin.y;
         let end = tail.origin.y + tail.size.height;
         let last_start = (end - self.rects[self.from].size.height).max(first);

@@ -104,15 +104,8 @@ impl Registration {
     }
 }
 
-/// Register both Explorer verbs for the current user.
-pub fn register() -> Result<()> {
-    platform_register()
-}
-
-/// Remove only the two Explorer verb trees owned by tty7.
-pub fn unregister() -> Result<()> {
-    platform_unregister()
-}
+#[cfg(windows)]
+pub use self::windows::{register, unregister};
 
 /// Restate the verb labels in the language the UI now runs in.
 ///
@@ -128,7 +121,8 @@ pub fn unregister() -> Result<()> {
 /// Best-effort by design: a failure here costs a log line, never a language
 /// change the user asked for.
 pub fn refresh_labels() {
-    if let Err(error) = platform_refresh_labels() {
+    #[cfg(windows)]
+    if let Err(error) = windows::refresh_labels() {
         log::warn!("could not restate the Explorer context-menu labels: {error}");
     }
 }
@@ -168,7 +162,7 @@ fn registrations(app: &Path) -> [Registration; 2] {
 mod windows {
     use super::*;
     use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt as _;
+    use tty7_common::winstr::wide_z;
 
     use windows_sys::Win32::Foundation::{
         ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS,
@@ -191,10 +185,6 @@ mod windows {
         }
     }
 
-    fn wide(value: &OsStr) -> Vec<u16> {
-        value.encode_wide().chain(std::iter::once(0)).collect()
-    }
-
     fn io_error(action: &str, code: u32) -> anyhow::Error {
         anyhow::anyhow!(
             "{action}: {}",
@@ -203,7 +193,7 @@ mod windows {
     }
 
     fn create_key(path: &str) -> Result<RegistryKey> {
-        let path = wide(OsStr::new(path));
+        let path = wide_z(path);
         let mut key: HKEY = std::ptr::null_mut();
         // SAFETY: all input pointers reference live locals; the optional class,
         // security and disposition pointers are null as permitted by the API.
@@ -227,9 +217,9 @@ mod windows {
     }
 
     fn set_string(key: &RegistryKey, name: Option<&OsStr>, value: &OsStr) -> Result<()> {
-        let name = name.map(wide);
+        let name = name.map(wide_z);
         let name_ptr = name.as_ref().map_or(std::ptr::null(), |name| name.as_ptr());
-        let value = wide(value);
+        let value = wide_z(value);
         let byte_len = u32::try_from(value.len() * 2)
             .context("the tty7 Explorer registry value is too long")?;
         // SAFETY: the key is writable, and both optional name and value point
@@ -254,7 +244,7 @@ mod windows {
     }
 
     fn delete_tree(path: &str) -> Result<()> {
-        let path = wide(OsStr::new(path));
+        let path = wide_z(path);
         // SAFETY: `path` is a live, NUL-terminated UTF-16 string. Only tty7's
         // own verb key is named, never a shared parent such as `shell`.
         let code = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, path.as_ptr()) };
@@ -277,7 +267,8 @@ mod windows {
         }
     }
 
-    pub(super) fn register() -> Result<()> {
+    /// Register both Explorer verbs for the current user.
+    pub fn register() -> Result<()> {
         let app = application_path()?;
         for registration in registrations(&app) {
             replace_entry_with(&registration, delete_tree, write_entry_contents)?;
@@ -286,7 +277,8 @@ mod windows {
         Ok(())
     }
 
-    pub(super) fn unregister() -> Result<()> {
+    /// Remove only the two Explorer verb trees owned by tty7.
+    pub fn unregister() -> Result<()> {
         // Try both removals even when one fails, so a damaged first key cannot
         // strand the independent second menu entry forever.
         let directory = delete_tree(DIRECTORY_KEY);
@@ -302,7 +294,7 @@ mod windows {
     /// Deliberately open rather than create: this is the call that makes
     /// [`refresh_labels`] unable to resurrect a menu the user removed.
     fn open_existing(path: &str) -> Result<Option<RegistryKey>> {
-        let path = wide(OsStr::new(path));
+        let path = wide_z(path);
         let mut key: HKEY = std::ptr::null_mut();
         // SAFETY: `path` is a live, NUL-terminated UTF-16 string and `key` is a
         // live local the API fills in only on success.
@@ -340,39 +332,14 @@ mod windows {
     }
 }
 
-#[cfg(windows)]
-fn platform_register() -> Result<()> {
-    windows::register()
-}
-
-#[cfg(windows)]
-fn platform_unregister() -> Result<()> {
-    windows::unregister()
-}
-
-#[cfg(windows)]
-fn platform_refresh_labels() -> Result<()> {
-    windows::refresh_labels()
-}
-
 #[cfg(not(windows))]
-fn platform_register() -> Result<()> {
+pub fn register() -> Result<()> {
     anyhow::bail!("Windows Explorer integration is only available on Windows")
 }
 
 #[cfg(not(windows))]
-fn platform_unregister() -> Result<()> {
+pub fn unregister() -> Result<()> {
     anyhow::bail!("Windows Explorer integration is only available on Windows")
-}
-
-/// Nothing to restate: the verbs exist only on Windows.
-///
-/// Silent rather than an error like the two above, because this one is called
-/// on every language change on every platform. Refusing here would put a
-/// warning in the log of every macOS and Linux user who picks a language.
-#[cfg(not(windows))]
-fn platform_refresh_labels() -> Result<()> {
-    Ok(())
 }
 
 #[cfg(test)]

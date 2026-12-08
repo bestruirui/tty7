@@ -6,13 +6,12 @@ use std::rc::Rc;
 
 use super::kit::{self, BtnKind, Tk, fs};
 use super::*;
-use crate::ui::app::{TITLE_BAR_CENTRE, TitleBarRow as _};
+use crate::ui::app::{TILE_TRAILING_INSET, TitleBarRow as _};
+use crate::ui::title_bar::chrome_tile;
+use gpui::component::button::Button;
 
 /// What a menu row does when picked.
 pub(crate) type PickFn = Rc<dyn Fn(&mut Tty7App, &mut Window, &mut Context<Tty7App>)>;
-
-/// The settings page's own close tile, hung in the top band's right corner.
-const CLOSE_TILE: f32 = 26.;
 
 /// One line of a dropdown's menu.
 pub(crate) enum MenuEntry {
@@ -57,7 +56,8 @@ impl Tty7App {
     fn settings_entry_modified(&self, entry: &SearchEntry, cx: &App) -> bool {
         if entry.title == L10nKey::SettingsMobileAccess
             && let Some((enabled, _)) = self
-                .active_settings()
+                .settings
+                .as_ref()
                 .and_then(|s| s.mobile_status.as_ref())
         {
             return *enabled;
@@ -94,7 +94,8 @@ impl Tty7App {
     // ── Popovers ─────────────────────────────────────────────────────────
 
     pub(crate) fn settings_menu_open(&self, id: &str) -> bool {
-        self.active_settings()
+        self.settings
+            .as_ref()
             .and_then(|s| s.menu.as_ref())
             .is_some_and(|m| m.as_ref() == id)
     }
@@ -110,7 +111,7 @@ impl Tty7App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(s) = self.active_settings_mut() else {
+        let Some(s) = self.settings.as_mut() else {
             return;
         };
         if s.menu.as_ref() == Some(&id) {
@@ -125,7 +126,7 @@ impl Tty7App {
         let query = s.menu_query.clone();
         let scroll = s.menu_scroll.clone();
         query.update(cx, |q, cx| q.set_value("", window, cx));
-        if let Some(s) = self.active_settings_mut() {
+        if let Some(s) = self.settings.as_mut() {
             // Clearing the query resets the highlight; put it back.
             s.menu_hi = highlight;
         }
@@ -138,7 +139,7 @@ impl Tty7App {
     }
 
     pub(crate) fn close_settings_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(s) = self.active_settings_mut() else {
+        let Some(s) = self.settings.as_mut() else {
             return;
         };
         if s.menu.take().is_some() {
@@ -173,6 +174,9 @@ impl Tty7App {
             open,
             &tk,
         )
+        .when(cfg!(test), |trigger| {
+            trigger.debug_selector(|| format!("{id}-trigger"))
+        })
         .on_click(cx.listener(move |this, _, window, cx| {
             this.toggle_settings_menu(toggle_id.clone(), checked_at, false, window, cx)
         }));
@@ -220,6 +224,9 @@ impl Tty7App {
                         false,
                         &tk,
                     )
+                    .when(cfg!(test), |row| {
+                        row.debug_selector(|| format!("{id}-item-{i}"))
+                    })
                     .when(ticks, |r| r.child(kit::check_mark(checked, &tk)))
                     .when(!ticks, |r| r.pl(px(12.)))
                     .child(
@@ -244,7 +251,9 @@ impl Tty7App {
                     })),
                 ),
                 MenuEntry::Heading(text) => panel.child(kit::menu_heading(text, &tk)),
-                MenuEntry::Separator => panel.child(kit::menu_separator(&tk)),
+                MenuEntry::Separator => {
+                    panel.child(div().h(px(1.)).mx(px(6.)).my(px(4.)).bg(tk.k08))
+                }
                 MenuEntry::Note(text) => panel.child(
                     div()
                         .px(px(8.))
@@ -287,7 +296,7 @@ impl Tty7App {
             this.toggle_settings_menu(toggle_id.clone(), start, true, window, cx)
         }));
         let popover = open.then(|| {
-            let Some(s) = self.active_settings() else {
+            let Some(s) = self.settings.as_ref() else {
                 return div();
             };
             let query = s.menu_query.read(cx).value().trim().to_lowercase();
@@ -329,7 +338,7 @@ impl Tty7App {
                             .child(option.label.clone()),
                     )
                     .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                        if let Some(s) = this.active_settings_mut()
+                        if let Some(s) = this.settings.as_mut()
                             && s.menu_hi != row
                         {
                             s.menu_hi = row;
@@ -363,7 +372,7 @@ impl Tty7App {
                     let len = keys_visible.len();
                     match key {
                         "down" | "up" => {
-                            if let Some(s) = this.active_settings_mut() {
+                            if let Some(s) = this.settings.as_mut() {
                                 let hi = s.menu_hi.min(len.saturating_sub(1));
                                 s.menu_hi = if key == "down" {
                                     (hi + 1).min(len.saturating_sub(1))
@@ -376,7 +385,7 @@ impl Tty7App {
                             cx.notify();
                         }
                         "enter" => {
-                            let hi = this.active_settings().map(|s| s.menu_hi).unwrap_or(0);
+                            let hi = this.settings.as_ref().map(|s| s.menu_hi).unwrap_or(0);
                             if let Some(&ix) = keys_visible.get(hi.min(len.saturating_sub(1))) {
                                 this.close_settings_menu(window, cx);
                                 keys_pick(this, ix, window, cx);
@@ -456,21 +465,6 @@ impl Tty7App {
         control: AnyElement,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        self.settings_row_gated_when(label, desc, control, false, cx)
-    }
-
-    /// The same row, greyed out when `gated` — for a control another setting
-    /// has switched off, whose own value is still there for when it comes back.
-    ///
-    /// Only the text dims. The control draws its own disabled state.
-    pub(crate) fn settings_row_gated_when(
-        &self,
-        label: impl Into<String>,
-        desc: impl Into<String>,
-        control: AnyElement,
-        gated: bool,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
         let tk = Tk::of(cx);
         let label = label.into();
         let desc = desc.into();
@@ -487,13 +481,15 @@ impl Tty7App {
             .find(|entry| t(entry.title) == label);
         let modified = entry.is_some_and(|entry| self.settings_entry_modified(entry, cx));
         let capture = self
-            .active_settings()
+            .settings
+            .as_ref()
             .is_some_and(|s| s.search_rows.borrow().is_some());
         // Descriptions can carry live status, so they must not take part in
         // the identity that preserves GPUI's hover state.
         let element_id = settings_row_id(&label);
         let (hit, miss) = match self
-            .active_settings()
+            .settings
+            .as_ref()
             .filter(|s| !s.search_active && !capture)
         {
             Some(s) => {
@@ -513,7 +509,7 @@ impl Tty7App {
         // The control never shrinks, so on a narrow pane it would squeeze the
         // label column to a letter per line. Below the width where both still
         // fit, the control goes on a line of its own instead.
-        let stacked = self.settings_row_under(STACK_ROW_BELOW, cx);
+        let stacked = self.settings_row_width.get() < STACK_ROW_BELOW * ui_scale(cx);
         // The reset sits on the label's own line, beside the name it resets,
         // so a changed row keeps the height of an unchanged one. Rows the
         // catalog cannot reset in place still say they differ.
@@ -532,6 +528,9 @@ impl Tty7App {
                     line.child(
                         div()
                             .id(SharedString::from(format!("reset-setting-{key:?}")))
+                            .when(cfg!(test), |reset| {
+                                reset.debug_selector(|| format!("reset-setting-{key:?}"))
+                            })
                             .role(gpui::Role::Button)
                             .aria_label(reset_name.clone())
                             .flex_shrink_0()
@@ -553,20 +552,20 @@ impl Tty7App {
                         .child(t(L10nKey::SettingsModified)),
                 ),
             });
-        let labels = v_flex()
-            .gap(px(2.))
-            .min_w_0()
-            .when(gated, |col| col.opacity(0.45))
-            .child(title_line)
-            .when(!desc.is_empty(), |col| {
-                col.child(
-                    div()
-                        .text_size(fs(12.))
-                        .line_height(px(17.))
-                        .text_color(tk.k5)
-                        .child(desc),
-                )
-            });
+        let labels =
+            v_flex()
+                .gap(px(2.))
+                .min_w_0()
+                .child(title_line)
+                .when(!desc.is_empty(), |col| {
+                    col.child(
+                        div()
+                            .text_size(fs(12.))
+                            .line_height(px(17.))
+                            .text_color(tk.k5)
+                            .child(desc),
+                    )
+                });
         let row = div()
             .id(element_id)
             .role(gpui::Role::Group)
@@ -595,7 +594,8 @@ impl Tty7App {
             );
         if capture {
             if let Some(entry) = entry {
-                self.active_settings()
+                self.settings
+                    .as_ref()
                     .unwrap()
                     .search_rows
                     .borrow_mut()
@@ -618,14 +618,15 @@ impl Tty7App {
     ) -> Div {
         let tk = Tk::of(cx);
         let focused = self.settings_input_focused(input, cx);
-        kit::text_field(input, focused, invalid, &tk, cx)
+        kit::text_field(input, focused, invalid, false, &tk, cx)
             .w(px(width))
             .max_w_full()
     }
 
     pub(crate) fn settings_input_focused(&self, input: &Entity<InputState>, cx: &App) -> bool {
         let handle = input.read(cx).focus_handle(cx);
-        self.active_settings()
+        self.settings
+            .as_ref()
             .and_then(|s| s.focused.borrow().clone())
             .is_some_and(|f| f == handle)
     }
@@ -677,19 +678,7 @@ impl Tty7App {
     ///
     /// The custom row writes nothing — there is no bucket value behind it — so
     /// picking it only closes the menu.
-    pub(crate) fn settings_choice_valued(
-        &self,
-        id: impl Into<SharedString>,
-        options: &[&str],
-        selected: Option<usize>,
-        custom_label: Option<String>,
-        cx: &mut Context<Self>,
-        on_pick: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
-    ) -> AnyElement {
-        self.settings_choice_full(id, options, selected, custom_label, cx, on_pick)
-    }
-
-    fn settings_choice_full(
+    pub(super) fn settings_choice_full(
         &self,
         id: impl Into<SharedString>,
         options: &[&str],
@@ -811,16 +800,16 @@ impl Tty7App {
         // carries its own copy, dimmed the way the workspace dims it.
         let background_layers = crate::ui::app::overlay_surface_layers(cx);
 
-        let (focus_handle, section, search) = match self.active_settings() {
+        let (focus_handle, section, search) = match self.settings.as_ref() {
             Some(s) => (s.focus_handle.clone(), s.section, s.search.clone()),
             None => return div(),
         };
-        if let Some(s) = self.active_settings() {
+        if let Some(s) = self.settings.as_ref() {
             s.focused.replace(window.focused(cx));
         }
         let query = search.read(cx).value().trim().to_lowercase();
-        let searching = self.active_settings().is_some_and(|s| s.search_active);
-        let menu_open = self.active_settings().is_some_and(|s| s.menu.is_some());
+        let searching = self.settings.as_ref().is_some_and(|s| s.search_active);
+        let menu_open = self.settings.as_ref().is_some_and(|s| s.menu.is_some());
 
         let viewport_w = window.viewport_size().width.as_f32();
         let scale = ui_scale(cx);
@@ -833,12 +822,12 @@ impl Tty7App {
         // anchor lands on the first matching row, and `scroll_to` reads where
         // it ended up on the frame after this one.
         if searching
-            && let Some(s) = self.active_settings()
+            && let Some(s) = self.settings.as_ref()
             && s.reveal_first_hit.replace(false)
         {
             s.search_anchor.scroll_to(window, cx);
         }
-        if let Some(s) = self.active_settings()
+        if let Some(s) = self.settings.as_ref()
             && !searching
             && s.reveal_first_hit.get()
         {
@@ -887,7 +876,7 @@ impl Tty7App {
                 .text_color(tk.k5)
                 .cursor_pointer()
                 .hover(move |s| s.text_color(tk.fg))
-                .child(Icon::empty().path("icons/settings/back.svg").size(px(10.)))
+                .child(Icon::new(IconName::ChevronLeft).size(px(12.)))
                 .child(t(L10nKey::SettingsNavInput))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.navigate_settings(SettingsSection::KeyboardMouse, None, window, cx)
@@ -914,7 +903,7 @@ impl Tty7App {
             .id("settings-content")
             .size_full()
             .overflow_y_scroll()
-            .when_some(self.active_settings(), |pane, s| {
+            .when_some(self.settings.as_ref(), |pane, s| {
                 pane.track_scroll(&s.content_scroll)
             })
             .child(
@@ -942,7 +931,7 @@ impl Tty7App {
                     .px(px(56.))
                     .children(back),
             )
-            .when_some(self.active_settings(), |pane, s| {
+            .when_some(self.settings.as_ref(), |pane, s| {
                 pane.child(crate::ui::scrollbar::with_inset_vertical_scrollbar(
                     "settings-content-scrollbar",
                     body,
@@ -974,7 +963,7 @@ impl Tty7App {
                     cx.stop_propagation();
                     return;
                 }
-                if let Some(s) = this.active_settings_mut()
+                if let Some(s) = this.settings.as_mut()
                     && s.kb_conflict.take().is_some()
                 {
                     cx.notify();
@@ -982,10 +971,10 @@ impl Tty7App {
                     return;
                 }
                 if searching {
-                    if let Some(s) = this.active_settings_mut() {
+                    if let Some(s) = this.settings.as_mut() {
                         s.modified_only = false;
                     }
-                    if let Some(s) = this.active_settings() {
+                    if let Some(s) = this.settings.as_ref() {
                         s.search
                             .clone()
                             .update(cx, |s, cx| s.set_value("", window, cx));
@@ -1016,29 +1005,18 @@ impl Tty7App {
             )
             .child(
                 div()
-                    .id("settings-close")
                     .absolute()
-                    .top(px(TITLE_BAR_CENTRE - CLOSE_TILE / 2.))
-                    .right(px(12.))
-                    .size(px(CLOSE_TILE))
-                    .rounded(px(6.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
+                    .top(px(TILE_TRAILING_INSET))
+                    .right(px(TILE_TRAILING_INSET))
                     .occlude()
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(tk.k05))
                     .child(
-                        Icon::empty()
-                            .path("icons/settings/close.svg")
-                            .size(px(10.))
-                            .text_color(tk.k45),
-                    )
-                    .tooltip(|window, cx| {
-                        gpui::component::tooltip::Tooltip::new(t(L10nKey::Close)).build(window, cx)
-                    })
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.close_settings_checked(window, cx)),
+                        chrome_tile(Button::new("settings-close").icon(IconName::Close), cx)
+                            .rounded_lg()
+                            .accessibility_label(t(L10nKey::Close))
+                            .tooltip(t(L10nKey::Close))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.close_settings_checked(window, cx)
+                            })),
                     ),
             )
             // While a popover is open the page under it only takes one click:
@@ -1083,7 +1061,8 @@ impl Tty7App {
         };
         if self.theme_draft_dirty() {
             let error = self
-                .active_settings()
+                .settings
+                .as_ref()
                 .and_then(|s| s.theme_draft_error.clone());
             out.push(
                 v_flex()
@@ -1126,9 +1105,12 @@ impl Tty7App {
                     .into_any_element(),
             );
         }
-        if let Some(error) = self.active_settings().and_then(|s| s.save_error.clone()) {
+        if let Some(error) = self.settings.as_ref().and_then(|s| s.save_error.clone()) {
             out.push(
                 v_flex()
+                    .when(cfg!(test), |notice| {
+                        notice.debug_selector(|| "settings-save-error".into())
+                    })
                     .gap(px(10.))
                     .child(
                         div()
@@ -1163,7 +1145,7 @@ impl Tty7App {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let tk = Tk::of(cx);
-        let Some(s) = self.active_settings() else {
+        let Some(s) = self.settings.as_ref() else {
             return div().into_any_element();
         };
         let section = s.section.navigation_section();
@@ -1203,8 +1185,7 @@ impl Tty7App {
                 .when(active, |r| r.bg(gpui::rgb(rail.selected)))
                 .when(!active, |r| r.hover(move |s| s.bg(gpui::rgb(rail.hover))))
                 .child(
-                    Icon::empty()
-                        .path(target.icon_path())
+                    Icon::new(target.icon())
                         .size(px(14.))
                         .text_color(if active { tk.fg } else { tk.nav }),
                 )
@@ -1320,7 +1301,7 @@ impl Tty7App {
                                 .checked(modified_only),
                         )
                         .on_click(cx.listener(|this, _, _window, cx| {
-                            if let Some(s) = this.active_settings_mut() {
+                            if let Some(s) = this.settings.as_mut() {
                                 s.modified_only = !s.modified_only;
                             }
                             this.autoselect_settings_search(cx);
@@ -1341,10 +1322,10 @@ impl Tty7App {
     ) {
         let key = ev.keystroke.key.as_str();
         if key == "f" && ev.keystroke.modifiers.secondary(cx) && !ev.keystroke.modifiers.shift {
-            if let Some(s) = self.active_settings() {
+            if let Some(s) = self.settings.as_ref() {
                 let handle = s.search.read(cx).focus_handle(cx);
                 window.focus(&handle, cx);
-                if let Some(s) = self.active_settings_mut() {
+                if let Some(s) = self.settings.as_mut() {
                     s.menu = None;
                 }
                 cx.stop_propagation();
@@ -1354,13 +1335,14 @@ impl Tty7App {
         }
         if !searching
             || !self
-                .active_settings()
+                .settings
+                .as_ref()
                 .is_some_and(|s| s.search.read(cx).focus_handle(cx).is_focused(window))
             || !matches!(key, "up" | "down" | "enter")
         {
             return;
         }
-        let Some(s) = self.active_settings() else {
+        let Some(s) = self.settings.as_ref() else {
             return;
         };
         let query = s.search.read(cx).value().trim().to_lowercase();
@@ -1380,7 +1362,7 @@ impl Tty7App {
                     entry.section
                 };
                 self.navigate_settings(target, Some(entry.title), window, cx);
-            } else if let Some(s) = self.active_settings_mut() {
+            } else if let Some(s) = self.settings.as_mut() {
                 s.search_selection = if key == "down" {
                     (index + 1).min(count - 1)
                 } else {
@@ -1402,7 +1384,7 @@ impl Tty7App {
     ) {
         self.with_settings_edits_resolved(window, cx, move |this, window, cx| {
             this.navigate_settings(SettingsSection::Keybindings, None, window, cx);
-            if let Some(s) = this.active_settings() {
+            if let Some(s) = this.settings.as_ref() {
                 s.shortcut_search
                     .clone()
                     .update(cx, |s, cx| s.set_value(action, window, cx));
@@ -1417,7 +1399,7 @@ impl Tty7App {
         cx: &mut Context<Self>,
     ) -> (String, Option<String>, AnyElement) {
         let tk = Tk::of(cx);
-        let Some(state) = self.active_settings() else {
+        let Some(state) = self.settings.as_ref() else {
             return (String::new(), None, div().into_any_element());
         };
         let query = state.search.read(cx).value().trim().to_lowercase();
@@ -1464,7 +1446,8 @@ impl Tty7App {
             }
         }
         let mut controls = self
-            .active_settings()
+            .settings
+            .as_ref()
             .unwrap()
             .search_rows
             .borrow_mut()
@@ -1497,7 +1480,7 @@ impl Tty7App {
                 let row = control.unwrap_or_else(|| {
                     self.settings_row(
                         t(title),
-                        entry.description(),
+                        entry.description.map_or("", t),
                         kit::button(
                             SharedString::from(format!("search-open-{title:?}")),
                             t(L10nKey::SettingsOpenSetting),
@@ -1518,7 +1501,8 @@ impl Tty7App {
                             d.bg(tk.k04).rounded(px(7.)).mx(px(-8.)).px(px(8.))
                         })
                         .when_some(
-                            self.active_settings()
+                            self.settings
+                                .as_ref()
                                 .filter(|_| selected)
                                 .map(|s| s.search_anchor.clone()),
                             |d, anchor| d.anchor_scroll(Some(anchor)),
@@ -1579,7 +1563,8 @@ impl Tty7App {
                         .when(selected, |d| d.bg(tk.k04))
                         .hover(move |s| s.bg(tk.k04))
                         .when_some(
-                            self.active_settings()
+                            self.settings
+                                .as_ref()
                                 .filter(|_| selected)
                                 .map(|s| s.search_anchor.clone()),
                             |d, anchor| d.anchor_scroll(Some(anchor)),

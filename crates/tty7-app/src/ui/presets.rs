@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
-use alacritty_terminal::vte::ansi::Rgb;
 use gpui::{App, Global, Hsla};
 use serde::Deserialize;
+use tty7_ghostty::GhosttyColorRgb as Rgb;
 
 use crate::terminal::palette::ActivePalette;
 
@@ -148,12 +148,8 @@ pub struct ActiveAccent(pub u32);
 impl Global for ActiveAccent {}
 
 impl Theme {
-    pub fn background_color(&self) -> u32 {
-        self.background.color()
-    }
-
     pub fn neutrals(&self) -> Neutrals {
-        let bg = self.background_color();
+        let bg = self.background.color();
         let fg = legible_foreground(bg, self.foreground);
         // One continuous surface: the rails share the window's fill and are
         // told apart from the pane area by a hairline alone. A tinted rail
@@ -244,12 +240,12 @@ impl Theme {
             sidebar_fg: title_ink(sidebar, title_floor),
             rail,
             rail_fg: title_ink(rail, rail_title_floor),
-            accent: legible_accent(bg, self.accent),
+            accent: legible_ink(bg, self.accent, ACCENT_FLOOR),
         }
     }
 
     pub fn surface(&self, base: u32) -> Surface {
-        let bg = self.background_color();
+        let bg = self.background.color();
         let fg = legible_foreground(bg, self.foreground);
         let selected = raise(base, fg, state::SELECTED);
         let text_resting = dim(fg, base, state::TEXT_RESTING);
@@ -335,7 +331,7 @@ impl Theme {
     }
 
     pub fn semantics(&self) -> Semantics {
-        let bg = self.background_color();
+        let bg = self.background.color();
         let fg = legible_foreground(bg, self.foreground);
         let build = |seed: u32| {
             let fill = self.clear_ink(seed, ACCENT_FLOOR);
@@ -363,7 +359,7 @@ impl Theme {
 
     pub fn surfaces(&self) -> Surfaces {
         let m = self.neutrals();
-        let fg = legible_foreground(self.background_color(), self.foreground);
+        let fg = legible_foreground(self.background.color(), self.foreground);
         // The panels once climbed a rung *above* the window (1.50), when a
         // regular-weight current tab was the faintest mark in its column. The
         // current title is SEMIBOLD now and carries that on its own; a heavy
@@ -388,30 +384,10 @@ impl Theme {
         }
     }
 
-    pub fn active_palette(&self, legible: bool) -> ActivePalette {
-        let bg = self.background_color();
+    pub fn active_palette(&self) -> ActivePalette {
+        let bg = self.background.color();
         let fg = legible_foreground(bg, self.foreground);
-        let mut ansi16 = [Rgb { r: 0, g: 0, b: 0 }; 16];
-        for (i, (r, g, b)) in self.ansi16.iter().enumerate() {
-            let ink = (*r as u32) << 16 | (*g as u32) << 8 | *b as u32;
-            // The bright half of the palette (SGR 90-97) is the shell's
-            // readable-variant family: PSReadLine paints parameters, operators
-            // and members with it, so a bright slot that cannot clear the text
-            // floor on the theme background is walked toward the foreground
-            // until it can — the same rescue `sidebar_fg` uses. Dark themes
-            // tend to author it as a muted grey (invisible), light themes as a
-            // pale grey (invisible the other way); both are lifted here, while
-            // already-legible slots render byte-for-byte as authored. The
-            // `legible` flag mirrors Settings → Appearance: off renders the
-            // palette exactly as authored.
-            ansi16[i] = rgb_bytes(if legible && i >= 8 {
-                at_least(ink, fg, bg, TEXT_FLOOR)
-            } else {
-                ink
-            });
-        }
         ActivePalette {
-            ansi16,
             sel_bg: rgb_bytes(mix(bg, fg, 0.24)),
         }
     }
@@ -527,15 +503,6 @@ pub(crate) fn caret_ink(caret: Hsla, background: Hsla, foreground: Hsla) -> Hsla
     }
 }
 
-/// Whether a filled shape needs a hairline to stay a shape. A brand colour is a
-/// fixed value; a theme background is not, and pure black on a dark window is
-/// no shape at all.
-pub(crate) fn needs_edge(fill: u32, surface: Hsla) -> bool {
-    let rgb = crate::terminal::palette::hsla_to_rgb(surface);
-    let packed = (rgb.r as u32) << 16 | (rgb.g as u32) << 8 | rgb.b as u32;
-    contrast(fill, packed) < 1.25
-}
-
 /// Whether a surface is dark enough that a halo cut in its own colour stops
 /// reading as a ring and starts reading as a hole.
 pub(crate) fn surface_is_dark(surface: Hsla) -> bool {
@@ -559,15 +526,7 @@ fn rgb_bytes(n: u32) -> Rgb {
 }
 
 fn relative_luminance(c: u32) -> f32 {
-    fn chan(v: u32) -> f32 {
-        let s = v as f32 / 255.0;
-        if s <= 0.03928 {
-            s / 12.92
-        } else {
-            ((s + 0.055) / 1.055).powf(2.4)
-        }
-    }
-    0.2126 * chan(c >> 16 & 0xff) + 0.7152 * chan(c >> 8 & 0xff) + 0.0722 * chan(c & 0xff)
+    rgb_bytes(c).luminance() as f32
 }
 
 #[cfg(test)]
@@ -577,9 +536,7 @@ fn channel_distance(a: u32, b: u32) -> u32 {
 }
 
 pub(crate) fn contrast(a: u32, b: u32) -> f32 {
-    let (l1, l2) = (relative_luminance(a), relative_luminance(b));
-    let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
-    (hi + 0.05) / (lo + 0.05)
+    rgb_bytes(a).contrast(&rgb_bytes(b)) as f32
 }
 
 /// The opaque ink SGR 2 (faint) text is painted in on a light cell, when the
@@ -731,10 +688,6 @@ fn legible_ink(bg: u32, seed: u32, floor: f32) -> u32 {
     bisect_contrast(seed, away, bg, floor)
 }
 
-fn legible_accent(bg: u32, accent: u32) -> u32 {
-    legible_ink(bg, accent, ACCENT_FLOOR)
-}
-
 fn legible_foreground(bg: u32, fg: u32) -> u32 {
     if contrast(bg, fg) >= 4.5 {
         return fg;
@@ -811,9 +764,6 @@ pub fn to_yaml(t: &Theme) -> String {
     fn hex(c: u32) -> String {
         format!("\"#{:06x}\"", c & 0xff_ffff)
     }
-    fn rgb_hex((r, g, b): (u8, u8, u8)) -> String {
-        format!("\"#{r:02x}{g:02x}{b:02x}\"")
-    }
     let mut s = String::new();
     s.push_str(&format!("name: {:?}\n", t.name));
     match &t.background {
@@ -852,7 +802,7 @@ pub fn to_yaml(t: &Theme) -> String {
     }
     let row = |range: std::ops::Range<usize>| {
         range
-            .map(|i| rgb_hex(t.ansi16[i]))
+            .map(|i| hex(t.ansi_seed(i)))
             .collect::<Vec<_>>()
             .join(", ")
     };
@@ -1087,8 +1037,8 @@ impl FillFile {
 fn expand_path(p: &str) -> PathBuf {
     let p = p.trim();
     if let Some(rest) = p.strip_prefix("~/") {
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join(rest);
+        if let Some(home) = std::env::home_dir() {
+            return home.join(rest);
         }
     }
     let path = PathBuf::from(p);
@@ -1548,7 +1498,7 @@ mod tests {
     #[test]
     fn foreground_is_legible_on_background() {
         for t in builtins() {
-            let ratio = contrast(t.background_color(), t.foreground);
+            let ratio = contrast(t.background.color(), t.foreground);
             assert!(
                 ratio >= 4.0,
                 "{}: fg/bg contrast too low ({ratio:.2})",
@@ -1581,115 +1531,11 @@ mod tests {
     }
 
     #[test]
-    fn bright_slots_clear_the_text_floor_on_their_background() {
-        // The renderer reads this palette for every pane, so every bright slot
-        // must be legible on the theme background — SGR 90-97 is the family
-        // PSReadLine paints parameters/operators/members with.
-        for t in builtins() {
-            let bg = t.background_color();
-            let ap = t.active_palette(true);
-            for (i, c) in ap.ansi16.iter().enumerate().skip(8) {
-                let ink = (c.r as u32) << 16 | (c.g as u32) << 8 | c.b as u32;
-                assert!(
-                    contrast(ink, bg) >= TEXT_FLOOR - 0.01,
-                    "{}/ansi16[{i}]: bright slot {ink:#08x} only {:.2}:1 on the background",
-                    t.id,
-                    contrast(ink, bg)
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn legible_bright_slots_keep_their_authored_values() {
-        // The lift is a rescue, not a restyle: a bright slot that already
-        // clears the floor must come out of `active_palette` untouched.
-        for t in builtins() {
-            let bg = t.background_color();
-            let ap = t.active_palette(true);
-            for (i, (r, g, b)) in t.ansi16.iter().enumerate().skip(8) {
-                let authored = (*r as u32) << 16 | (*g as u32) << 8 | *b as u32;
-                let rendered = (ap.ansi16[i].r as u32) << 16
-                    | (ap.ansi16[i].g as u32) << 8
-                    | ap.ansi16[i].b as u32;
-                if contrast(authored, bg) >= TEXT_FLOOR {
-                    assert_eq!(
-                        rendered, authored,
-                        "{}/ansi16[{i}]: a legible bright slot was touched",
-                        t.id
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn palette_renders_as_authored_when_legibility_is_off() {
-        // The Settings → Appearance switch turns the rescue off entirely: the
-        // renderer then sees every slot byte-for-byte as authored.
-        for t in builtins() {
-            let ap = t.active_palette(false);
-            for (i, (r, g, b)) in t.ansi16.iter().enumerate() {
-                let rendered = (ap.ansi16[i].r as u32) << 16
-                    | (ap.ansi16[i].g as u32) << 8
-                    | ap.ansi16[i].b as u32;
-                assert_eq!(
-                    rendered,
-                    (*r as u32) << 16 | (*g as u32) << 8 | *b as u32,
-                    "{}/ansi16[{i}]: palette changed with legibility off",
-                    t.id
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn dark_bright_black_is_lifted_past_the_floor() {
-        // The reported bug: PSReadLine paints parameters/operators/members
-        // with DarkGray (SGR 90 → bright black), and the dark builtins author
-        // that slot far below the floor, so the tokens vanished on the dark
-        // background. The palette the renderer sees must come out lifted.
-        for (id, authored) in [
-            ("dracula", 0x555555),
-            ("harbor", 0x292929),
-            ("one_dark_pro", 0x5c6370),
-            ("rose_pine", 0x6e6a86),
-        ] {
-            let t = builtins().into_iter().find(|t| t.id == id).unwrap();
-            let c = t.active_palette(true).ansi16[8];
-            let rendered = (c.r as u32) << 16 | (c.g as u32) << 8 | c.b as u32;
-            assert_ne!(rendered, authored, "{id}: brightBlack was left as authored");
-            assert!(
-                contrast(rendered, t.background_color()) >= TEXT_FLOOR - 0.01,
-                "{id}: brightBlack {rendered:#08x} still only {:.2}:1 on the background",
-                contrast(rendered, t.background_color())
-            );
-        }
-        // Light themes hit the same wall from the other side: a pale
-        // bright-black vanishes on a near-white background.
-        let latte = builtins()
-            .into_iter()
-            .find(|t| t.id == "catppuccin_latte")
-            .unwrap();
-        let c = latte.active_palette(true).ansi16[8];
-        let rendered = (c.r as u32) << 16 | (c.g as u32) << 8 | c.b as u32;
-        assert_ne!(
-            rendered, 0xacb0be,
-            "catppuccin_latte: brightBlack was left as authored"
-        );
-        assert!(
-            contrast(rendered, latte.background_color()) >= TEXT_FLOOR - 0.01,
-            "catppuccin_latte: brightBlack {rendered:#08x} still only {:.2}:1",
-            contrast(rendered, latte.background_color())
-        );
-    }
-
-    #[test]
     fn selection_surface_stays_on_the_background_side() {
         for t in builtins() {
-            let ap = t.active_palette(true);
+            let ap = t.active_palette();
             let sel = (ap.sel_bg.r as u32) << 16 | (ap.sel_bg.g as u32) << 8 | ap.sel_bg.b as u32;
-            let to_bg = contrast(sel, t.background_color());
+            let to_bg = contrast(sel, t.background.color());
             let to_fg = contrast(sel, t.foreground);
             assert!(
                 to_fg > to_bg,
@@ -1775,7 +1621,7 @@ mod tests {
     #[test]
     fn dracula_selection_matches_the_signed_off_greys() {
         let dracula = builtins().into_iter().find(|t| t.id == "dracula").unwrap();
-        let bg = dracula.background_color();
+        let bg = dracula.background.color();
         // The resting rung is checked as `state::SELECTED` on the sidebar
         // fill it was signed off on — the old rail, 3% toward the foreground —
         // rather than on today's rail, which has since gone flat onto the
@@ -1889,7 +1735,7 @@ mod tests {
     #[test]
     fn semantic_colors_clear_their_floors() {
         for t in builtins() {
-            let bg = t.background_color();
+            let bg = t.background.color();
             let m = t.neutrals();
             let s = t.semantics();
             for (name, c) in [
@@ -1953,10 +1799,7 @@ mod tests {
         assert_eq!(before.success.ink, after.success.ink);
         assert_eq!(before.warning.ink, after.warning.ink);
         assert_eq!(before.link.ink, after.link.ink);
-        assert_ne!(
-            theme.active_palette(false).ansi16[1],
-            theme.active_palette(false).ansi16[2]
-        );
+        assert_ne!(theme.ansi16[1], theme.ansi16[2]);
     }
 
     #[test]
@@ -2127,7 +1970,7 @@ mod tests {
     #[test]
     fn accents_are_conditioned_to_carry_ink() {
         for t in builtins() {
-            let bg = t.background_color();
+            let bg = t.background.color();
             let a = t.neutrals().accent;
             let ratio = contrast(a, bg);
             assert!(
@@ -2366,7 +2209,7 @@ ansi:
         let _ = std::fs::remove_file(&path);
         let theme = theme.unwrap();
         assert_eq!(theme.ansi16[2], (0xff, 0x80, 0x00));
-        assert_eq!(theme.background_color(), 0x008000);
+        assert_eq!(theme.background.color(), 0x008000);
         assert_eq!(theme.foreground, 0xff8000);
     }
 

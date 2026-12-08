@@ -1,0 +1,10 @@
+--- a/build.zig
++++ b/build.zig
+@@ -197,7 +197,6 @@
+         );
+     };
+     if (libghostty_vt_shared) |shared| {
+-        if (install_lib_vt) shared.install(b.getInstallStep());
+ 
+         const type_schema_test = b.addSystemCommand(&.{"python3"});
+         type_schema_test.addFileArg(b.path("src/terminal/c/types-schema-verify.py"));

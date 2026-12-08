@@ -6,7 +6,7 @@
 
 **A terminal workbench: persistent sessions, remote work, agents.**
 
-<sub>Pure Rust · GPU rendering on Zed's gpui · VT core from Alacritty</sub>
+<sub>Pure Rust · GPU rendering on Zed's gpui · VT core from Ghostty</sub>
 
 <br />
 
@@ -52,12 +52,12 @@ Native builds for macOS, Windows, and Linux on [**Releases**](https://github.com
 
 | | |
 |---|---|
-| **Agent-aware** | per-pane detection (28 CLIs) · status dot · notifications · tray icon when input is needed · resume after reboot · one-key launch · tab sidebar grouped by repository, with pinned groups |
+| **Agent-aware** | per-pane detection (23 CLIs) · status dot · notifications · tray icon when input is needed · resume after reboot · one-key launch · tab sidebar grouped by repository, with pinned groups |
 | **CLI + Skills** | bundled `tty7` CLI · [agent skill](skills/tty7/SKILL.md) · `run` streams a command and exits with its code · `split` · `send` · `wait --until free` · `capture` |
 | **Editor-grade input** | ghost suggestions from history · explained tab completion · syntax highlighting · multi-line editing · click places the caret · <kbd>⌃ R</kbd> fuzzy history |
 | **Window** | tabs & splits · <kbd>⌘ P</kbd> Search Everywhere · <kbd>⌘ F</kbd> scrollback search · hibernate a tab to free its memory · IME |
 | **Side panel** | <kbd>⌘ J</kbd> · process tree and listening ports |
-| **Shell integration** | injected when a pane starts, nothing to install · prompt marks · working directory · exit codes · command-finished notifications · zsh, bash, fish, PowerShell, WSL, remote panes |
+| **Shell integration** | injected when a pane starts, nothing to install · prompt marks · working directory · exit codes · command-finished notifications · zsh, bash, fish, PowerShell, remote panes |
 | **Remote workspaces** | remote tabs and panes · reconnect from any client and continue where you left off |
 | **SSH** | native russh stack: profiles with keychain secrets · SFTP panel · port forwarding · jump hosts · one-time, unprivileged `tty7-server` install |
 
@@ -70,7 +70,7 @@ after a reboot. **Fork** needs both — the agent's own fork command, and the ho
 that tells tty7 which session to fork.
 
 <details>
-<summary>The full support matrix, all twenty-eight</summary>
+<summary>The full support matrix, all twenty-three</summary>
 
 | Agent | Detected | Status · resume | Fork |
 |---|:-:|:-:|:-:|
@@ -80,23 +80,18 @@ that tells tty7 which session to fork.
 | **Grok** | ✓ | ✓ | ✓ |
 | **OpenCode** | ✓ | ✓ | ✓ |
 | **Oh My Pi** | ✓ | ✓ | ✓ |
-| **Prime Agent** | ✓ | ✓ | ✓ |
 | **Droid** | ✓ | ✓ | ✓ |
 | **Qwen Code** | ✓ | ✓ | ✓ |
 | **Goose** | ✓ | ✓ | ✓ |
 | **Qoder CLI** | ✓ | ✓ | ✓ |
 | **Qoder CN CLI** | ✓ | ✓ | ✓ |
 | **CodeBuddy** | ✓ | ✓ | ✓ |
-| **Gemini** | ✓ | ✓ | |
 | **Copilot** | ✓ | ✓ | |
 | **Kimi Code** | ✓ | ✓ | |
 | **Pi** | ✓ | ✓ | |
 | **Crush** | ✓ | ✓ | |
 | **Antigravity** | ✓ | ✓ | |
 | **Cursor** | ✓ | ✓ | |
-| **Empryo** | ✓ | ✓ | |
-| **Muse Code** | ✓ | ✓ | |
-| **jcode** | ✓ | ✓ | |
 | Aider | ✓ | | |
 | Amp | ✓ | | |
 | Auggie | ✓ | | |
@@ -123,7 +118,7 @@ documented in [skills/tty7/SKILL.md](skills/tty7/SKILL.md).
 Install the skill with:
 
 ```sh
-npx skills add l0ng-ai/tty7    # install
+npx skills add bestruirui/tty7    # install
 npx skills update tty7         # update later
 ```
 

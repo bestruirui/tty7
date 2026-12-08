@@ -48,25 +48,11 @@ query finds a Chinese or Japanese label.
 each theme on the window, <kbd>⏎</kbd> keeps it, <kbd>Esc</kbd> puts the old one
 back and returns to where you were.
 
-## Connecting to a host
+## Remote hosts
 
-Type an SSH address — in the **Hosts** tab, or straight into **All** — and it
-offers to connect to it, or to save it as a host:
-
-```
-me@devbox
-me@devbox:2222
-[::1]:22
-```
-
-A full command line works too — `ssh -p 2222 -J jump me@devbox` connects with
-exactly those options, and `ssh devbox` resolves an alias from
-`~/.ssh/config` the way `ssh` would. A bare word on its own is a search, not
-an address.
-
-Saved hosts are listed by name; <kbd>⌘ E</kbd> on one opens it for editing
-instead of connecting. **SSH: Add Connection…** in the Actions tab takes you to
-the Hosts tab. [SSH →](/remote/ssh)
+Create or import hosts in **Settings → SSH**. Select a saved host when manually
+creating or opening a remote workspace. Host lists are ordered by name, and
+search filters them without changing that order. [SSH →](/remote/ssh)
 
 ## Sending context to an agent
 

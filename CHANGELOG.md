@@ -9,15 +9,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **An update no longer leaves pane shells off the local network on macOS** —
-  The relaunched app asks the running server to hand itself over to the new
-  build in place, so it keeps every pane and starts answering for its shells
-  again. When built-in SSH panes are open — the one kind a handoff closes —
-  the window asks first instead. Before, the server kept running from the
-  replaced binary until Settings → Restart Server, and until then Homebrew
-  tools in a pane got `No route to host` on the LAN while `/usr/bin` ones
-  worked (#909).
-
 - **Document and settings headers share the title bar's vertical centre** —
   Editor, diff, settings, and sidebar header rows reserve the same bottom-edge
   height, including when a row draws a thinner hairline. Their controls stay
@@ -50,8 +41,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **A phone companion for live panes.** Pair a phone with the desktop to browse workspaces and operate local or SSH panes over an encrypted peer-to-peer connection. The desktop gateway supports pairing, revocation and pane-size takeover; the separately released phone app adds file and change browsing, a configurable key bar and text selection. (#983, #1029, #1073, #1098)
-
-- **A message composer for agent CLIs.** A multiline composer covers supported agents’ input areas, with command and file completion, attachments and agent-specific controls. It steps aside for the agent’s own dialogs and can be toggled with Cmd+I. (#1066)
 
 - **Worktrees can start ready for an agent.** New Worktree Tab supports ignored files selected by .worktreeinclude, trusted .tty7/setup scripts, an agent and initial task, and stable per-worktree port ranges. Removal snapshots dirty work before discarding it; the tty7 worktree CLI exposes the workflow too. (#1009)
 
@@ -312,8 +301,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`图片已保存到：c:/Users/me/a.png`) and inside a Markdown link
   (`![chart](c:/out/chart.png)`), and is handed on with backslashes so
   Explorer opens and reveals it — a forward-slashed path used to open
-  Documents instead. In a WSL pane a drive path is looked up under
-  `/mnt/<drive>`. A letter and a colon alone (`a:b`, `C:`, `C:notes.txt`) is
+  Documents instead. A letter and a colon alone (`a:b`, `C:`, `C:notes.txt`) is
   never read as a drive.
 
 - **A quoted path may contain spaces** (#965). `"C:\Program Files\app\app.exe"`,
@@ -363,7 +351,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Quick open, Go to Line, New File and Save As in the code editor** (#984).
   Go to File (⌘O on macOS, unbound elsewhere) finds any file in the active
-  tab's project by fuzzy name — on local, SSH and WSL workspaces alike,
+  tab's project by fuzzy name — on local and SSH workspaces alike,
   skipping what the Files tree hides — and `name:line[:col]` jumps to that
   spot. Go to Line is Ctrl+G. Save As uses the native panel locally and a
   path bar on a remote workspace, and the files each tab has open are
@@ -378,10 +366,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cannot open; only clipboard images were uploaded. Every local path handed to
   a pane now takes one route: on an SSH host it is uploaded into a directory
   of its own under `~/.cache/tty7/clipboard`, so it keeps its real name, and
-  the remote path is pasted; in a WSL pane it is rewritten to `/mnt/<drive>/…`;
-  locally it is pasted as before. Folders upload recursively, a large file
-  appears at its path only once complete, a transfer is given up only after
-  it stops making progress, and staged pastes older than a week are pruned.
+  the remote path is pasted; locally it is pasted as before. Folders upload
+  recursively, a large file appears at its path only once complete, a transfer
+  is given up only after it stops making progress, and staged pastes older
+  than a week are pruned.
   Rows dragged from a remote Files tree are no longer taken for local files.
 
 - **The GitHub tab shows a pull request's checks, reviews and merge state**
@@ -777,13 +765,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so were seen; a pane whose shell started earlier showed no processes and no
   ports, with nothing flagged.
 
-- **A Files tree on a WSL distro stays in step with it** (reported by
-  @zt449569708 in #942). Copying a downloaded file onto the distro's share
-  no longer brings a `name:Zone.Identifier` file with it; a file removed from
-  the shell inside the distro leaves the tree (the share accepts a change
-  watch and never reports a change, so it is now polled every 2 seconds); and
-  right-clicking a row selects it.
-
 - **The quit confirmation on Linux is no longer cut off mid-sentence**
   (reported by @XuJinNet in #920). Linux has no native dialog, and the
   fallback set the message and detail as single unbreakable lines in a
@@ -824,7 +805,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   already sat at `tty7-server-c{control}p{protocol}` — `replace` re-uploaded
   only on a dialect mismatch — so a daemon-side fix never reached it, and
   "Update Server" restarted the same old file. "Update tty7 server on
-  "{machine}"…" is listed when the workspace is on an SSH or WSL host whose
+  "{machine}"…" is listed when the workspace is on an SSH host whose
   server tty7 installs (not a `--stdio` program) and forces the upload: the new
   binary lands under a temporary name, must answer our dialect, and only then is
   renamed over the published path and the daemon cycled. An upload that fails
@@ -1298,7 +1279,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ends input the way Ctrl-C does; with text on the line it is an edit, and text
   typed during a gap still gets its wipe.
 
-- **Holding Backspace in a WSL pane holds one steady bell flash** (#884,
+- **Holding Backspace holds one steady bell flash** (#884,
   reported by @seahoe in #874). bash rings on every key-repeat at an empty
   line, and each flash armed its own 150 ms timer, so an older bell's timer
   blanked a newer flash and the pane strobed. Only the latest bell's timer
@@ -1350,11 +1331,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every write, so the write that lost a layout erased the only copy; up to three
   earlier generations are now kept beside it, at least five minutes apart, and
   a tree that will not load is recovered from the newest one that parses.
-
-- **The Files panel lists a WSL pane's directory** (#925, reported by
-  @zt449569708 in #896). Its POSIX cwd was read as a Windows path, so the panel
-  said "Could not be read" and drops into it failed. It now goes through the
-  distro's `\\wsl$` share, and a cwd no host here can read roots nothing.
 
 - **Native SSH tabs group by their remote folder** (#926, reported by
   @rrpolanco in #891). Under repo-or-directory grouping they all landed in
@@ -1940,8 +1916,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   CONVERSATION section below now says what that agent is doing in a form the
   row never could, and the dot stays where it was learned.
 - **A zsh or fish you gave your own arguments to is no longer injected into.**
-  Custom arguments have always been the line where tty7 backs off — the bash,
-  PowerShell and WSL setups checked for them — but the zsh and fish setups did
+  Custom arguments have always been the line where tty7 backs off — the bash and
+  PowerShell setups checked for them — but the zsh and fish setups did
   not, so a `fish` started with your flags had `-C <script>` appended to them
   and a `zsh` had its `ZDOTDIR` swapped out from under its startup files. Both
   now behave like the rest. **This turns shell integration off for a config
@@ -2698,23 +2674,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   papered over — keys the server rejected are named, and a round that offered
   nothing says where it looked. (#484)
 
-- **A WSL pane gets its shell integration whatever the distro's shell is** —
-  the bootstrap that runs inside the distro dispatches on `$SHELL`, and until
-  now only bash had an arm of its own. A distro whose login shell is fish got
-  one in #422; a zsh distro fell through to the catch-all and opened as a
-  plain login shell, with no prompt marks and no working directory reported —
-  so the inline editor never armed, and neither did anything else downstream
-  of OSC 133. zsh now gets the same redirectors the native path writes,
-  carried in over `WSLENV` and pointed at with `ZDOTDIR`. The bootstrap checks
-  they are actually readable from inside the distro before trusting them: they
-  live on the Windows side and arrive over `/mnt`, which a distro with
-  automount off cannot see, and a `ZDOTDIR` aimed at nothing would start zsh
-  with none of the user's own startup files at all. (#135)
-
 - **Put your own entries in the new-tab menu** — `custom_shells` in
   `config.json` takes a list of `{label, program, args}`, and each one becomes a
   row in the menu behind the sidebar's **+**, after the shells tty7 detected. A
-  distro, a container, a REPL, the same shell against a different profile: they
+  container, a REPL, the same shell against a different profile: they
   are launched exactly as written, since tty7 chose none of the command and has
   no defaults to add to it — including its shell integration, so a custom entry
   opens without prompt marks or working-directory tracking even where the
@@ -2786,27 +2749,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and only the dots come and go, so a pointer going straight for the top of a
   pane can press the grip on the frame it arrives; a 150 ms fade makes them
   read as arriving rather than blinking. (#463)
-
-- **A WSL distro list comes from the registry rather than the WSL service** —
-  `wsl -l -q` has to reach the service, and reaching the service is the part
-  that can be slow, behind a hardcoded 3 s timeout that made the listing
-  all-or-nothing. On a machine where one round trip takes 3.3 s the call timed
-  out every time and no distro was ever offered in the shell menu: not slow,
-  absent. `Lxss` is where `wsl.exe` registers them, nothing is listening on it,
-  and it cannot hang; `wsl -l -q` stays as the fallback for when the key will
-  not open at all. Distros are filtered by `State`, so a cancelled install or a
-  failed `--import` no longer arrives in the menu and opens a pane that dies of
-  a registration error.
-
-- **Opening a WSL tab costs one probe instead of two** — every pane ran the
-  readiness probe from the client and then the daemon ran the identical probe
-  before opening the link: two rounds of five serial `wsl.exe` calls to learn
-  one fact, and the client's copy threw its answer away and kept only the
-  error. A distro also says once where its server is and is not asked again,
-  rather than re-proving `uname`, `$HOME`, a stat and a liveness check on every
-  pane. Measured on a distro already running and connected: 800 ms to open a
-  tab, down to 440 ms — and on the machine in #454, where a round trip takes
-  3.3 s, the duplicate alone was costing 15 s a tab.
 
 - **`tty7 pane close --json` now reports `{"closed": [ids]}`** rather than a
   single `{"closed": id}`, because the verb takes more than one pane. A batch
@@ -2900,36 +2842,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   owner as no claim at all, so panes stamped by an older CLI attach instead of
   stranding. `pane ls --all`'s OWNER column shows a dash when it agrees with
   WS, so what is left in it is exactly what is worth reading. (#425)
-
-- **A WSL pane starts when the distro's default shell is fish** — `wsl.exe --`
-  hands the command line to that default shell, which parsed the POSIX
-  bootstrap before `sh` could receive it, so the pane never started at all.
-  Every invocation carrying an argv goes out under `--exec` now. Those panes
-  then came up with no shell integration, because the bootstrap only had a bash
-  arm: no OSC 133 and no OSC 7, so no prompt marks, no exit status, no cwd, and
-  `tty7 wait` and busy/idle status dead in the pane. There is a fish arm now,
-  POSIX-quoted since `sh` parses the script rather than the user's own shell.
-  (#422)
-
-- **A remembered WSL server path repairs itself** — the note saying where a
-  distro's server lives had no working way to be wrong: its only repair fired
-  when spawning `wsl.exe` failed, and `wsl.exe` starts perfectly happily with a
-  server path that no longer exists inside the distro. The exec failure arrives
-  later as an EOF on the bridge, so a distro that was reinstalled or had its
-  bin directory cleaned out failed every WSL tab from then on with no way out
-  but restarting tty7. A bridge that closed without ever sending a byte never
-  ran, and after one of those the next pane proves the distro again. The note
-  is also read under the install lock now, so a window restoring panes can no
-  longer spawn the binary that a server update is in the middle of replacing.
-
-- **A half-read registry is no longer passed off as the distro list** — the
-  walk ended on any non-zero return and reported what it had, but only one of
-  those returns means "that was all of them"; the rest mean it stopped early,
-  and a failure at the very first index came back as an authoritative "there
-  are no distros". The sweep behind the shell menu keeps its last good list
-  only when the probe declines to answer, so that empty answer erased the
-  user's distros for the length of the TTL, with no error anywhere. The walk
-  says nothing now unless it reached the end.
 
 - **The Source Control panel is on the same font scale as the rest of the
   window** — the panel was cut from a branch that copied the right panel's size
@@ -3168,17 +3080,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   than whichever shell happens to be first. `tty7 tab ls` and workspaces listed
   on a remote machine were reading the same missing field, and are named the
   same way now.
-
-- **A WSL distro that cannot reach `/mnt` keeps its own `.bashrc`** — the
-  bootstrap handed bash a `--rcfile` living on the Windows side without
-  checking the distro could read it. bash ignores an unreadable `--rcfile`
-  without a word, and tty7 starts it non-login precisely so that `--rcfile` is
-  honoured at all — so a distro with automount off, or a root moved by
-  `wsl.conf`, opened a shell that had read no startup file the user wrote: not
-  tty7's, and not their `.bashrc` or `.bash_profile` either. The arm now checks
-  first and falls back to a plain login shell, which reads the same startup
-  files a pane without shell integration reads and only gives up the
-  integration.
 
 - **An idle window stops re-reading the repository on Linux** — with a
   repository open, tty7 ran `git status -uall` about two and a half times a
@@ -3702,7 +3603,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   vendored `alacritty_terminal` now has a `conpty_resize` mode that
   mirrors conhost's model for the primary screen (the alternate screen
   keeps stock behavior; its application repaints itself), and every pane
-  on Windows opts in — a shell, `wsl.exe`, and `ssh.exe` are all presented
+  on Windows opts in — shells and `ssh.exe` are all presented
   through conhost alike. The cost is Windows-Terminal-standard behavior:
   maximizing no longer reveals extra scrollback below the fold.
 
@@ -3928,34 +3829,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A corrupt `views.json` is quarantined the way `machine.json` already was,
   rather than logged and overwritten by the next save. (#410)
 
-- **Tab in a WSL pane completes paths again** — the pane's filesystem is
-  foreign, so the completion engine had no cwd to list and handed every Tab back
-  to bash. A WSL pane's POSIX cwd (OSC 7) is now translated to the distro's
-  `\\wsl$` share, which this process can read like any directory, while
-  everything that would consult *this* machine stays switched off: no `PATH`
-  binaries in the command position, no generator scripts, and `~` is left to the
-  shell, since it names the distro's home. Absolute words stay inside the share,
-  so `ls /etc<Tab>` lists the distro's `/etc` and not `C:\etc`. A `wsl.exe` pane
-  spawned without `--distribution` resolves the default distro from the registry
-  rather than carrying an empty placeholder.
-
-  The follow-up fixed the gate that had made this unreachable for the case it
-  was written for: a pane in a WSL *workspace* is served by the daemon inside
-  the distro, so its host id is never `LOCAL`, and an early locality check threw
-  those panes away. The check belongs only to the `wsl.exe`-in-a-local-workspace
-  branch — a remote host's WSL pane must not read a same-named share here —
-  while a WSL workspace is this computer's distro by construction. (#408, #418)
-
-- **A WSL machine can restart and replace its server** — the machine menu
-  offered "restart server" only when the target was SSH, so a distro's row had
-  just "new workspace" and "disconnect", and the router refused the action for
-  anything else even though `restart_wsl_daemon` had been sitting unused since it
-  was written. A distro's server is installed and launched from this computer
-  exactly like an SSH one; only the transport differs. Both actions now have WSL
-  arms, so the mismatch dialog's **Update Server** is no longer a dead end
-  there. A `--stdio` workspace still has nothing to restart: it is whatever
-  program the user named. (#417)
-
 - **The mismatch dialog replaces the server binary instead of just restarting
   it** — the old **Restart Server** button restarted the same incompatible
   daemon, leaving the user on the same mismatch afterwards. It now replaces the
@@ -3986,10 +3859,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **An SSH remote install uses the bundled server before reaching for the
   network** — it only ever checked the release download path and ignored the
-  server binary already shipped beside the Windows executable, which WSL was
-  using. The bundled binary is now auto-discovered and the GitHub release
-  download is the fallback for when no matching local asset exists. The explicit
-  path keeps its strict no-fallback behavior, and WSL remains bundled-only.
+  server binary already shipped beside the Windows executable. The bundled
+  binary is now auto-discovered and the GitHub release download is the fallback
+  for when no matching local asset exists. The explicit path keeps its strict
+  no-fallback behavior.
   (by @shihuaidexianyu in #344)
 
 - **A server that is only a control dialect behind is noticed at launch** — the
@@ -4040,14 +3913,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   once, naming the host and the reason, instead of leaving a dangling remote
   path in the line and saying nothing.
   (by @shihuaidexianyu in #338, reported in #337; #399)
-
-- **A WSL pane is handed a path it can actually open** — the same paste staged
-  its file on the Windows side and pasted the Windows name for it, so an agent in
-  WSL got `C:\Users\…\paste-1.png` and found nothing there. A WSL pane shares
-  this machine's disk but not its path syntax, so there is nothing to upload and
-  only a name to rewrite: the paste now carries the automount view,
-  `/mnt/c/Users/…`. A path with no mapping — a UNC temp directory — keeps the
-  Windows name, which at least says where the file went. (#399)
 
 - **Arrow keys reach ncurses applications in the form they asked for** — Arrow,
   Home and End were always sent as their CSI form, no matter what the foreground
@@ -4270,7 +4135,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is enforced rather than left to convention. The install itself is one-time
   and unprivileged — the server is a static binary pushed over the same
   connection, no `sudo`, confirmed once per machine. This is the foundation
-  the WSL-machines, incremental git-streaming and per-machine `⌃R` history
+  the incremental git-streaming and per-machine `⌃R` history
   entries below build on: none of them had anywhere to attach to before this
   landed. (#235)
 
@@ -4288,7 +4153,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   | Hot path | `ls`, `run -- <cmd>` (real exit code, `--keep` keeps the pane around), `new`, `send`, `capture`, `split`, `procs` |
   | Addressing | `ws` / `tab` (`@N`) / `pane` (`%N`) / `machine` / `server` |
   | Introspection | `agents`, `events` (NDJSON), `status`, `doctor` |
-  | Global | `-m <machine>` routes over the server's existing SSH/WSL links; `--json` everywhere; implicit context from `TTY7_PANE` / `TTY7_WS` / `TTY7_SOCKET`, injected into every spawned shell |
+  | Global | `-m <machine>` routes over the server's existing SSH links; `--json` everywhere; implicit context from `TTY7_PANE` / `TTY7_WS` / `TTY7_SOCKET`, injected into every spawned shell |
 
   The server's control dialect grew several additive verbs to carry this: a
   read-only `Observe` for watching a pane without owning it, budgeted per
@@ -4399,38 +4264,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   turn is in flight is allowed but says so: agents fork from the persisted
   transcript, so the turn you're watching won't be in the copy. The parent is
   never modified either way. (#241)
-
-- **Your WSL distributions are machines you can open a workspace on** — the
-  transport for them has been there since remote workspaces landed
-  (`wsl.exe -d <distro> -- tty7-server --stdio`: no SSH, no address, no
-  credential, no host key), but nothing offered one, so nothing could reach it.
-  Every installed distribution now appears in the workspace switcher beside your
-  saved SSH hosts, and opening one is the whole setup — there is nothing to
-  configure, because there is nothing that *could* be configured. The row is
-  named exactly what `wsl -d` calls the distro, since that string is also how
-  the machine is keyed (`wsl:<distro>`), and searching the switcher for `wsl`
-  finds all of them.
-
-  A distribution is served the Linux `tty7-server` this client shipped with
-  rather than one downloaded from a release, so the first connect writes it into
-  `~/.local/share/tty7/bin` inside the distro — with the same one-time
-  confirmation any other machine gets, and no `sudo` anywhere. A build with no
-  bundled server (any `cargo build`, and any platform that isn't Windows) says
-  so and names the directories it looked in.
-
-  Two things had to be fixed for this to work at all, both invisible until
-  something could actually select a distribution. WSL kills what an interop
-  session started the moment its `wsl.exe` exits, and `setsid` does not make the
-  new daemon safe instantly — so the launch now holds its invocation open until
-  the daemon answers, instead of reporting "started but nothing was answering on
-  the control socket" over a correctly installed binary. And a pane's connection now asks
-  for the remote's *pane* socket: the flag that says so was added by the SSH
-  path and by the local `--stdio` one, but never by WSL, so the workspace would
-  connect and the window would open with a pane that could not reach the machine.
-
-  Ports need no forwarding (WSL shares `localhost`, so ⌘-clicking a dev server's
-  URL just works), and files move over the same `Host` calls every remote
-  workspace uses, or through `\\wsl$` directly. (#253)
 
 - **Copy Session ID** — the agent's native session id on the clipboard, beside
   *Copy Working Directory* in the tab / sidebar context menu, the palette and
@@ -4794,11 +4627,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   incompatible remote server and fail permanently in the handshake instead
   of reinstalling. (#264)
 
-- **Listing WSL distributions no longer hangs the shell menu** — a
-  starting-up, updating, or wedged `wsl.exe` is now given a bounded wait
-  before the probe reports no distributions, matching what an unreachable
-  WSL already produced instead of holding the whole menu open.
-
 - **⌃R on a remote machine searches that machine's history** — tty7 owns ⌃R at
   the prompt and shows its own fuzzy menu, but the store behind it had no notion
   of *where* a command had run. Every pane read one file, so ssh'ing to a server
@@ -5052,8 +4880,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   connection — the same request the SFTP panel browses with — so nothing is
   echoed into the scrollback and no prompt hooks are involved. `cd` still filters
   to directories. Command position and `~/` still fall through, as does a
-  foreground `ssh` typed into a local shell or a WSL pane, neither of which has a
-  tty7-owned connection to ask. (#217)
+  foreground `ssh` typed into a local shell, which has no tty7-owned
+  connection to ask. (#217)
 
 - **The last-window close confirmation can be turned off** — Settings → Window &
   Tabs gains **Confirm before closing the last window**, on by default. The
@@ -5443,11 +5271,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Sidebar rows float their close button** — the ✕ no longer reserves a
   permanent trailing column, so labels and branch lines get the full rail
   width, and it stays clear of a row's `+n −n` counts. (#145)
-- **Daemon wire protocol is now v2** — WSL panes carry a remote-context kind
-  that a v1 client can't decode, so it would drop the pane's connection
-  instead of ignoring the unknown value. The version handshake now sees that
-  skew and offers to restart the daemon, rather than letting a downgraded
-  build lose panes silently. (#169)
 - **`Cargo.lock` is checked against `Cargo.toml` in CI** — release builds now
   run `--locked`, so a drifted lockfile fails the build instead of quietly
   resolving something else. (#150)
@@ -5483,11 +5306,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **WSL shell integration** — prompt marks, cwd tracking, and agent
-  detection now work inside WSL distros. The integration tags the shell
-  it actually launches, never blocks the spawn path while probing the
-  distro's shell, and declines untranslatable cwds rather than
-  misreporting them. (#134)
 - **Git Bash shell integration on Windows** — Git Bash panes get the
   full integration, reporting proper Windows paths for cwd-dependent
   features. (#130)
@@ -5974,7 +5792,7 @@ it shipped rather than what changed.
   on this machine (on Unix the login shell, `/etc/shells`, plus well-known
   shells found on `PATH` — fish, nushell, pwsh and friends installed by
   Homebrew/nix are never registered in `/etc/shells`; on Windows PowerShell 7,
-  Windows PowerShell, Command Prompt, Git Bash and WSL distributions)
+  Windows PowerShell, Command Prompt and Git Bash)
   and lists them in a dropdown, so opening a tab in a different shell
   no longer requires editing `config.json`. The default entry leads the menu,
   ⌘T / Ctrl+T still opens a default tab in one keystroke, and splitting a pane

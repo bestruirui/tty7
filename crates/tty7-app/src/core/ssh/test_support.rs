@@ -83,7 +83,6 @@ impl FakeSshd {
             host: spec.host.clone(),
             port: spec.port,
             verify_host_keys: false,
-            skip_banner: true,
             broker: PromptBroker::new(Box::new(|_, _| {})),
             remote_forwards: forwards.clone(),
         };
@@ -116,7 +115,6 @@ pub fn base_spec() -> SshSpec {
         algorithms: Default::default(),
 
         verify_host_keys: true,
-        skip_banner: false,
         remote_clipboard_write: false,
         display_name: None,
         profile_id: None,
@@ -241,7 +239,6 @@ impl PasswordFake {
             host: spec.host.clone(),
             port: spec.port,
             verify_host_keys: false,
-            skip_banner: true,
             broker: PromptBroker::new(Box::new(|_, _| {})),
             remote_forwards: RemoteForwardTable::default(),
         };

@@ -88,13 +88,6 @@ impl Meter {
         *self = Meter::new(now);
         Some(line)
     }
-
-    /// Samples folded into the window still open. Tests read this; nothing else
-    /// needs it.
-    #[cfg(test)]
-    pub fn count(&self) -> u32 {
-        self.count
-    }
 }
 
 #[cfg(test)]
@@ -139,7 +132,7 @@ mod tests {
             ),
             None
         );
-        assert_eq!(m.count(), 2, "both samples folded into the open window");
+        assert_eq!(m.count, 2, "both samples folded into the open window");
     }
 
     #[test]
@@ -172,7 +165,7 @@ mod tests {
             line,
             "[fps] 2.0 fps over 1.50s (3 frames) | paint avg 4.00ms max 6.00ms"
         );
-        assert_eq!(m.count(), 0);
+        assert_eq!(m.count, 0);
         assert_eq!(m.total, Duration::ZERO);
         assert_eq!(m.max, Duration::ZERO);
         assert_eq!(m.window_start, flush_at);

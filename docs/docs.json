@@ -111,7 +111,7 @@
     "links": [
       {
         "label": "GitHub",
-        "href": "https://github.com/l0ng-ai/tty7"
+        "href": "https://github.com/bestruirui/tty7"
       },
       {
         "label": "Discord",
@@ -121,12 +121,12 @@
     "primary": {
       "type": "button",
       "label": "Download",
-      "href": "https://github.com/l0ng-ai/tty7/releases"
+      "href": "https://github.com/bestruirui/tty7/releases"
     }
   },
   "footer": {
     "socials": {
-      "github": "https://github.com/l0ng-ai/tty7",
+      "github": "https://github.com/bestruirui/tty7",
       "discord": "https://discord.gg/s3dethqz2V"
     }
   },

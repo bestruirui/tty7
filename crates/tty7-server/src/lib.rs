@@ -1,11 +1,8 @@
 pub mod agent;
-pub mod agent_hooks;
 pub mod auth;
 pub mod config;
 pub mod git;
 pub mod grpc;
-#[cfg(unix)]
-pub mod handoff;
 mod mobile_access;
 pub mod saved;
 pub mod shells;

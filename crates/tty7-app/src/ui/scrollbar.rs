@@ -1,6 +1,6 @@
 use gpui::component::scroll::{Scrollbar, ScrollbarHandle};
 use gpui::component::v_flex;
-use gpui::{AnyElement, ElementId, Pixels, div, prelude::*, px};
+use gpui::{AnyElement, ElementId, Pixels, div, prelude::*};
 
 /// Overlays the shared vertical scrollbar on a scroll area.
 ///
@@ -9,20 +9,9 @@ use gpui::{AnyElement, ElementId, Pixels, div, prelude::*, px};
 /// dropping it straight into whatever is around it. Without that the wrapper
 /// sizes to its content, the `size_full` scroll area inside grows with it, and
 /// the pane stops scrolling because nothing overflows any more.
-pub(crate) fn with_vertical_scrollbar<H: ScrollbarHandle + Clone>(
-    id: impl Into<ElementId>,
-    scroll_area: impl IntoElement,
-    handle: &H,
-) -> AnyElement {
-    with_inset_vertical_scrollbar(id, scroll_area, handle, px(0.))
-}
-
-/// The same bar, held `inset_y` clear of the top and bottom of the area.
 ///
-/// Every list inside a bordered panel wants the bar to run the full height —
-/// the border is already the edge. A scroll area that *is* the window has no
-/// such edge, and a bar that runs to the last pixel lands on the rounded
-/// corner and reads as if it had been clipped.
+/// Use zero inset inside a bordered panel. At the window edge, `inset_y`
+/// keeps the bar clear of the rounded corners at the top and bottom.
 pub(crate) fn with_inset_vertical_scrollbar<H: ScrollbarHandle + Clone>(
     id: impl Into<ElementId>,
     scroll_area: impl IntoElement,

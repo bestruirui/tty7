@@ -1,5 +1,4 @@
 use std::fmt::Write as _;
-use std::path::PathBuf;
 
 const MAX_BYTES: u64 = 256 * 1024;
 
@@ -12,7 +11,7 @@ pub fn install(role: &'static str) {
 }
 
 fn record(role: &str, info: &std::panic::PanicHookInfo<'_>) {
-    let Some(path) = log_path() else {
+    let Some(path) = crate::config::config_path("logs/crash.log") else {
         return;
     };
     let thread = std::thread::current();
@@ -27,15 +26,7 @@ fn record(role: &str, info: &std::panic::PanicHookInfo<'_>) {
         thread.name().unwrap_or("<unnamed>"),
         std::backtrace::Backtrace::force_capture(),
     );
-    append(&path, &record);
-}
-
-fn append(path: &PathBuf, record: &str) {
-    let _ = super::logfile::append_rotating(path, record.as_bytes(), MAX_BYTES);
-}
-
-fn log_path() -> Option<PathBuf> {
-    crate::config::config_path("logs/crash.log")
+    let _ = super::logfile::append_rotating(&path, record.as_bytes(), MAX_BYTES);
 }
 
 fn utc_timestamp() -> String {
@@ -68,14 +59,15 @@ pub(crate) fn civil_from_days(z: i64) -> (i64, u32, u32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{civil_from_days, install, log_path};
+    use super::{civil_from_days, install};
 
     #[test]
     fn a_panic_lands_in_the_crash_log() {
         let dir = std::env::temp_dir().join(format!("tty7-covtest-{}", std::process::id()));
         std::fs::create_dir_all(&dir).ok();
         crate::config::set_config_dir(dir);
-        let path = log_path().expect("a pinned config dir resolves a log path");
+        let path = crate::config::config_path("logs/crash.log")
+            .expect("a pinned config dir resolves a log path");
         let _ = std::fs::remove_file(&path);
 
         install("test");

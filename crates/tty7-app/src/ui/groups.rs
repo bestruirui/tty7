@@ -23,17 +23,12 @@ impl GroupKey {
             None
         }
     }
-    pub fn is_pinned(&self) -> bool {
-        matches!(self, Self::Pinned(_))
-    }
 }
 
 pub trait GroupDisplay {
     fn group_id(&self) -> GroupId;
     fn label(name: impl Into<String>) -> Self;
     fn for_folder(path: &Path) -> Self;
-    fn given_name(&self) -> Option<&str>;
-    fn folder_path(&self) -> Option<&Path>;
 }
 impl GroupDisplay for PinnedGroup {
     fn group_id(&self) -> GroupId {
@@ -55,18 +50,11 @@ impl GroupDisplay for PinnedGroup {
             collapsed: false,
         }
     }
-    fn given_name(&self) -> Option<&str> {
-        self.name.as_deref()
-    }
-    fn folder_path(&self) -> Option<&Path> {
-        self.folder.as_deref().map(Path::new)
-    }
 }
 
 pub trait GroupSettings {
     fn get(&self, id: GroupId) -> Option<&PinnedGroup>;
     fn get_mut(&mut self, id: GroupId) -> Option<&mut PinnedGroup>;
-    fn contains(&self, id: GroupId) -> bool;
     fn is_folded(&self, key: Option<&GroupKey>) -> bool;
     fn toggle_folded(&mut self, key: Option<&GroupKey>);
 }
@@ -76,9 +64,6 @@ impl GroupSettings for WorkspaceGroups {
     }
     fn get_mut(&mut self, id: GroupId) -> Option<&mut PinnedGroup> {
         self.pinned.iter_mut().find(|group| group.group_id() == id)
-    }
-    fn contains(&self, id: GroupId) -> bool {
-        self.get(id).is_some()
     }
     fn is_folded(&self, key: Option<&GroupKey>) -> bool {
         match key {
@@ -132,11 +117,9 @@ pub fn auto_names(groups: &[&AutoKey]) -> Vec<String> {
     groups
         .iter()
         .map(|group| match group {
-            AutoKey::SshHost(host) => host.clone(),
-            AutoKey::Repo(path) | AutoKey::Cwd(path) => Path::new(path)
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_else(|| path.clone()),
+            AutoKey::Repo(path) | AutoKey::Cwd(path) => tty7_common::path::file_name(path)
+                .unwrap_or(path)
+                .to_owned(),
         })
         .collect()
 }

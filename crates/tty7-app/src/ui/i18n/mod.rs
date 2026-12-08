@@ -44,12 +44,13 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
     },
 ];
 
-pub fn find_language(code: &str) -> Option<&'static LanguageInfo> {
-    SUPPORTED_LANGUAGES.iter().find(|lang| lang.code == code)
-}
+const DEFAULT_LANGUAGE: &LanguageInfo = &SUPPORTED_LANGUAGES[0];
 
-pub fn default_language_code() -> &'static str {
-    SUPPORTED_LANGUAGES[0].code
+pub fn language_or_default(code: &str) -> &'static LanguageInfo {
+    SUPPORTED_LANGUAGES
+        .iter()
+        .find(|lang| lang.code == code)
+        .unwrap_or(DEFAULT_LANGUAGE)
 }
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);
@@ -101,16 +102,10 @@ l10n_keys! {
     SettingsReplace,
     SettingsNoActionsMatch,
     SettingsSearchShortcuts,
-    SettingsHostsDesc,
     SettingsAddHost,
     SettingsNoHostsMatch,
-    SettingsHostsFromFiles,
-    SettingsMoreHosts,
-    SettingsShowRecentOnly,
     SettingsShowAll,
     SettingsUnsaved,
-    SettingsNever,
-    SettingsConnectInNewTab,
     SettingsCopied,
     SettingsNavMobile,
     SettingsMobileAccess,
@@ -140,6 +135,10 @@ l10n_keys! {
     SettingsClickAgainToRemove,
     SettingsRemoveHost,
     SettingsEditHost,
+    SshTestConnection,
+    SshTestingConnection,
+    SshConnectionTestPassed,
+    SshConnectionTestFailed,
     SettingsLive,
     SettingsPressKeysShort,
     SettingsSearchAgents,
@@ -180,8 +179,6 @@ l10n_keys! {
     Search,
     SearchWorkspacesAndMachines,
     SearchFind,
-    SearchMatchCase,
-    SearchUseRegex,
     HomeNewTab,
     HomeReopenClosedTab,
     HomeSwitchWorkspace,
@@ -232,6 +229,8 @@ l10n_keys! {
     Download,
     Link,
     SettingsThemeIntroTitle,
+    SettingsTerminalPalette,
+    SettingsTerminalPaletteDesc,
     SettingsFontSize,
     SettingsFontSizeDesc,
     SettingsUiFontSize,
@@ -253,8 +252,6 @@ l10n_keys! {
     SettingsCursor,
     SettingsCursorShape,
     SettingsCursorShapeDesc,
-    SettingsPromptCursorShape,
-    SettingsPromptCursorShapeDesc,
     SettingsCursorBlink,
     SettingsCursorBlinkDesc,
     SettingsLanguage,
@@ -307,7 +304,6 @@ l10n_keys! {
     SettingsDuplicateToEdit,
     SettingsHosts,
     SettingsNothingMatches,
-    SettingsInTty7,
     SettingsImportFromSshConfig,
     SettingsNoHostsYet,
     SettingsImportUnreadable,
@@ -342,7 +338,6 @@ l10n_keys! {
     SettingsProxyPortInvalid,
     SettingsDefault,
     SettingsShell,
-    SettingsShellIntro,
     SettingsProgram,
     SettingsProgramDesc,
     SettingsArguments,
@@ -391,8 +386,6 @@ l10n_keys! {
     SettingsBellModeAudible,
     SettingsBellModeBoth,
     SettingsSelectionClipboard,
-    SettingsSmartSelection,
-    SettingsSmartSelectionDesc,
     SettingsCopyOnSelect,
     SettingsCopyOnSelectDesc,
     SettingsTrimTrailingSpaces,
@@ -483,10 +476,6 @@ l10n_keys! {
     SettingsUpdateDiscard,
     SettingsAutoDownload,
     SettingsAutoDownloadDesc,
-    SettingsUpdateChannel,
-    SettingsUpdateChannelDesc,
-    SettingsUpdateChannelStable,
-    SettingsUpdateChannelNightly,
     SettingsDaemonStale,
     SettingsDaemonStaleDesc,
     UpdateDialogTitle,
@@ -504,7 +493,6 @@ l10n_keys! {
     SettingsUpdateUnsupportedLinux,
     SettingsUpdateLinuxPackage,
     SettingsUpdateUnsupportedWindows,
-    SettingsUpdateWindowsAllUsers,
     SettingsUpdateUnsupportedPlatform,
     SettingsUpdateMissingPackage,
     SettingsUpdateMissingChecksums,
@@ -528,7 +516,6 @@ l10n_keys! {
     SettingsAgentPi,
     SettingsAgentGrokBuild,
     SettingsAgentOhMyPi,
-    SettingsAgentGemini,
     SettingsAgentDroid,
     SettingsAgentQwenCode,
     SettingsAgentGoose,
@@ -537,17 +524,12 @@ l10n_keys! {
     SettingsAgentCrush,
     SettingsAgentCodeBuddy,
     SettingsAgentCursorCli,
-    SettingsAgentPrimeAgent,
     SettingsAgentAntigravity,
-    SettingsAgentEmpryo,
-    SettingsAgentJcode,
-    SettingsAgentMuse,
     SettingsAgentQoderCn,
     SettingsSearchAppHttpProxyKeywords,
     SettingsSearchAboutKeywords,
     SettingsSearchAutoDownloadKeywords,
     SettingsSearchCheckUpdatesOnLaunchKeywords,
-    SettingsSearchUpdateChannelKeywords,
     SettingsSearchAnsiColorsKeywords,
     SettingsSearchBackgroundImageKeywords,
     SettingsSearchImageOpacityKeywords,
@@ -562,7 +544,6 @@ l10n_keys! {
     SettingsSearchCopyOnSelectKeywords,
     SettingsSearchCursorBlinkKeywords,
     SettingsSearchCursorShapeKeywords,
-    SettingsSearchPromptCursorShapeKeywords,
     SettingsSearchCustomThemesKeywords,
     SettingsSearchDetectUrlsKeywords,
     SettingsSearchDimInactivePanesKeywords,
@@ -575,7 +556,6 @@ l10n_keys! {
     SettingsSearchFontThickenKeywords,
     SettingsSearchFontSizeKeywords,
     SettingsSearchForwardSshLoopbackLinksKeywords,
-    SettingsSearchGeminiKeywords,
     SettingsSearchGooseKeywords,
     SettingsSearchGrokBuildKeywords,
     SettingsSearchHideMouseWhileTypingKeywords,
@@ -601,11 +581,7 @@ l10n_keys! {
     SettingsSearchCrushKeywords,
     SettingsSearchCodeBuddyKeywords,
     SettingsSearchCursorCliKeywords,
-    SettingsSearchPrimeAgentKeywords,
     SettingsSearchAntigravityKeywords,
-    SettingsSearchEmpryoKeywords,
-    SettingsSearchJcodeKeywords,
-    SettingsSearchMuseKeywords,
     SettingsSearchQoderCnKeywords,
     SettingsSearchRememberWindowSizeKeywords,
     SettingsSearchReportMouseToAppsKeywords,
@@ -615,7 +591,6 @@ l10n_keys! {
     SettingsSearchScrollbackKeywords,
     SettingsSearchShowTrayIconKeywords,
     SettingsSearchSidebarGroupingKeywords,
-    SettingsSearchSmartSelectionKeywords,
     SettingsSearchStartInKeywords,
     SettingsSearchSyncWithSystemKeywords,
     SettingsSearchTerminalBellKeywords,
@@ -661,7 +636,6 @@ l10n_keys! {
     PanelProcessesSubtitle,
     PanelProcessesTotal,
     PanelPortsSubtitle,
-    PanelPortsUnsupported,
     PanelPortsProbeFailed,
     PanelPortsRestricted,
     PanelPortsEmpty,
@@ -673,8 +647,6 @@ l10n_keys! {
     PanelAgentWorking,
     PanelAgentWaiting,
     PanelAgentDone,
-    PanelRevealInFinder,
-    PanelOpenFolder,
     PanelOpenInBrowser,
     WindowStop,
     WindowDelete,
@@ -767,8 +739,6 @@ l10n_keys! {
     TabTooltipShowDetailPanel,
     TabTooltipZoomed,
     TabMenuLocalShells,
-    TabMenuAddHost,
-    TabMenuAllHosts,
     TabMenuSplitHint,
     TabUnnamedShell,
     ShellDefault,
@@ -796,8 +766,8 @@ l10n_keys! {
     RemoteRouteParkedHint,
     RemoteNoticePreempted,
     RemoteNoticeDisconnected,
-    RemoteActionTakeBack,
-    PaneLeasedBy,
+    PaneTakeBackSize,
+    PaneMobileSize,
     RemoteActionRetry,
     RemoteActionRemoveEntry,
     RemoteNoConnectionDetails,
@@ -822,7 +792,6 @@ l10n_keys! {
     RemoteServerOutdated,
     RemoteServerTooNew,
     RemoteDaemonStartFailed,
-    RemoteDaemonTooOld,
     RemoteProfileMissing,
     RemoteHostNotTty7,
     RemoteWorkspaceListFailed,
@@ -838,7 +807,6 @@ l10n_keys! {
     SwitcherOffline,
     SwitcherDisconnect,
     SwitcherEditHost,
-    SwitcherSaveAsHost,
     SwitcherOpenInNewWindow,
     SwitcherRename,
     SwitcherPickAWorkspace,
@@ -935,24 +903,6 @@ l10n_keys! {
     CmdEnterFullScreen,
     CmdClearScrollback,
     CmdFindInTerminal,
-    CmdToggleComposer,
-    ComposerPlaceholder,
-    ComposerPlaceholderFiles,
-    ComposerSendTip,
-    ComposerAttach,
-    ComposerMenuCommands,
-    ComposerAgentAsking,
-    ComposerModeDefault,
-    ComposerModeAcceptEdits,
-    ComposerModePlan,
-    ComposerModeBypass,
-    ComposerModeAuto,
-    ComposerModeTip,
-    ComposerModel,
-    ComposerModelTip,
-    ComposerModelDefault,
-    ComposerEffort,
-    ComposerEffortTip,
     CmdFindNext,
     CmdFindPrevious,
     CmdCopy,
@@ -991,7 +941,6 @@ l10n_keys! {
     AppCmdAgentLaunchTitle,
     AppNoAgentOnPath,
     AppPlaceholderDescription,
-    AppPlaceholderLoginShell,
     AppPlaceholderNone,
     AppThemeColorBackground,
     AppThemeColorForeground,
@@ -1032,11 +981,8 @@ l10n_keys! {
     SettingsFontDefault,
     SettingsUiFontDefault,
     ForwardDescriptionPlaceholder,
-    SettingsShellDefaultLoginShell,
     Replace,
     PaneRestoredScreenBanner,
-    AppRestartServerBodyInPlace,
-    SettingsDaemonStaleDescInPlace,
     PaneTitleDisconnected,
     PaneTitleProcessExited,
     LoopbackForwardFailed,
@@ -1045,14 +991,10 @@ l10n_keys! {
     CursorShapeBlock,
     CursorShapeBar,
     CursorShapeUnderline,
-    PromptCursorShapeFollow,
     CmdUpdateRemoteServer,
     CmdUpdateRemoteServerSubtitle,
     RemoteUpdateBody,
     CmdCopyRaw,
-    SettingsCopyJoinWrapped,
-    SettingsCopyJoinWrappedDesc,
-    SettingsSearchCopyJoinWrappedKeywords,
 }
 
 pub fn set_locale(gui_language: &str) {
@@ -1209,7 +1151,6 @@ mod tests {
             L10nKey::SettingsAgentTraeCode,
             L10nKey::SettingsAgentCopilotCli,
             L10nKey::SettingsAgentDroid,
-            L10nKey::SettingsAgentGemini,
             L10nKey::SettingsAgentGoose,
             L10nKey::SettingsAgentGrokBuild,
             L10nKey::SettingsAgentKimiCode,
@@ -1221,15 +1162,11 @@ mod tests {
             L10nKey::SettingsAgentCrush,
             L10nKey::SettingsAgentCodeBuddy,
             L10nKey::SettingsAgentCursorCli,
-            L10nKey::SettingsAgentPrimeAgent,
             L10nKey::SettingsAgentAntigravity,
-            L10nKey::SettingsAgentEmpryo,
-            L10nKey::SettingsAgentJcode,
-            L10nKey::SettingsAgentMuse,
             L10nKey::SettingsAgentQoderCn,
             // Windows names its backdrop materials, and Japanese Windows keeps
             // those names in Latin script — so does this list. Chinese does
-            // translate them (云母 / 亚克力), which is what Microsoft's own
+            // translate them, which is what Microsoft's own
             // zh-CN copy uses, so only the ja side reads as English here.
             L10nKey::SettingsBackdropMica,
             L10nKey::SettingsBackdropMicaAlt,
@@ -1305,7 +1242,7 @@ mod tests {
                 assert!(!copy.contains('⌘'), "{code} copy-on-select: {copy:?}");
             }
         }
-        set_locale(default_language_code());
+        set_locale(DEFAULT_LANGUAGE.code);
     }
 
     #[test]
@@ -1357,7 +1294,7 @@ mod tests {
                 );
             }
         }
-        set_locale(default_language_code());
+        set_locale(DEFAULT_LANGUAGE.code);
     }
 
     #[test]
@@ -1367,7 +1304,6 @@ mod tests {
             L10nKey::AppTabsNotRestored,
             L10nKey::LaunchWorkspacesLeftRunning,
             L10nKey::SettingsMoreAgents,
-            L10nKey::SettingsMoreHosts,
             L10nKey::SettingsRestoreChanged,
             L10nKey::SettingsMatchCount,
             L10nKey::SettingsImportSummary,
@@ -1388,29 +1324,21 @@ mod tests {
                 assert!(!text.is_empty(), "empty ru branch {branch:?} for {key:?}");
             }
             for branch in ["zero", "one", "other"] {
-                assert!(
-                    !translate_variant(0, key, branch).is_empty(),
-                    "missing en plural/select branch {branch:?} for {key:?}"
-                );
-                assert!(
-                    !translate_variant(1, key, branch).is_empty(),
-                    "missing zh plural/select branch {branch:?} for {key:?}"
-                );
-                assert!(
-                    !translate_variant(2, key, branch).is_empty(),
-                    "missing ja plural/select branch {branch:?} for {key:?}"
-                );
-                // Not every key spells out a "zero" branch; the ones that do
-                // must spell it out in every language rather than lean on the
-                // English fallback.
-                if translate_variant_en(key, branch).is_some() {
+                let en = translate_variant_en(key, branch);
+                if branch == "zero" && en.is_none() {
+                    continue;
+                }
+                for (locale, text) in [
+                    ("en", en),
+                    ("zh", translate_variant_zh(key, branch)),
+                    ("ja", translate_variant_ja(key, branch)),
+                ] {
+                    let text = text.unwrap_or_else(|| {
+                        panic!("{locale} is missing branch {branch:?} for {key:?}")
+                    });
                     assert!(
-                        translate_variant_zh(key, branch).is_some(),
-                        "zh is missing plural/select branch {branch:?} for {key:?}"
-                    );
-                    assert!(
-                        translate_variant_ja(key, branch).is_some(),
-                        "ja is missing plural/select branch {branch:?} for {key:?}"
+                        !text.is_empty(),
+                        "empty {locale} branch {branch:?} for {key:?}"
                     );
                 }
             }

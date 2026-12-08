@@ -1,3 +1,4 @@
+use base64::Engine as _;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -69,11 +70,12 @@ if [[ -o interactive ]] && [[ -z "$TTY7_SHELL_INTEGRATION" ]]; then
     local cmd=$1
     cmd=${cmd[1,512]}
     cmd=${cmd//\%/%25}
+    cmd=${cmd//;/%3B}
     cmd=${cmd//$'\e'/%1B}
     cmd=${cmd//$'\a'/%07}
     cmd=${cmd//$'\r'/%0D}
     cmd=${cmd//$'\n'/%0A}
-    __tty7_osc "133;C;$cmd"
+    __tty7_osc "133;C;cmdline_url=$cmd"
   }
 
   autoload -Uz add-zsh-hook
@@ -139,8 +141,8 @@ if status is-interactive; and test -z "$TTY7_SHELL_INTEGRATION"
   # newline. `%` must be escaped first (the other escapes introduce `%`).
   function __tty7_preexec --on-event fish_preexec
     set -g __tty7_cmd_active 1
-    set -l cmd (string sub -l 512 -- $argv[1] | string replace -a '%' '%25' | string replace -a \e '%1B' | string replace -a \a '%07' | string replace -a \r '%0D' | string join '%0A')
-    __tty7_osc "133;C;$cmd"
+    set -l cmd (string sub -l 512 -- $argv[1] | string replace -a '%' '%25' | string replace -a ';' '%3B' | string replace -a \e '%1B' | string replace -a \a '%07' | string replace -a \r '%0D' | string join '%0A')
+    __tty7_osc "133;C;cmdline_url=$cmd"
   end
 
   # Runs on the fish_prompt *event*, which fires before fish calls the
@@ -250,11 +252,12 @@ if [[ $- == *i* ]] && [[ -z "$TTY7_SHELL_INTEGRATION" ]]; then
     __tty7_cmd_active=1
     local cmd=${1:0:512}
     cmd=${cmd//\%/%25}
+    cmd=${cmd//;/%3B}
     cmd=${cmd//$'\e'/%1B}
     cmd=${cmd//$'\a'/%07}
     cmd=${cmd//$'\r'/%0D}
     cmd=${cmd//$'\n'/%0A}
-    __tty7_osc "133;C;$cmd"
+    __tty7_osc "133;C;cmdline_url=$cmd"
   }
 
   if [[ -z "${bash_preexec_imported:-}" ]]; then
@@ -470,7 +473,7 @@ if (-not $env:TTY7_SHELL_INTEGRATION) {
       # payload) and use forward slashes. Force one leading slash so a Windows
       # drive path (`C:/…`) becomes `/C:/…` — the absolute-path shape the URI
       # expects — while a POSIX path keeps its single slash instead of doubling it.
-      $p = $PWD.ProviderPath.Replace('%', '%25').Replace('\', '/')
+      $p = $PWD.ProviderPath.Replace('%', '%25').Replace([IO.Path]::DirectorySeparatorChar, [char]'/')
       if (-not $p.StartsWith('/')) { $p = '/' + $p }
       Write-Host -NoNewline "$($global:__Tty7Esc)]7;file://$($global:__Tty7Host)$p$($global:__Tty7Bel)"
     }
@@ -512,7 +515,7 @@ if (-not $env:TTY7_SHELL_INTEGRATION) {
         }
         try {
           $cmd = [Uri]::EscapeDataString($cmd)
-          Write-Host -NoNewline "$($global:__Tty7Esc)]133;C;$cmd$($global:__Tty7Bel)"
+          Write-Host -NoNewline "$($global:__Tty7Esc)]133;C;cmdline_url=$cmd$($global:__Tty7Bel)"
         } catch {
           Write-Host -NoNewline "$($global:__Tty7Esc)]133;C$($global:__Tty7Bel)"
         }
@@ -657,7 +660,6 @@ enum ShellKind {
     Fish,
     PowerShell,
     Nushell,
-    Wsl,
 }
 
 fn shell_kind(program: Option<&str>) -> Option<ShellKind> {
@@ -671,60 +673,12 @@ fn shell_kind(program: Option<&str>) -> Option<ShellKind> {
         .to_ascii_lowercase();
     match base.strip_suffix(".exe").unwrap_or(&base) {
         "zsh" => Some(ShellKind::Zsh),
-        "bash" if cfg!(windows) && !is_msys_bash(&owned) => None,
         "bash" => Some(ShellKind::Bash),
         "fish" => Some(ShellKind::Fish),
         "powershell" | "pwsh" => Some(ShellKind::PowerShell),
         "nu" => Some(ShellKind::Nushell),
-        "wsl" => Some(ShellKind::Wsl),
         _ => None,
     }
-}
-
-pub(crate) fn wsl_distro(args: &[String]) -> Option<String> {
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        if a == "--distribution" || a == "-d" {
-            return it.next().cloned();
-        }
-        if let Some(v) = a.strip_prefix("--distribution=") {
-            return Some(v.to_string());
-        }
-    }
-    None
-}
-
-#[cfg_attr(not(windows), allow(dead_code))]
-fn wslenv_with(existing: Option<&str>, additions: &[&str]) -> String {
-    let mut out: Vec<String> = existing
-        .unwrap_or("")
-        .split(':')
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect();
-    for add in additions {
-        let name = add.split('/').next().unwrap_or(add);
-        if !out.iter().any(|e| e.split('/').next().unwrap_or(e) == name) {
-            out.push((*add).to_string());
-        }
-    }
-    out.join(":")
-}
-
-fn is_msys_bash(program: &str) -> bool {
-    if !cfg!(windows) {
-        return true;
-    }
-    let normalized = program.replace('/', "\\").to_ascii_lowercase();
-    let Some((dir, _)) = normalized.rsplit_once('\\') else {
-        return false;
-    };
-    let system_root = std::env::var("SystemRoot")
-        .unwrap_or_else(|_| r"C:\Windows".to_string())
-        .replace('/', "\\")
-        .to_ascii_lowercase();
-    let system_root = system_root.trim_end_matches('\\');
-    !(dir == system_root || dir.starts_with(&format!("{system_root}\\")))
 }
 
 fn throwaway_dir(prefix: &str) -> Option<PathBuf> {
@@ -790,15 +744,10 @@ fn setup_powershell() -> Option<Injection> {
 /// path dodges the analogue by restoring ZDOTDIR after startup; Nushell's
 /// `$nu.*` paths are immutable, so this is accepted rather than fought.
 fn setup_nushell() -> Option<Injection> {
-    setup_nushell_with(nushell_user_config_path().as_deref())
-}
-
-/// Split from `setup_nushell` so a test can drive the whole wrapper against a
-/// config.nu of its own without writing into the real one.
-fn setup_nushell_with(user_config: Option<&Path>) -> Option<Injection> {
+    let user_config = nushell_user_config_path();
     let dir = throwaway_dir("tty7-nu-")?;
     let config = dir.join("config.nu");
-    std::fs::write(&config, nushell_config_script_with(user_config)).ok()?;
+    std::fs::write(&config, nushell_config_script_with(user_config.as_deref())).ok()?;
 
     Some(Injection {
         env: HashMap::new(),
@@ -870,14 +819,12 @@ fn platform_config_dir() -> Option<PathBuf> {
 
 #[cfg(target_os = "macos")]
 fn platform_config_dir() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
-    Some(PathBuf::from(home).join("Library/Application Support"))
+    Some(std::env::home_dir()?.join("Library/Application Support"))
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn platform_config_dir() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
-    Some(PathBuf::from(home).join(".config"))
+    Some(std::env::home_dir()?.join(".config"))
 }
 
 /// A Nushell string literal for `path`. Single quotes are fully literal in
@@ -896,31 +843,7 @@ fn nu_string_literal(path: &str) -> String {
 
 fn powershell_encoded_command(script: &str) -> String {
     let utf16le: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    base64_encode(&utf16le)
-}
-
-fn base64_encode(input: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
-        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(ALPHABET[((n >> 18) & 0x3f) as usize] as char);
-        out.push(ALPHABET[((n >> 12) & 0x3f) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            ALPHABET[((n >> 6) & 0x3f) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            ALPHABET[(n & 0x3f) as usize] as char
-        } else {
-            '='
-        });
-    }
-    out
+    base64::engine::general_purpose::STANDARD.encode(&utf16le)
 }
 
 fn bash_rcfile() -> String {
@@ -988,183 +911,20 @@ fn setup_bash() -> Option<Injection> {
     })
 }
 
-const WSL_RCFILE_ENV: &str = "TTY7_RC";
-
-/// Where the zsh redirectors landed, in the Windows spelling `WSLENV`'s `/p`
-/// translates for the distro.
-///
-/// Deliberately not `ZDOTDIR`: everything in this map is handed to *every* WSL
-/// pane, and a bash or fish distro that found a `ZDOTDIR` in its environment
-/// would carry it into any `zsh` started inside it. The bootstrap decides
-/// whether this becomes `ZDOTDIR`, and it only decides that for a zsh distro.
-const WSL_ZDOTDIR_ENV: &str = "TTY7_ZDOTDIR";
-
-/// POSIX single-quoting, for a body some other shell has to re-parse.
-fn shell_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', r"'\''"))
-}
-
-/// The bootstrap `sh` runs inside the distro. `$SHELL` is the only place the
-/// user's real shell is named, so every arm dispatches on it: bash re-execs
-/// through the rcfile written on the Windows side, zsh points `ZDOTDIR` at the
-/// redirectors written beside it, fish carries its integration inline the way
-/// `remote::bootstrap_command` does over SSH, and anything else falls back to a
-/// plain login shell.
-///
-/// Both file-backed arms ask whether what they were handed is really there
-/// before trusting it. The files live on the Windows side and reach the distro
-/// over `/mnt`, which is not a given: automount can be off, `/etc/wsl.conf` can
-/// move the root, and a distro can have no drvfs at all. Unguarded, bash is
-/// handed a `--rcfile` it cannot read — which it ignores in silence, taking the
-/// user's own `.bashrc` down with it, because tty7 starts it non-login so that
-/// `--rcfile` is honoured at all — and zsh is pointed at a `ZDOTDIR` that does
-/// not exist, which takes every startup file the user wrote with it. Guarded,
-/// such a distro gets the plain login shell it had before any of this: no
-/// integration, but the startup files a bare `wsl.exe` pane reads, which is the
-/// failure worth having.
-///
-/// `sh` parses this script, so the fish body is POSIX-quoted here — unlike the
-/// SSH path, where the far end's own login shell parses the bootstrap and
-/// `remote::fish_bootstrap` has to quote it the way fish reads quotes.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn wsl_exec_script() -> String {
-    format!(
-        concat!(
-            r#"case "${{SHELL:-}}" in "#,
-            r#"*/bash) [ -r "${{TTY7_RC:-}}" ] && exec "$SHELL" --rcfile "$TTY7_RC" -i; "#,
-            r#"exec "$SHELL" -l ;; "#,
-            r#"*/zsh) [ -n "${{TTY7_ZDOTDIR:-}}" ] && [ -r "$TTY7_ZDOTDIR/.zshrc" ] "#,
-            r#"&& export ZDOTDIR="$TTY7_ZDOTDIR"; exec "$SHELL" -l ;; "#,
-            r#"*/fish) exec "$SHELL" -C {} -l ;; "#,
-            r#"*) exec "${{SHELL:-/bin/sh}}" -l ;; "#,
-            "esac"
-        ),
-        shell_quote(FISH_INTEGRATION)
-    )
-}
-
-/// The files a WSL pane needs on the Windows side, and the environment that
-/// tells the distro where they are.
-///
-/// Split out of `setup_wsl` so that everything deciding anything is compiled
-/// and tested on every platform; what stays behind the `#[cfg(windows)]` is the
-/// argv and a call to this.
-///
-/// `TTY7_USER_ZDOTDIR` is conspicuously absent, and that is the point.
-/// `real_user_zdotdir` answers from this process's own environment, and this
-/// process is on the Windows side of the boundary — the `ZDOTDIR` the user
-/// actually set lives inside the distro and is a Linux path nothing out here
-/// can name. A Windows path sent across would aim every redirector at a
-/// directory that is not there, and the user's `.zshrc` would go missing
-/// silently. Left unset, `zsh_redirectors` falls through to `${ZDOTDIR:-$HOME}`
-/// — the distro's own home — and its `.zshenv` arm recaptures a relocated
-/// `ZDOTDIR` from in there, which is the only side that ever knew it.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn wsl_integration_env(dir: &Path, wslenv: Option<&str>) -> Option<HashMap<String, String>> {
-    let rcfile = dir.join("bashrc");
-    std::fs::write(&rcfile, bash_rcfile()).ok()?;
-
-    let mut env = HashMap::new();
-    let mut names = vec![format!("{WSL_RCFILE_ENV}/p")];
-    env.insert(
-        WSL_RCFILE_ENV.to_string(),
-        rcfile.to_string_lossy().into_owned(),
-    );
-
-    // The zsh half is best-effort on purpose. It is the bash rcfile that a WSL
-    // pane has depended on since this path existed, and failing the whole setup
-    // because a second set of files could not be written would take a working
-    // bash distro down with it. Nothing names the directory unless all of it
-    // landed, so a half-written one is never advertised to the distro.
-    if let Some(zdotdir) = wsl_zdotdir(dir) {
-        env.insert(WSL_ZDOTDIR_ENV.to_string(), zdotdir);
-        names.push(format!("{WSL_ZDOTDIR_ENV}/p"));
-    }
-
-    let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    env.insert("WSLENV".to_string(), wslenv_with(wslenv, &names));
-    Some(env)
-}
-
-/// The zsh redirectors, under the pane's own throwaway directory so that the
-/// `remove_dir_all` closing the pane already takes them.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn wsl_zdotdir(dir: &Path) -> Option<String> {
-    let zdotdir = dir.join(format!("{ZDOTDIR_PREFIX}wsl"));
-    std::fs::create_dir_all(&zdotdir).ok()?;
-    for (name, contents) in zsh_redirectors() {
-        std::fs::write(zdotdir.join(name), contents).ok()?;
-    }
-    Some(zdotdir.to_string_lossy().into_owned())
-}
-
-#[cfg(windows)]
-fn setup_wsl(args: &[String]) -> Option<Injection> {
-    let distro = wsl_distro(args);
-    let dir = throwaway_dir("tty7-wslrc-")?;
-    let env = wsl_integration_env(&dir, std::env::var("WSLENV").ok().as_deref())?;
-
-    let mut argv: Vec<String> = Vec::new();
-    if let Some(d) = &distro {
-        argv.push("--distribution".to_string());
-        argv.push(d.clone());
-    }
-    if let Some(cd) = wsl_cd(args) {
-        argv.push("--cd".to_string());
-        argv.push(cd);
-    }
-    // `--` forwards the command through the distro's default shell, which makes
-    // shells such as fish parse the POSIX bootstrap before `sh` can receive it.
-    // `--exec` bypasses that shell and executes the bootstrap interpreter itself.
-    argv.push("--exec".to_string());
-    argv.push("sh".to_string());
-    argv.push("-c".to_string());
-    argv.push(wsl_exec_script());
-
-    Some(Injection {
-        env,
-        args: argv,
-        replaces_argv: true,
-        dir: Some(dir),
-    })
-}
-
-#[cfg_attr(not(windows), allow(dead_code))]
-fn wsl_cd(args: &[String]) -> Option<String> {
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        if a == "--cd" {
-            return it.next().cloned();
-        }
-        if let Some(v) = a.strip_prefix("--cd=") {
-            return Some(v.to_string());
-        }
-    }
-    None
-}
-
-#[cfg_attr(not(windows), allow(unused_variables))]
-pub fn setup(program: Option<&str>, args: &[String], has_custom_args: bool) -> Option<Injection> {
-    // Every shell defers to user-authored args, so the gate sits ahead of the
-    // dispatch rather than once per arm — a shell added below inherits it
-    // instead of having to remember it. Argv injection would collide with those
-    // args outright, and even zsh's env-only ZDOTDIR swap changes which startup
-    // files run. Arguments tty7's own detection supplied (Git Bash's `-i -l`,
-    // a WSL row's `--distribution`) are not user-authored and never land here;
-    // `daemon::pane::has_custom_args` is where that line is drawn.
-    if has_custom_args {
-        return None;
-    }
+pub fn setup(program: Option<&str>, args: &[String]) -> Option<Injection> {
     let mut injection = match shell_kind(program)? {
-        ShellKind::Zsh => setup_zsh(),
-        ShellKind::Fish => setup_fish(),
-        ShellKind::Bash => setup_bash(),
-        ShellKind::PowerShell => setup_powershell(),
-        ShellKind::Nushell => setup_nushell(),
-        #[cfg(windows)]
-        ShellKind::Wsl => setup_wsl(args),
-        #[cfg(not(windows))]
-        ShellKind::Wsl => None,
+        ShellKind::Zsh if args.is_empty() => setup_zsh(),
+        ShellKind::Fish if args.is_empty() => setup_fish(),
+        ShellKind::Bash
+            if args
+                .iter()
+                .all(|arg| matches!(arg.as_str(), "-i" | "-l" | "-il" | "-li" | "--login")) =>
+        {
+            setup_bash()
+        }
+        ShellKind::PowerShell if args.is_empty() => setup_powershell(),
+        ShellKind::Nushell if args.is_empty() => setup_nushell(),
+        _ => None,
     }?;
 
     injection
@@ -1201,267 +961,28 @@ mod tests {
         assert!(!is_our_zdotdir("/tmp/not-tty7-zdotdir-1"));
     }
 
-    /// `\e]133;D;1\a` — what a shell reports for the `false` these tests type.
-    ///
-    /// The trailing BEL is the point. `contains("133;D;1")` is a prefix match on
-    /// the exit status, so it also accepts `133;D;127` (the bootstrap exec'd a
-    /// shell that could not find `false`) and `133;D;130` (interrupted) — a
-    /// bootstrap that never ran the command at all would pass every assertion
-    /// below. Matching through the terminator pins the status whole.
-    const FAILED_COMMAND_MARK: &str = "133;D;1\u{7}";
-
-    /// Type `keys` at a freshly spawned shell and return everything it wrote back.
-    ///
-    /// `keys` carries its own Enter because the two families disagree about which
-    /// byte that is. A line-discipline shell gets `\n` (the pty's ICRNL would
-    /// accept `\r` too); PSReadLine puts the tty in raw mode and reads keys
-    /// itself, so only a real `\r` submits — `\n` just sits in the buffer and the
-    /// command never runs.
-    fn prompt_cycle_over_pty(
-        program: &str,
-        injection: &Injection,
-        keys: &[u8],
-        cwd: Option<&Path>,
-    ) -> String {
-        use portable_pty::{CommandBuilder, PtySize, native_pty_system};
-        use std::io::{Read, Write};
-
-        let pty = native_pty_system()
-            .openpty(PtySize {
-                rows: 24,
-                cols: 80,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .expect("openpty");
-        let mut cmd = CommandBuilder::new(program);
-        cmd.args(&injection.args);
-        for (k, v) in &injection.env {
-            cmd.env(k, v);
-        }
-        if let Some(dir) = cwd {
-            cmd.cwd(dir);
-        }
-        let mut child = pty.slave.spawn_command(cmd).expect("spawn shell");
-
-        let mut writer = pty.master.take_writer().expect("writer");
-        let mut reader = pty.master.try_clone_reader().expect("reader");
-
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut buf = [0u8; 4096];
-            while let Ok(n) = reader.read(&mut buf) {
-                if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
-                    break;
-                }
-            }
-        });
-
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        let mut out = Vec::new();
-        let mut answered = 0usize;
-        let mut typed = false;
-        let mut seen_fail = None;
-        while std::time::Instant::now() < deadline {
-            match rx.recv_timeout(std::time::Duration::from_millis(200)) {
-                Ok(chunk) => out.extend_from_slice(&chunk),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-            }
-            let text = String::from_utf8_lossy(&out);
-
-            // Play terminal for the one query that blocks: PSReadLine asks where
-            // the cursor is (`CSI 6n`) before it will draw anything, and waits for
-            // the answer. Nothing is behind this pty to give one, so an unanswered
-            // report means pwsh never echoes a keystroke and the whole test times
-            // out. The position itself does not matter here — only that a reply
-            // arrives. A line-discipline shell never asks, so this is inert for
-            // the Git Bash and WSL cases.
-            let asked = text.matches("\u{1b}[6n").count();
-            if asked > answered {
-                for _ in answered..asked {
-                    let _ = writer.write_all(b"\x1b[1;1R");
-                }
-                let _ = writer.flush();
-                answered = asked;
-            }
-
-            // Type only once the first prompt is marked (A or B — they arrive
-            // in the same prompt cycle for every integrated shell, and a
-            // Nushell without a config-defined prompt_indicator emits only A).
-            // Writing at spawn time instead puts the keystrokes ahead of the
-            // cursor-position reply in the same input stream, and pwsh — still
-            // waiting on that reply — eats `false\r` as the answer to its own
-            // query. The command then never runs, and the failure reads as a
-            // missing C mark rather than as the race it is.
-            if !typed && (text.contains("133;A") || text.contains("133;B")) {
-                writer.write_all(keys).expect("write");
-                writer.flush().expect("flush");
-                typed = true;
-            }
-
-            // Stop only once the typed command's own D report lands. A shell can
-            // emit an unpaired D while drawing its first prompt, and breaking on
-            // that would sample the transcript before the prompt cycle under test
-            // has run at all.
-            if typed && text.contains(FAILED_COMMAND_MARK) && seen_fail.is_none() {
-                seen_fail = Some(std::time::Instant::now());
-            }
-            // The D mark and the rest of the same prompt cycle (the cwd report,
-            // the A mark) are separate writes: breaking the moment the mark
-            // arrives can sample the transcript before the report does. Hold
-            // the pty open briefly so the cycle's tail lands.
-            if let Some(at) = seen_fail {
-                if at.elapsed() >= std::time::Duration::from_millis(500) {
-                    break;
-                }
-            }
-        }
-        // Reap before asserting: a panic here would otherwise leave the shell
-        // holding the pty open for the rest of the test run.
-        let _ = child.kill();
-        let _ = child.wait();
-        drop(pty.master);
-        assert!(
-            typed,
-            "no prompt-start mark ever arrived, so nothing was typed; got:\n{}",
-            String::from_utf8_lossy(&out)
-        );
-        String::from_utf8_lossy(&out).into_owned()
-    }
-
     fn parse_cwd(payload: &str) -> Option<PathBuf> {
-        let mut pane = tty7_proto::v1::Pane::default();
-        super::super::osc::Osc::default().feed(
-            &mut pane,
-            format!("\x1b]{payload}\x07").as_bytes(),
-            &HashMap::new(),
-        );
-        pane.cwd.map(PathBuf::from)
-    }
-
-    fn reported_cwd(text: &str) -> PathBuf {
-        let payload = text
-            .split("\u{1b}]")
-            .find(|s| s.starts_with("7;file://"))
-            .and_then(|s| s.split(['\u{7}', '\u{1b}']).next())
-            .unwrap_or_else(|| panic!("expected OSC 7; got:\n{text}"));
-        parse_cwd(payload)
-            .unwrap_or_else(|| panic!("daemon could not parse OSC 7 payload {payload:?}"))
-    }
-
-    /// The last OSC 7 cwd report in a transcript — the one emitted after the
-    /// typed commands ran, which is what proves `cd` moved the pane's cwd.
-    fn last_osc7(text: &str) -> PathBuf {
-        let payload = text
-            .split("\u{1b}]")
-            .filter(|s| s.starts_with("7;file://"))
-            .last()
-            .and_then(|s| s.split(['\u{7}', '\u{1b}']).next())
-            .unwrap_or_else(|| panic!("expected OSC 7; got:\n{text}"));
-        parse_cwd(payload)
-            .unwrap_or_else(|| panic!("daemon could not parse OSC 7 payload {payload:?}"))
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn git_bash_reports_the_full_prompt_cycle_over_a_real_pty() {
-        let Some(bash) = crate::shells::git_bash_path() else {
-            eprintln!("skipping: Git for Windows not installed");
-            return;
+        let size = tty7_proto::v1::TerminalSize {
+            cols: Some(80),
+            rows: Some(24),
+            cell_w: 8,
+            cell_h: 16,
         };
-        let bash = bash.to_string_lossy().into_owned();
-        let injection = setup(Some(&bash), &[], false).expect("bash integration");
-        let text = prompt_cycle_over_pty(&bash, &injection, b"false\n", None);
-
-        for mark in ["133;A", "133;B", "133;C", FAILED_COMMAND_MARK] {
-            assert!(
-                text.contains(mark),
-                "Git Bash must report {mark:?}; got:\n{text}"
-            );
-        }
-        let cwd = reported_cwd(&text);
-        assert!(
-            cwd.exists(),
-            "Git Bash reported a cwd the Windows side cannot resolve: {cwd:?} \
-             — a drive-relative msys path, so `pwd -W` translation regressed"
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn wsl_reports_the_full_prompt_cycle_over_a_real_pty() {
-        let Some(distro) = crate::shells::wsl_distros().into_iter().next() else {
-            eprintln!("skipping: no WSL distributions installed");
-            return;
+        let palette = tty7_ghostty::color_palette_default();
+        let appearance = super::super::screen::Appearance {
+            dark: true,
+            foreground: palette[7],
+            background: palette[0],
+            cursor: palette[7],
+            cursor_shape: tty7_ghostty::GHOSTTY_CURSOR_STYLE_BLOCK,
+            cursor_blink: true,
+            palette,
         };
-        let args: Vec<String> = vec![
-            "--distribution".into(),
-            distro.clone(),
-            "--cd".into(),
-            "~".into(),
-        ];
-        let injection = setup(Some("wsl.exe"), &args, false).expect("wsl integration");
-        let text = prompt_cycle_over_pty("wsl.exe", &injection, b"false\n", None);
-
-        for mark in ["133;A", "133;B", "133;C", FAILED_COMMAND_MARK] {
-            assert!(
-                text.contains(mark),
-                "WSL ({distro}) must report {mark:?}; got:\n{text}"
-            );
-        }
-        let cwd = reported_cwd(&text);
-        assert!(
-            cwd.to_string_lossy().starts_with('/'),
-            "expected the distro's own absolute path, got {cwd:?}"
-        );
-    }
-
-    #[cfg(unix)]
-    fn pwsh_on_path() -> Option<String> {
-        let path = std::env::var_os("PATH")?;
-        std::env::split_paths(&path)
-            .map(|dir| dir.join("pwsh"))
-            .find(|p| p.is_file())
-            .map(|p| p.to_string_lossy().into_owned())
-    }
-
-    /// PowerShell reports prompt marks and the working directory on Unix too.
-    #[cfg(unix)]
-    #[test]
-    fn pwsh_reports_the_full_prompt_cycle_over_a_real_pty_on_unix() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let Some(pwsh) = pwsh_on_path() else {
-            eprintln!("skipping: pwsh not installed");
-            return;
-        };
-        // Give PSReadLine an owned runtime directory for its .NET history-file mutex.
-        let runtime = tempfile::Builder::new()
-            .permissions(std::fs::Permissions::from_mode(0o700))
-            .tempdir()
-            .expect("private runtime directory");
-        let mut injection = setup(Some(&pwsh), &[], false).expect("powershell integration");
-        injection.env.insert(
-            "XDG_RUNTIME_DIR".to_string(),
-            runtime.path().to_string_lossy().into_owned(),
-        );
-        let home = PathBuf::from(std::env::var("HOME").expect("HOME"));
-        let text = prompt_cycle_over_pty(&pwsh, &injection, b"false\r", Some(&home));
-
-        for mark in ["133;A", "133;B", "133;C", FAILED_COMMAND_MARK] {
-            assert!(
-                text.contains(mark),
-                "pwsh must report {mark:?}; got:\n{text}"
-            );
-        }
-
-        let cwd = reported_cwd(&text);
-        assert_eq!(
-            cwd,
-            home.canonicalize().unwrap_or(home.clone()),
-            "OSC 7 must name the pane's real cwd"
-        );
+        let mut screen = super::super::screen::Screen::new(&size, 100, appearance).unwrap();
+        screen
+            .terminal
+            .write(format!("\x1b]{payload}\x07").as_bytes());
+        screen.cwd(cfg!(windows)).unwrap().map(PathBuf::from)
     }
 
     #[test]
@@ -1497,243 +1018,6 @@ mod tests {
         }
         assert!(shell_kind(Some("/bin/sh")).is_none());
         assert!(shell_kind(Some("cmd.exe")).is_none());
-        assert!(matches!(shell_kind(Some("wsl.exe")), Some(ShellKind::Wsl)));
-        assert!(matches!(shell_kind(Some("wsl")), Some(ShellKind::Wsl)));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn wsl_setup_never_contacts_the_distro() {
-        let args: Vec<String> = vec![
-            "--distribution".into(),
-            "tty7-no-such-distro-exists".into(),
-            "--cd".into(),
-            "~".into(),
-        ];
-        let inj = setup(Some("wsl.exe"), &args, false)
-            .expect("setup must not depend on reaching the distro");
-
-        let sep = inj
-            .args
-            .iter()
-            .position(|a| a == "--exec")
-            .expect("`--exec`");
-        assert_eq!(
-            &inj.args[..sep],
-            &[
-                "--distribution".to_string(),
-                "tty7-no-such-distro-exists".to_string(),
-                "--cd".to_string(),
-                "~".to_string()
-            ]
-        );
-        assert_eq!(inj.args[sep + 1], "sh");
-        assert_eq!(inj.args[sep + 2], "-c");
-        assert!(inj.args[sep + 3].contains("$SHELL"));
-        assert!(inj.args[sep + 3].contains("--rcfile"));
-        assert!(inj.replaces_argv);
-    }
-
-    #[test]
-    fn the_wsl_bootstrap_carries_integration_for_fish_not_just_bash() {
-        let script = wsl_exec_script();
-
-        assert!(script.contains(
-            r#"*/bash) [ -r "${TTY7_RC:-}" ] && exec "$SHELL" --rcfile "$TTY7_RC" -i; exec "$SHELL" -l ;;"#
-        ));
-        assert!(script.contains(&format!(
-            r#"*/fish) exec "$SHELL" -C {} -l ;;"#,
-            shell_quote(FISH_INTEGRATION)
-        )));
-
-        // `sh` parses this script, so the body is POSIX-quoted — backslashes
-        // pass through untouched. `remote::fish_quote`, which the SSH path uses
-        // because the far end's own fish parses the bootstrap there, would
-        // double every one of them and hand fish `\\e]%s\\a`.
-        assert!(script.contains(r"printf '\''\e]%s\a'\'' $argv[1]"));
-    }
-
-    #[test]
-    fn the_wsl_bootstrap_carries_integration_for_zsh_too() {
-        let script = wsl_exec_script();
-
-        assert!(
-            script
-                .contains(r#"*/zsh) [ -n "${TTY7_ZDOTDIR:-}" ] && [ -r "$TTY7_ZDOTDIR/.zshrc" ] "#)
-        );
-        assert!(script.contains(r#"&& export ZDOTDIR="$TTY7_ZDOTDIR"; exec "$SHELL" -l ;;"#));
-
-        // The redirectors read this to find the user's own startup files, and
-        // only the distro can answer it. Naming it out here would aim them at a
-        // Windows path no distro has.
-        assert!(
-            !script.contains("TTY7_USER_ZDOTDIR"),
-            "the bootstrap must not carry a ZDOTDIR this side made up"
-        );
-    }
-
-    #[test]
-    fn wsl_integration_env_writes_what_each_shell_reads_and_names_it_for_the_distro() {
-        let dir = throwaway_dir("tty7-wsltest-").expect("temp dir");
-        let env = wsl_integration_env(&dir, None).expect("integration files");
-
-        let rcfile = PathBuf::from(env.get(WSL_RCFILE_ENV).expect("TTY7_RC"));
-        assert_eq!(std::fs::read_to_string(&rcfile).unwrap(), bash_rcfile());
-
-        let zdotdir = PathBuf::from(env.get(WSL_ZDOTDIR_ENV).expect("TTY7_ZDOTDIR"));
-        for (name, contents) in zsh_redirectors() {
-            assert_eq!(
-                std::fs::read_to_string(zdotdir.join(name)).unwrap(),
-                contents
-            );
-        }
-
-        // Both are Windows paths — `/p` is what turns them into the distro's
-        // view of themselves, so neither may be pre-translated here.
-        assert_eq!(env.get("WSLENV").unwrap(), "TTY7_RC/p:TTY7_ZDOTDIR/p");
-        assert!(!env.contains_key("TTY7_USER_ZDOTDIR"));
-        assert!(!env.contains_key("ZDOTDIR"));
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// The arms are strings until something runs them. This asks a real `sh`
-    /// which one it picks, with stub shells standing in for the distro's.
-    #[cfg(unix)]
-    #[test]
-    fn the_wsl_bootstrap_picks_the_arm_that_matches_the_distro_s_shell() {
-        use std::os::unix::fs::PermissionsExt as _;
-        use std::process::Command;
-
-        let dir = throwaway_dir("tty7-wslarm-").expect("temp dir");
-        for name in ["bash", "zsh", "fish"] {
-            let stub = dir.join(name);
-            std::fs::write(
-                &stub,
-                format!("#!/bin/sh\necho {name} \"$@\"\necho ZDOTDIR=${{ZDOTDIR-unset}}\n"),
-            )
-            .unwrap();
-            std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        let zdotdir = dir.join("zdot");
-        std::fs::create_dir_all(&zdotdir).unwrap();
-        std::fs::write(zdotdir.join(".zshrc"), "").unwrap();
-
-        let rcfile = dir.join("bashrc");
-        std::fs::write(&rcfile, "").unwrap();
-
-        let run = |shell: &str, rc: &str, zdot: &str| {
-            let out = Command::new("sh")
-                .arg("-c")
-                .arg(wsl_exec_script())
-                .env_clear()
-                .env("SHELL", dir.join(shell).to_string_lossy().into_owned())
-                .env("TTY7_RC", rc)
-                .env("TTY7_ZDOTDIR", zdot)
-                .output()
-                .expect("run the bootstrap");
-            assert!(out.status.success(), "the bootstrap exited non-zero");
-            String::from_utf8_lossy(&out.stdout).into_owned()
-        };
-
-        let rc = rcfile.to_string_lossy().into_owned();
-        let zdot = zdotdir.to_string_lossy().into_owned();
-        assert!(run("bash", &rc, &zdot).contains("bash --rcfile"));
-        assert!(run("fish", &rc, &zdot).starts_with("fish -C"));
-
-        let zsh = run("zsh", &rc, &zdot);
-        assert!(zsh.contains("zsh -l"), "{zsh}");
-        assert!(zsh.contains(&format!("ZDOTDIR={zdot}")), "{zsh}");
-
-        // The distro that cannot see /mnt. Every arm that was handed a path has
-        // to notice, and fall back to the login shell that reads the user's own
-        // files rather than to one holding a path that is not there.
-        let missing = dir.join("not-there").to_string_lossy().into_owned();
-
-        let blind_zsh = run("zsh", &rc, &missing);
-        assert!(blind_zsh.contains("zsh -l"), "{blind_zsh}");
-        assert!(blind_zsh.contains("ZDOTDIR=unset"), "{blind_zsh}");
-
-        let blind_bash = run("bash", &missing, &zdot);
-        assert!(
-            !blind_bash.contains("--rcfile"),
-            "bash was handed an rcfile it cannot read: {blind_bash}"
-        );
-        assert!(blind_bash.contains("bash -l"), "{blind_bash}");
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// The distro runs this through `sh`, so a quoting slip is a pane that
-    /// never opens. CI's Linux and macOS legs have a real `sh` to ask.
-    #[cfg(unix)]
-    #[test]
-    fn the_wsl_bootstrap_is_valid_posix_sh() {
-        use std::io::Write as _;
-        use std::process::{Command, Stdio};
-
-        let mut child = Command::new("sh")
-            .arg("-n")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn sh -n");
-        child
-            .stdin
-            .take()
-            .expect("piped stdin")
-            .write_all(wsl_exec_script().as_bytes())
-            .expect("write script");
-        let out = child.wait_with_output().expect("wait for sh -n");
-        assert!(
-            out.status.success(),
-            "sh rejected the WSL bootstrap:\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-
-    #[test]
-    fn wsl_distro_and_cd_are_read_from_either_flag_spelling() {
-        let long: Vec<String> = ["--distribution", "Ubuntu-24.04", "--cd", "~"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        assert_eq!(wsl_distro(&long).as_deref(), Some("Ubuntu-24.04"));
-        assert_eq!(wsl_cd(&long).as_deref(), Some("~"));
-
-        let short: Vec<String> = ["-d", "Debian"].iter().map(|s| s.to_string()).collect();
-        assert_eq!(wsl_distro(&short).as_deref(), Some("Debian"));
-        assert_eq!(wsl_cd(&short), None);
-
-        let eq: Vec<String> = ["--distribution=Arch", "--cd=/tmp"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        assert_eq!(wsl_distro(&eq).as_deref(), Some("Arch"));
-        assert_eq!(wsl_cd(&eq).as_deref(), Some("/tmp"));
-
-        assert_eq!(wsl_distro(&[]), None);
-        assert_eq!(wsl_distro(&["--distribution".to_string()]), None);
-    }
-
-    #[test]
-    fn wslenv_preserves_the_users_own_entries() {
-        assert_eq!(
-            wslenv_with(Some("MYVAR/p:OTHER"), &["TTY7_RC/p"]),
-            "MYVAR/p:OTHER:TTY7_RC/p"
-        );
-        assert_eq!(wslenv_with(None, &["TTY7_RC/p"]), "TTY7_RC/p");
-        assert_eq!(wslenv_with(Some(""), &["TTY7_RC/p"]), "TTY7_RC/p");
-        assert_eq!(wslenv_with(Some("TTY7_RC/l"), &["TTY7_RC/p"]), "TTY7_RC/l");
-        assert_eq!(
-            wslenv_with(None, &["TTY7_RC/p", "TTY7_ZDOTDIR/p"]),
-            "TTY7_RC/p:TTY7_ZDOTDIR/p"
-        );
-        assert_eq!(
-            wslenv_with(Some("TTY7_ZDOTDIR/l"), &["TTY7_RC/p", "TTY7_ZDOTDIR/p"]),
-            "TTY7_ZDOTDIR/l:TTY7_RC/p"
-        );
     }
 
     #[test]
@@ -1747,33 +1031,8 @@ mod tests {
                 "{prog} should map to Bash"
             );
         }
-        if !cfg!(windows) {
-            for prog in ["bash.exe", "BASH.EXE", "bash"] {
-                assert!(matches!(shell_kind(Some(prog)), Some(ShellKind::Bash)));
-            }
-        }
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn shell_kind_declines_the_wsl_bash_launcher() {
-        let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-        for prog in [
-            format!(r"{system_root}\System32\bash.exe"),
-            format!(r"{system_root}/System32/bash.exe"),
-            format!(r"{system_root}\SysWOW64\bash.exe"),
-            format!(r"{system_root}\system32\BASH.EXE"),
-        ] {
-            assert!(
-                shell_kind(Some(&prog)).is_none(),
-                "{prog} is the WSL launcher and must not be treated as Bash"
-            );
-        }
-        for prog in ["bash", "bash.exe", "BASH.EXE"] {
-            assert!(
-                shell_kind(Some(prog)).is_none(),
-                "{prog} cannot be identified as msys bash and must be declined"
-            );
+        for prog in ["bash.exe", "BASH.EXE", "bash"] {
+            assert!(matches!(shell_kind(Some(prog)), Some(ShellKind::Bash)));
         }
     }
 
@@ -1876,84 +1135,6 @@ mod tests {
         assert!(rc.contains("~/.bashrc"));
         assert!(rc.contains("__tty7"));
         assert!(rc.contains("133;"));
-    }
-
-    /// Runs `bash_rcfile()` against a throwaway $HOME whose ~/.bashrc appends a
-    /// line every time it is sourced, and reports how many lines it left.
-    ///
-    /// `None` means there is no usable bash on this box, so there is nothing to
-    /// assert either way.
-    #[cfg(unix)]
-    fn bashrc_sourcings(profile: Option<(&str, &str)>) -> Option<usize> {
-        let home = throwaway_dir("tty7-rcfile-home-")?;
-        let ticks = home.join("ticks");
-        if let Some((name, body)) = profile {
-            std::fs::write(home.join(name), body).expect("write profile");
-        }
-        std::fs::write(
-            home.join(".bashrc"),
-            format!("printf 'tick\\n' >> '{}'\n", ticks.display()),
-        )
-        .expect("write .bashrc");
-        let rcfile = home.join("rcfile");
-        std::fs::write(&rcfile, bash_rcfile()).expect("write rcfile");
-
-        let ran = std::process::Command::new("bash")
-            .arg("--rcfile")
-            .arg(&rcfile)
-            .args(["-i", "-c", "true"])
-            .env("HOME", &home)
-            .output();
-        let sourced = ran.ok().map(|_| {
-            std::fs::read_to_string(&ticks)
-                .unwrap_or_default()
-                .lines()
-                .count()
-        });
-        let _ = std::fs::remove_dir_all(&home);
-        sourced
-    }
-
-    /// The profile chain is first-match-wins, and a ~/.bash_profile that exists
-    /// only to forward to ~/.bashrc is the common case — so sourcing ~/.bashrc
-    /// after the chain ran it a second time for almost everybody.
-    #[cfg(unix)]
-    #[test]
-    fn a_forwarding_bash_profile_does_not_pull_bashrc_in_twice() {
-        for forward in [
-            "if [ -f ~/.bashrc ]; then . ~/.bashrc; fi\n",
-            "source \"$HOME/.bashrc\"\n",
-        ] {
-            let Some(sourced) = bashrc_sourcings(Some((".bash_profile", forward))) else {
-                return;
-            };
-            assert_eq!(
-                sourced, 1,
-                "~/.bashrc must be sourced exactly once for {forward:?}, got {sourced}",
-            );
-        }
-    }
-
-    /// The other half of the rule: a profile that never forwards is why the
-    /// unconditional source existed in the first place. Dropping it outright
-    /// would leave this user with no aliases, prompt or completions at all.
-    #[cfg(unix)]
-    #[test]
-    fn a_profile_that_never_forwards_still_gets_bashrc_once() {
-        for profile in [
-            Some((".bash_profile", "export TTY7_PROFILE=1\n")),
-            Some((".profile", "export TTY7_PROFILE=1\n")),
-            // No profile at all — the plain macOS $HOME.
-            None,
-        ] {
-            let Some(sourced) = bashrc_sourcings(profile) else {
-                return;
-            };
-            assert_eq!(
-                sourced, 1,
-                "~/.bashrc must still arrive for {profile:?}, got {sourced}",
-            );
-        }
     }
 
     #[test]
@@ -2123,7 +1304,7 @@ mod tests {
 
     #[test]
     fn setup_dispatches_by_shell_and_sets_sentinel() {
-        let inj = setup(Some("zsh"), &[], false).expect("zsh setup");
+        let inj = setup(Some("zsh"), &[]).expect("zsh setup");
         assert_eq!(
             inj.env.get("TTY7_SHELL_INTEGRATION").map(String::as_str),
             Some("")
@@ -2132,35 +1313,36 @@ mod tests {
             let _ = std::fs::remove_dir_all(d);
         }
 
-        assert!(setup(Some("zsh"), &[], true).is_none());
+        let command = ["-c".to_owned(), "echo ok".to_owned()];
+        assert!(setup(Some("zsh"), &command).is_none());
 
-        let inj = setup(Some("fish"), &[], false).expect("fish setup");
+        let inj = setup(Some("fish"), &[]).expect("fish setup");
         assert!(inj.env.contains_key("TTY7_SHELL_INTEGRATION"));
 
-        assert!(setup(Some("fish"), &[], true).is_none());
+        assert!(setup(Some("fish"), &command).is_none());
 
         let bash = if cfg!(windows) {
             "C:/Program Files/Git/bin/bash.exe"
         } else {
             "bash"
         };
-        let inj = setup(Some(bash), &[], false).expect("bash setup");
+        let inj = setup(Some(bash), &["-i".into(), "-l".into()]).expect("interactive bash setup");
         assert!(inj.replaces_argv);
         assert!(inj.env.contains_key("TTY7_SHELL_INTEGRATION"));
         if let Some(d) = inj.dir {
             let _ = std::fs::remove_dir_all(d);
         }
 
-        assert!(setup(Some(bash), &[], true).is_none());
+        assert!(setup(Some(bash), &command).is_none());
 
-        let inj = setup(Some("powershell.exe"), &[], false).expect("powershell setup");
+        let inj = setup(Some("powershell.exe"), &[]).expect("powershell setup");
         assert!(inj.env.contains_key("TTY7_SHELL_INTEGRATION"));
         assert!(inj.dir.is_none());
         assert!(!inj.replaces_argv);
 
-        assert!(setup(Some("pwsh"), &[], true).is_none());
+        assert!(setup(Some("pwsh"), &["-File".into(), "script.ps1".into()]).is_none());
 
-        let inj = setup(Some("nu.exe"), &[], false).expect("nushell setup");
+        let inj = setup(Some("nu.exe"), &[]).expect("nushell setup");
         assert!(inj.env.contains_key("TTY7_SHELL_INTEGRATION"));
         assert_eq!(inj.args[0], "--config");
         assert!(!inj.replaces_argv);
@@ -2168,9 +1350,9 @@ mod tests {
             let _ = std::fs::remove_dir_all(d);
         }
 
-        assert!(setup(Some("nu.exe"), &[], true).is_none());
+        assert!(setup(Some("nu.exe"), &command).is_none());
 
-        assert!(setup(Some("/bin/sh"), &[], false).is_none());
+        assert!(setup(Some("/bin/sh"), &[]).is_none());
     }
 
     #[test]
@@ -2193,42 +1375,6 @@ mod tests {
     }
 
     #[test]
-    fn powershell_integration_emits_every_osc_133_mark_and_cwd() {
-        let s = POWERSHELL_INTEGRATION;
-        assert!(s.contains("]133;A"));
-        assert!(s.contains("]133;B"));
-        assert!(s.contains("]133;C"));
-        assert!(s.contains("]133;D;$code"));
-        assert!(s.contains("]7;file://"));
-        assert!(s.contains("if (-not $env:TTY7_SHELL_INTEGRATION)"));
-        let ok_at = s.find("$ok = $?").expect("captures $?");
-        let exit_at = s.find("$lastExit = $LASTEXITCODE").expect("captures exit");
-        assert!(ok_at < exit_at, "$? must be read before the exit code");
-        assert!(s.contains("$global:__Tty7OrigPrompt = $function:prompt"));
-        assert!(s.contains("& $global:__Tty7OrigPrompt"));
-        assert!(s.contains(".Replace('%', '%25')"));
-    }
-
-    /// `$env:COMPUTERNAME` is empty on macOS and Linux; OSC 7 uses the .NET host name.
-    #[test]
-    fn powershell_integration_reads_hostname_platform_neutrally() {
-        let s = POWERSHELL_INTEGRATION;
-        assert!(!s.contains("$env:COMPUTERNAME"));
-        assert!(s.contains("[Environment]::MachineName"));
-    }
-
-    #[test]
-    fn base64_encode_matches_rfc4648_vectors() {
-        assert_eq!(base64_encode(b""), "");
-        assert_eq!(base64_encode(b"f"), "Zg==");
-        assert_eq!(base64_encode(b"fo"), "Zm8=");
-        assert_eq!(base64_encode(b"foo"), "Zm9v");
-        assert_eq!(base64_encode(b"foob"), "Zm9vYg==");
-        assert_eq!(base64_encode(b"fooba"), "Zm9vYmE=");
-        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
-    }
-
-    #[test]
     fn powershell_encoded_command_round_trips_utf16le() {
         let script = "Write-Host 'héllo ✓'";
         assert_eq!(
@@ -2238,28 +1384,9 @@ mod tests {
     }
 
     pub(super) fn decode_utf16le_base64(b64: &str) -> String {
-        fn val(c: u8) -> Option<u32> {
-            match c {
-                b'A'..=b'Z' => Some((c - b'A') as u32),
-                b'a'..=b'z' => Some((c - b'a' + 26) as u32),
-                b'0'..=b'9' => Some((c - b'0' + 52) as u32),
-                b'+' => Some(62),
-                b'/' => Some(63),
-                _ => None,
-            }
-        }
-        let mut bytes = Vec::new();
-        let mut acc = 0u32;
-        let mut nbits = 0;
-        for c in b64.bytes() {
-            let Some(v) = val(c) else { continue };
-            acc = (acc << 6) | v;
-            nbits += 6;
-            if nbits >= 8 {
-                nbits -= 8;
-                bytes.push((acc >> nbits) as u8);
-            }
-        }
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .expect("valid Base64");
         let units: Vec<u16> = bytes
             .chunks_exact(2)
             .map(|p| u16::from_le_bytes([p[0], p[1]]))
@@ -2420,167 +1547,10 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn nushell_config_dir_is_application_support_on_macos() {
-        let home = PathBuf::from(std::env::var_os("HOME").expect("HOME"));
+        let home = std::env::home_dir().expect("home directory");
         assert_eq!(
             platform_config_dir(),
             Some(home.join("Library/Application Support"))
-        );
-    }
-
-    /// Ask the real binary. A hand-copy of nu's resolution rules is only as
-    /// good as the reading behind it — this is the check that fails outright
-    /// if the two ever disagree on this machine.
-    #[cfg(unix)]
-    #[test]
-    fn nushell_config_dir_is_what_nu_itself_reports() {
-        let Some(nu) = test_nushell_path() else {
-            eprintln!("skipping: Nushell not installed");
-            return;
-        };
-        let xdg_absolute = std::env::temp_dir().join("tty7-nu-xdg");
-        let cases: [Option<&std::ffi::OsStr>; 4] = [
-            None,
-            Some(std::ffi::OsStr::new("")),
-            Some(std::ffi::OsStr::new("relative/dir")),
-            Some(xdg_absolute.as_os_str()),
-        ];
-        for xdg in cases {
-            let mut cmd = std::process::Command::new(&nu);
-            cmd.args(["-n", "-c", "$nu.default-config-dir"]);
-            match xdg {
-                Some(v) => cmd.env("XDG_CONFIG_HOME", v),
-                None => cmd.env_remove("XDG_CONFIG_HOME"),
-            };
-            let out = cmd.output().expect("run nu");
-            // A relative value makes nu warn before it answers, so take the
-            // last line, not the whole of stdout.
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            let theirs = PathBuf::from(stdout.lines().last().unwrap_or_default().trim());
-            let ours = nushell_config_dir_from(xdg, platform_config_dir())
-                .expect("this machine has a config dir");
-            assert_eq!(
-                ours, theirs,
-                "tty7 and nu disagree on the config dir for XDG_CONFIG_HOME={xdg:?}"
-            );
-        }
-    }
-
-    /// End to end over a real pty: a user who *has* a config.nu must still
-    /// have it after tty7 points `nu --config` at the wrapper. `--config`
-    /// replaces the user's config rather than adding to it, so a wrapper that
-    /// fails to source it silently strips their prompt, aliases and
-    /// keybindings.
-    #[cfg(unix)]
-    #[test]
-    fn nushell_restores_the_user_config_and_still_reports_the_prompt_cycle() {
-        let Some(nu) = test_nushell_path() else {
-            eprintln!("skipping: Nushell not installed");
-            return;
-        };
-        let nu = nu.to_string_lossy().into_owned();
-        let home = tempfile::tempdir().expect("tempdir");
-        let user_config = home.path().join("config.nu");
-        // Shaped like a real config.nu: a wholesale `$env.config = {...}` (the
-        // conventional ending, and the one that would wipe hooks added before
-        // it), plus a marker only the user's own file could have set.
-        std::fs::write(
-            &user_config,
-            "$env.config = { show_banner: false }\n$env.TTY7_USER_CONFIG_LOADED = \"yes\"\n",
-        )
-        .expect("write user config");
-
-        let mut injection = setup_nushell_with(Some(&user_config)).expect("nushell integration");
-        // What `setup` does at every spawn boundary, and what this test
-        // bypasses by reaching for `setup_nushell_with` directly. Without it
-        // the wrapper is a no-op whenever the test itself runs inside an
-        // integrated pane — the guard sees the inherited `1` and skips the
-        // whole block, and the marks in the transcript are then Nushell's own.
-        injection
-            .env
-            .insert("TTY7_SHELL_INTEGRATION".to_string(), String::new());
-        let text = prompt_cycle_over_pty(
-            &nu,
-            &injection,
-            // One line: Nushell's line editor holds the tty in raw mode and
-            // drops what arrives while a command is running, so a second `\r`
-            // never reaches it and its prompt cycle never happens. `1 / 0` is
-            // the failure — a bare `false` in Nushell is a value.
-            b"print $\"probe=($env.TTY7_USER_CONFIG_LOADED? | default 'MISSING')\"; 1 / 0\r",
-            Some(home.path()),
-        );
-
-        assert!(
-            text.contains("probe=yes"),
-            "the user's own config.nu must survive --config; got:\n{text}"
-        );
-        // Assert on tty7's *own* marks, not on the substring `133;A`: stock
-        // Nushell emits its own OSC 133 cycle alongside these, so a bare
-        // substring passes even when the wrapper never ran. tty7's hooks
-        // terminate with BEL and Nushell's with ST, which tells them apart.
-        for mark in ["133;A\u{7}", "133;C\u{7}", FAILED_COMMAND_MARK] {
-            assert!(
-                text.contains(mark),
-                "Nushell must still report {mark:?} after sourcing the user config; got:\n{text}"
-            );
-        }
-        // Same reasoning for the cwd: the hook falls back to `localhost` for
-        // the host, while Nushell's native OSC 7 names the real one.
-        assert!(
-            text.contains("7;file://localhost/"),
-            "tty7's own OSC 7 must be among the reports; got:\n{text}"
-        );
-        assert_eq!(
-            last_osc7(&text),
-            home.path().canonicalize().expect("canonical tempdir"),
-            "the pane's reported cwd must be where nu actually is"
-        );
-    }
-
-    /// `shells::nushell_path` is Windows-only (nu has no fixed install path
-    /// there); on unix the binary is whatever `nu` resolves to on PATH.
-    #[cfg(unix)]
-    fn test_nushell_path() -> Option<PathBuf> {
-        std::env::split_paths(&std::env::var_os("PATH")?)
-            .map(|dir| dir.join("nu"))
-            .find(|p| p.is_file())
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn nushell_reports_the_full_prompt_cycle_over_a_real_pty() {
-        let Some(nu) = crate::shells::nushell_path() else {
-            eprintln!("skipping: Nushell not installed");
-            return;
-        };
-        let nu = nu.to_string_lossy().into_owned();
-        let injection = setup(Some(&nu), &[], false).expect("nushell integration");
-        // One line: Nushell's line editor holds the tty in raw mode and can
-        // drop what arrives while a command is running, so a second `\r` may
-        // never reach it. `cd` first, then a command that fails — `1 / 0`
-        // errors with exit status 1 (a literal `false` is just a value).
-        let text = prompt_cycle_over_pty(
-            &nu,
-            &injection,
-            b"cd C:/Windows; 1 / 0\r",
-            Some(Path::new("C:/")),
-        );
-
-        for mark in ["133;A", "133;B", "133;C", FAILED_COMMAND_MARK] {
-            assert!(
-                text.contains(mark),
-                "Nushell must report {mark:?}; got:\n{text}"
-            );
-        }
-        let cwd = reported_cwd(&text);
-        assert!(
-            cwd.exists(),
-            "Nushell reported a cwd the Windows side cannot resolve: {cwd:?} \
-             — a drive-relative path, so the URI leading-slash translation regressed"
-        );
-        assert_eq!(
-            last_osc7(&text),
-            PathBuf::from("C:/Windows"),
-            "`cd` must move the pane's reported cwd; got:\n{text}"
         );
     }
 }

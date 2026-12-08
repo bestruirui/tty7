@@ -23,7 +23,7 @@ impl Swatch {
     fn of(p: &presets::Theme) -> Self {
         let ansi = std::array::from_fn(|i| rgb_of(p.ansi16[i]));
         Self {
-            bg: rgb(p.background_color()),
+            bg: rgb(p.background.color()),
             fg: rgb(p.foreground),
             dim: rgb_of(p.ansi16[8]),
             ansi,
@@ -268,7 +268,7 @@ impl Tty7App {
         cx: &mut Context<Self>,
     ) -> Div {
         let tk = Tk::of(cx);
-        let Some(s) = self.active_settings() else {
+        let Some(s) = self.settings.as_ref() else {
             return div();
         };
         let query = s.menu_query.read(cx).value().trim().to_lowercase();
@@ -316,7 +316,7 @@ impl Tty7App {
                 .shadow(vec![kit::ring(tk.k08, 0.5, true)])
                 .px(px(11.))
                 .py(px(9.))
-                .font_family(Tk::mono(cx))
+                .font_family(cx.theme().mono_font_family.clone())
                 .text_size(fs(10.5))
                 .line_height(px(16.))
                 .children(lines.into_iter().map(|spans| {
@@ -377,7 +377,7 @@ impl Tty7App {
                             ),
                     )
                     .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                        if let Some(s) = this.active_settings_mut()
+                        if let Some(s) = this.settings.as_mut()
                             && s.menu_hi != row
                         {
                             s.menu_hi = row;
@@ -437,7 +437,7 @@ impl Tty7App {
                 let len = key_picks.len();
                 match key {
                     "down" | "up" => {
-                        if let Some(s) = this.active_settings_mut() {
+                        if let Some(s) = this.settings.as_mut() {
                             let hi = s.menu_hi.min(len.saturating_sub(1));
                             s.menu_hi = if key == "down" {
                                 (hi + 1).min(len.saturating_sub(1))
@@ -450,7 +450,7 @@ impl Tty7App {
                         cx.notify();
                     }
                     "enter" => {
-                        let hi = this.active_settings().map(|s| s.menu_hi).unwrap_or(0);
+                        let hi = this.settings.as_ref().map(|s| s.menu_hi).unwrap_or(0);
                         if let Some(pick) = key_picks.get(hi.min(len.saturating_sub(1))).cloned() {
                             this.close_settings_menu(window, cx);
                             this.pick_slot_theme(dark_slot, &pick, window, cx);
@@ -551,7 +551,8 @@ impl Tty7App {
     pub(crate) fn render_theme_editor_group(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let tk = Tk::of(cx);
         let editor = self
-            .active_settings()
+            .settings
+            .as_ref()
             .and_then(|s| s.theme_editor.as_ref())?;
         let seed: Vec<(String, Entity<ColorPickerState>)> = editor
             .seed

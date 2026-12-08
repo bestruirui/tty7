@@ -9,7 +9,6 @@ import "model.proto";
 service Tty7Service {
   rpc GetState(GetStateRequest) returns (State);
   rpc GetServerInfo(GetServerInfoRequest) returns (ServerInfo);
-  rpc GetServerStats(GetServerStatsRequest) returns (ServerStats);
   rpc Ping(PingRequest) returns (google.protobuf.Empty);
   rpc CreateWorkspace(CreateWorkspaceRequest) returns (Workspace);
   rpc RenameWorkspace(RenameWorkspaceRequest) returns (Workspace);
@@ -31,13 +30,13 @@ service Tty7Service {
   rpc RestorePane(RestorePaneRequest) returns (Pane);
   rpc GetPaneProcesses(GetPaneProcessesRequest) returns (PaneProcesses);
   rpc SendInput(SendInputRequest) returns (google.protobuf.Empty);
+  rpc SendKey(SendKeyRequest) returns (google.protobuf.Empty);
   rpc PasteInput(PasteInputRequest) returns (google.protobuf.Empty);
   rpc ExecuteCommand(ExecuteCommandRequest) returns (stream ExecuteCommandResponse);
   rpc RunCommand(RunCommandRequest) returns (stream RunCommandResponse);
-  rpc GetConfig(GetConfigRequest) returns (ServerConfig);
-  rpc SetConfig(SetConfigRequest) returns (ServerConfig);
-  rpc SetAppearance(SetAppearanceRequest) returns (google.protobuf.Empty);
-  rpc ListShells(ListShellsRequest) returns (ListShellsResponse);
+  rpc GetServerSettings(GetServerSettingsRequest) returns (ServerSettings);
+  rpc SetServerSettings(SetServerSettingsRequest) returns (ServerSettings);
+  rpc ListShells(ListShellsRequest) returns (stream ShellInfo);
   rpc ListInstalledAgents(ListInstalledAgentsRequest) returns (ListInstalledAgentsResponse);
   rpc ListHooks(ListHooksRequest) returns (ListHooksResponse);
   rpc SetHook(SetHookRequest) returns (SetHookResponse);
@@ -49,16 +48,14 @@ service Tty7Service {
   rpc Pair(PairRequest) returns (google.protobuf.Empty);
   rpc RevokeDevice(RevokeDeviceRequest) returns (RemoteAccessState);
   rpc OpenWindow(OpenWindowRequest) returns (OpenWindowResponse);
-  rpc Handoff(HandoffRequest) returns (google.protobuf.Empty);
   rpc WatchState(WatchStateRequest) returns (stream StateEvent);
-  rpc WatchWindowRequests(WatchWindowRequestsRequest) returns (stream WindowRequest);
+  rpc WatchWindowRequests(WatchWindowRequestsRequest) returns (stream OpenWindowRequest);
   rpc Terminal(stream TerminalInput) returns (stream TerminalEvent);
   rpc Upload(stream UploadRequest) returns (stream UploadStarted);
 }
 
 message GetStateRequest {}
 message GetServerInfoRequest {}
-message GetServerStatsRequest {}
 message PingRequest {}
 
 message CreateWorkspaceRequest {
@@ -102,7 +99,7 @@ message TabSource {
 
 message PaneStart {
   optional string cwd = 1;
-  ShellLaunch shell = 2;
+  ShellInfo shell = 2;
   TerminalSize size = 3;
 }
 
@@ -201,6 +198,13 @@ message PasteInputRequest {
   bytes data = 2;
 }
 
+message SendKeyRequest {
+  optional string pane_id = 1;
+  int32 key = 2;
+  uint32 mods = 3;
+  string text = 4;
+}
+
 message ExecuteCommandRequest {
   optional string pane_id = 1;
   optional string command = 2;
@@ -219,7 +223,7 @@ message ExecuteCommandResult {
   optional int32 exit_code = 2;
 }
 
-message GetConfigRequest {}
+message GetServerSettingsRequest {}
 
 message RunCommandRequest {
   optional string program = 1;
@@ -240,20 +244,11 @@ message RunCommandResult {
   optional int32 exit_code = 1;
 }
 
-message SetConfigRequest {
-  ServerConfig config = 1;
-}
-
-message SetAppearanceRequest {
-  optional bool dark = 1;
+message SetServerSettingsRequest {
+  ServerSettings settings = 1;
 }
 
 message ListShellsRequest {}
-
-message ListShellsResponse {
-  repeated ShellInfo shells = 1;
-  optional string default_name = 2;
-}
 
 message ListInstalledAgentsRequest {}
 
@@ -294,7 +289,6 @@ message ReportAgentEventRequest {
   optional string message = 6;
   optional string cwd = 7;
   optional string source = 8;
-  AgentSettings settings = 9;
 }
 
 message SetRemoteAccessEnabledRequest {
@@ -325,10 +319,6 @@ message OpenWindowResponse {
   bool delivered = 1;
 }
 
-message HandoffRequest {
-  optional string exe = 1;
-}
-
 message WatchStateRequest {}
 
 message StateEvent {
@@ -351,24 +341,25 @@ message StateChange {
     string removed_workspace_id = 4;
     string removed_tab_id = 5;
     string removed_pane_id = 6;
-    ServerConfig config = 7;
+    ServerSettings settings = 7;
     RemoteAccessState access = 8;
   }
 }
 
 message WatchWindowRequestsRequest {}
 
-message WindowRequest {
-  optional string path = 1;
-  optional string workspace_id = 2;
-}
-
 message TerminalInput {
   oneof payload {
     TerminalOpen open = 1;
     bytes input = 2;
-    TerminalSize resize = 3;
-    TerminalLeaseRequest lease = 4;
+    TerminalSize claim_size = 3;
+    uint64 history = 4;
+    bool focus = 5;
+    TerminalSize preferred_size = 6;
+    bytes automatic_input = 7;
+    bytes paste = 8;
+    google.protobuf.Empty release_size = 9;
+    google.protobuf.Empty clear_scrollback = 10;
   }
 }
 
@@ -380,6 +371,8 @@ message TerminalOpen {
   }
   optional TerminalMode mode = 2;
   bool allow_remote_clipboard_write = 3;
+  TerminalSize size = 6;
+  bool claim_size = 7;
 }
 
 enum TerminalMode {
@@ -388,34 +381,19 @@ enum TerminalMode {
   TERMINAL_MODE_OBSERVE = 2;
 }
 
-message TerminalLeaseRequest {
-  oneof request {
-    TakeTerminalLeaseRequest take = 1;
-    google.protobuf.Empty release = 2;
-    google.protobuf.Empty watch = 3;
-    google.protobuf.Empty take_back = 4;
-  }
-}
-
-message TakeTerminalLeaseRequest {
-  TerminalSize size = 1;
-  optional string by = 2;
-}
-
 message TerminalEvent {
   oneof event {
     TerminalSize size = 1;
     TerminalSnapshot snapshot = 2;
     bytes output = 3;
-    TerminalImage image = 4;
-    ImageSelector delete_image = 5;
+    TerminalSnapshot history = 4;
     ClipboardWrite clipboard_write = 6;
     PromptState prompt = 7;
     CommandResult command_finished = 8;
     TerminalNotification notification = 9;
     ShellMark shell_mark = 10;
     TerminalExit exited = 11;
-    TerminalLeaseState lease = 12;
+    TerminalControl control = 12;
     google.rpc.Status error = 13;
     TerminalCreated created = 14;
   }
@@ -431,8 +409,9 @@ message TerminalExit {
   optional int32 exit_code = 1;
 }
 
-message TerminalLeaseState {
-  optional string holder = 1;
+message TerminalControl {
+  bool owns_size = 1;
+  optional string mobile_name = 2;
 }
 
 message UploadRequest {

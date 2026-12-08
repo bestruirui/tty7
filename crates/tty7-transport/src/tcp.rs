@@ -18,10 +18,8 @@ impl crate::Transport for Loopback {
     }
 }
 
-pub async fn listen(
-    port: u16,
-) -> io::Result<(SocketAddr, impl Stream<Item = io::Result<TcpStream>>)> {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
+pub async fn listen() -> io::Result<(SocketAddr, impl Stream<Item = io::Result<TcpStream>>)> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     Ok((
         listener.local_addr()?,
         TcpListenerStream::new(listener).map(|stream| {

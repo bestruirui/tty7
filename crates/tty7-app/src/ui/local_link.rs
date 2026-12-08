@@ -2,7 +2,6 @@ use crate::core::server::{Host, HostId};
 use crate::core::session::{WorkspaceId, WorkspaceStore};
 use crate::ui::host_registry::HostRegistry;
 use gpui::{App, Global};
-use std::sync::Arc;
 
 #[derive(Default)]
 pub struct LocalLink {
@@ -30,10 +29,6 @@ impl LocalLink {
         .detach();
     }
 
-    pub fn client(cx: &mut App) -> Option<Arc<tty7_client::Client>> {
-        HostRegistry::lookup(cx, HostId::LOCAL).map(|host| host.client.clone())
-    }
-
     pub fn invalidate(cx: &mut App) {
         HostRegistry::remove(cx, HostId::LOCAL);
         cx.default_global::<Self>().retry_at = None;
@@ -59,8 +54,8 @@ impl LocalLink {
         }
         link.connecting = true;
         let connected = crate::core::server::runtime().spawn(async {
-            let client = tty7_client::Client::local().await?;
-            Host::connect(HostId::LOCAL, client).await
+            let (client, info) = tty7_client::Client::open_local().await?;
+            Host::subscribe(HostId::LOCAL, client, info).await
         });
         cx.spawn(async move |cx| {
             let connected = connected.await;
@@ -70,7 +65,7 @@ impl LocalLink {
                 match connected {
                     Ok(Ok(host)) => {
                         link.retry_at = None;
-                        Self::connected(cx, host);
+                        HostRegistry::insert(cx, host);
                     }
                     result => {
                         link.retry_at =
@@ -90,8 +85,8 @@ impl LocalLink {
         .detach();
     }
 
-    pub fn connected(cx: &mut App, host: Arc<Host>) {
-        crate::core::launch::remember_local_connection((*host.client).clone(), host.info.clone());
+    pub(crate) fn on_connected(cx: &mut App, host: &Host) {
+        crate::core::launch::remember_local_version(host.info.version.clone());
         if let Some(task) = cx.default_global::<Self>().requests.take() {
             task.abort();
         }
@@ -130,8 +125,6 @@ impl LocalLink {
         })
         .detach();
         cx.default_global::<Self>().requests = Some(task);
-        HostRegistry::insert(cx, host);
-        crate::ui::tree_sync::on_state(cx, HostId::LOCAL, true);
     }
 
     pub(crate) fn status_of(

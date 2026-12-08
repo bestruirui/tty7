@@ -10,25 +10,25 @@ pub fn table(header: &[&str], rows: &[Vec<String>]) -> String {
         }
     }
     let mut out = String::new();
-    render_row(&mut out, &mut header.iter().map(|h| h.to_string()), &widths);
+    render_row(&mut out, header.iter().copied(), &widths);
     for row in rows {
-        render_row(&mut out, &mut row.iter().cloned(), &widths);
+        render_row(&mut out, row.iter().map(String::as_str), &widths);
     }
     out
 }
 
-fn render_row(out: &mut String, cells: &mut dyn Iterator<Item = String>, widths: &[usize]) {
+fn render_row<'a>(out: &mut String, cells: impl Iterator<Item = &'a str>, widths: &[usize]) {
     let mut line = String::new();
     for (i, cell) in cells.enumerate() {
         if i > 0 {
             line.push_str("  ");
         }
-        line.push_str(&cell);
+        line.push_str(cell);
         let pad = widths
             .get(i)
             .copied()
             .unwrap_or(0)
-            .saturating_sub(UnicodeWidthStr::width(cell.as_str()));
+            .saturating_sub(UnicodeWidthStr::width(cell));
         line.push_str(&" ".repeat(pad));
     }
     out.push_str(line.trim_end());

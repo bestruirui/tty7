@@ -1,115 +1,11 @@
+use gpui::FontFeatures;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use tty7_common::config::{JsonReadError, read_json, write_json};
 
 pub const SUPPORTED_GUI_LANGUAGES: &[&str] = &["en", "zh-CN", "ja-JP", "ru-RU"];
-
-#[derive(Default, Clone, Eq, PartialEq, Hash)]
-pub struct FontFeatures(pub Arc<Vec<(String, u32)>>);
-
-impl FontFeatures {
-    pub fn tag_value_list(&self) -> &[(String, u32)] {
-        self.0.as_slice()
-    }
-
-    pub fn is_calt_enabled(&self) -> Option<bool> {
-        self.0
-            .iter()
-            .find(|(feature, _)| feature == "calt")
-            .map(|(_, value)| *value == 1)
-    }
-}
-
-impl std::fmt::Debug for FontFeatures {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut debug = f.debug_struct("FontFeatures");
-        for (tag, value) in self.tag_value_list() {
-            debug.field(tag, value);
-        }
-        debug.finish()
-    }
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(untagged)]
-enum FeatureValue {
-    Bool(bool),
-    Number(serde_json::Number),
-}
-
-fn is_valid_feature_tag(tag: &str) -> bool {
-    tag.len() == 4 && tag.chars().all(|c| c.is_ascii_alphanumeric())
-}
-
-impl<'de> serde::Deserialize<'de> for FontFeatures {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        use serde::de::{MapAccess, Visitor};
-
-        struct FontFeaturesVisitor;
-
-        impl<'de> Visitor<'de> for FontFeaturesVisitor {
-            type Value = FontFeatures;
-
-            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
-                formatter.write_str("a map of font features")
-            }
-
-            fn visit_map<M>(self, mut access: M) -> Result<Self::Value, M::Error>
-            where
-                M: MapAccess<'de>,
-            {
-                let mut feature_list = Vec::new();
-                while let Some((key, value)) =
-                    access.next_entry::<String, Option<FeatureValue>>()?
-                {
-                    if !is_valid_feature_tag(&key) {
-                        log::error!("Incorrect font feature tag: {key}");
-                        continue;
-                    }
-                    let Some(value) = value else { continue };
-                    match value {
-                        FeatureValue::Bool(enable) => {
-                            feature_list.push((key, u32::from(enable)));
-                        }
-                        FeatureValue::Number(value) => match value.as_u64() {
-                            Some(value) => feature_list.push((key, value as u32)),
-                            None => {
-                                log::error!(
-                                    "Incorrect font feature value {value} for feature tag {key}"
-                                );
-                                continue;
-                            }
-                        },
-                    }
-                }
-                Ok(FontFeatures(Arc::new(feature_list)))
-            }
-        }
-
-        deserializer.deserialize_map(FontFeaturesVisitor)
-    }
-}
-
-impl serde::Serialize for FontFeatures {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        use serde::ser::SerializeMap;
-
-        let mut map = serializer.serialize_map(None)?;
-        for (tag, value) in self.tag_value_list() {
-            map.serialize_entry(tag, value)?;
-        }
-        map.end()
-    }
-}
 
 /// One action's line in `keybindings`.
 ///
@@ -120,7 +16,6 @@ impl serde::Serialize for FontFeatures {
 pub enum KeybindingOverride {
     /// `"NextTab": "cmd-shift-]"` — a chord *beside* the ones the action
     /// already has, the way VS Code, Zed and kitty read a line like it (#868).
-    /// Empty unbinds the action, which is what `""` has always meant here.
     Add(String),
     /// `"NextTab": ["cmd-shift-]"]` — exactly these chords, replacing the
     /// default and the preset's. `[]` unbinds. This is what the Settings page
@@ -129,7 +24,7 @@ pub enum KeybindingOverride {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub font_family: String,
     pub font_fallbacks: Vec<String>,
@@ -154,19 +49,11 @@ pub struct Config {
     ///
     /// It is the CSS-style `rem` the whole chrome is laid out in, not one
     /// label's size: raising it scales panel text, section headings and the
-    /// spacing derived from them together. Its own default matches the size
-    /// the chrome was drawn at, so an existing config renders unchanged.
+    /// spacing derived from them together.
     #[serde(default = "default_ui_font_size")]
     pub ui_font_size: f32,
     /// The face the chrome is drawn in; `None` is the system UI font.
-    ///
-    /// Only the chrome — the terminal grid keeps `font_family`. The
-    /// struct-level `serde(default)` fills it in for a config written before
-    /// the setting existed, and like every other optional key it is written
-    /// out as `null` rather than dropped, so the file still lists what can be
-    /// set by hand.
     pub ui_font_family: Option<String>,
-    pub theme: String,
     pub theme_preset: String,
     pub theme_follow_system: bool,
     pub theme_preset_light: String,
@@ -175,7 +62,6 @@ pub struct Config {
     pub theme_legible_palette: bool,
     pub window_opacity: Option<f32>,
     pub window_blur: Option<bool>,
-    #[serde(default, deserialize_with = "de_lenient")]
     pub window_backdrop: WindowBackdrop,
     #[serde(default = "default_true")]
     pub dim_inactive_panes: bool,
@@ -183,19 +69,9 @@ pub struct Config {
     /// only while the pointer is over the bar they sit in. Off by default: a
     /// button that is not on screen is a button nobody finds, and the switch
     /// is for those who already know where it is and would rather rest their
-    /// eyes on a bare bar. The struct-level `serde(default)` reads a file
-    /// written before the key existed as off, which is how every window drew
-    /// then.
+    /// eyes on a bare bar.
     pub auto_hide_titlebar_buttons: bool,
     pub show_content_title: bool,
-    /// Lenient one entry at a time, for the same reason the nested keys below
-    /// are: this is hand-edited, and it used to be all-or-nothing. A single
-    /// value serde could not read — `"ActivateTab1": null`, a number, an object
-    /// — failed the whole `Config`, which quarantines `app.json` and starts
-    /// the app on built-in defaults; every rebinding in the file then read as
-    /// its shipped default, and the next settings write persisted those
-    /// defaults over what the user wrote (#901). A line that cannot be read is
-    /// skipped with a warning, and the rest of the map still binds.
     #[serde(default, deserialize_with = "de_keybindings")]
     pub keybindings: HashMap<String, KeybindingOverride>,
     #[serde(default = "default_preset")]
@@ -205,9 +81,6 @@ pub struct Config {
 
     pub link_url: bool,
     pub ssh_loopback_forward: bool,
-    pub cursor_blink: bool,
-    pub scrollback_limit: usize,
-    #[serde(default, deserialize_with = "de_lenient")]
     pub new_tab_position: NewTabPosition,
     #[serde(default = "default_sidebar_width")]
     pub sidebar_width: f32,
@@ -223,13 +96,8 @@ pub struct Config {
     /// either way.
     #[serde(default = "default_true")]
     pub sidebar_auto_grouping: bool,
-    #[serde(default, deserialize_with = "de_lenient")]
     pub notify_on_command_finish: NotifyMode,
     pub check_for_updates: bool,
-    /// Which release feed update checks follow. Stable by default, so an
-    /// installation only ever ends up on Nightly by asking for it.
-    #[serde(default, deserialize_with = "de_lenient")]
-    pub update_channel: UpdateChannel,
     /// Whether a found update is fetched and verified before the user asks for
     /// it. On by default: it turns "spend five minutes downloading" into "press
     /// restart", which is the whole difference between an update people apply
@@ -254,20 +122,10 @@ pub struct Config {
     #[serde(default = "default_notify_threshold_secs")]
     pub notify_threshold_secs: u64,
     /// When closing a tab or a pane asks first — see [`ConfirmClose`].
-    #[serde(default, deserialize_with = "de_lenient")]
     pub confirm_close: ConfirmClose,
     #[serde(default = "default_true")]
     pub show_tray_icon: bool,
-    #[serde(default, deserialize_with = "de_lenient")]
     pub bell: BellMode,
-    #[serde(default, deserialize_with = "de_lenient")]
-    pub cursor_style: CursorStyle,
-    /// The caret's shape while the shell waits at a prompt. `follow` keeps
-    /// `cursor_style` everywhere; any other value leaves `cursor_style` to the
-    /// programs the shell runs, which is how kitty and ghostty put a bar at
-    /// the prompt and a block inside a TUI that never sets a shape itself.
-    #[serde(default, deserialize_with = "de_lenient")]
-    pub prompt_cursor_style: PromptCursorStyle,
 
     pub macos_option_as_alt: bool,
     pub mouse_hide_while_typing: bool,
@@ -286,15 +144,9 @@ pub struct Config {
     /// is ⌘, a key people are holding half the time for something else
     /// entirely, so the font jumped size while they scrolled (#668). ⌘+ / ⌘−
     /// still zoom; this only opts the wheel in.
-    #[serde(default, deserialize_with = "de_lenient")]
     pub mouse_zoom_modifier: MouseZoomModifier,
-    #[serde(default, deserialize_with = "de_lenient")]
     pub mouse_right_click: MouseRightClick,
     pub clipboard_trim_trailing_spaces: bool,
-    /// In a Claude Code pane, copy joins the rows Claude wrapped itself, so a
-    /// paragraph pastes as one line. ⌘⌥C and Copy Raw copy the rows as is.
-    #[serde(default)]
-    pub copy_join_wrapped: bool,
     pub copy_on_select: bool,
     /// Optional HTTP/SOCKS proxy for tty7's *own* update checks and release
     /// downloads, and (HTTP only) the mobile gateway's relay; when set it is
@@ -306,11 +158,8 @@ pub struct Config {
     /// value. Examples: `http://127.0.0.1:7890`, `socks5://127.0.0.1:1080`.
     #[serde(default)]
     pub http_proxy: Option<String>,
-    #[serde(default = "default_true")]
-    pub smart_select: bool,
     #[serde(default = "default_word_separators")]
     pub word_separators: String,
-    #[serde(default, deserialize_with = "de_lenient")]
     pub startup_mode: StartupMode,
     #[serde(default = "default_true")]
     pub remember_window_size: bool,
@@ -321,8 +170,6 @@ pub struct Config {
     pub verify_host_keys: bool,
     #[serde(default)]
     pub ssh_warn_on_close: bool,
-    #[serde(default)]
-    pub ssh_profile_frecency: HashMap<uuid::Uuid, ProfileUsage>,
     #[serde(default)]
     pub shell_frecency: HashMap<String, ProfileUsage>,
 
@@ -392,28 +239,6 @@ pub enum CursorStyle {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum PromptCursorStyle {
-    #[default]
-    Follow,
-    Block,
-    Bar,
-    Underline,
-}
-
-impl PromptCursorStyle {
-    /// The shape this names, or `None` when the prompt follows `cursor_style`.
-    pub fn shape(self) -> Option<CursorStyle> {
-        match self {
-            Self::Follow => None,
-            Self::Block => Some(CursorStyle::Block),
-            Self::Bar => Some(CursorStyle::Bar),
-            Self::Underline => Some(CursorStyle::Underline),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
-#[serde(rename_all = "kebab-case")]
 pub enum NewTabPosition {
     #[default]
     AfterCurrent,
@@ -422,7 +247,7 @@ pub enum NewTabPosition {
 
 /// Native window backdrop material for the Windows GUI. Other platforms retain
 /// the value for config synchronization but do not use it for rendering.
-/// `Auto` keeps the legacy behavior where theme blur decides between blurred
+/// `Auto` uses the window or theme blur setting to choose between blurred
 /// and plain translucent, `Blur` explicitly requests classic WCA acrylic, the
 /// material variants fall back to acrylic or plain translucency on older builds
 /// inside `src/ui/theme.rs`, and `Off` never requests a material.
@@ -457,22 +282,6 @@ impl NotifyMode {
             NotifyMode::Always => true,
         }
     }
-}
-
-/// Which release feed this installation follows.
-///
-/// The channel is a property of the installation, not something derived from
-/// the version number. Without it the only thing separating a Nightly from a
-/// Stable is how their versions happen to sort, which is how a Nightly ends up
-/// being walked back onto Stable by an update it never asked for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum UpdateChannel {
-    #[default]
-    Stable,
-    /// Follows the rolling `nightly` prerelease, which is rebuilt from `main`
-    /// every night.
-    Nightly,
 }
 
 /// The modifier that makes the mouse wheel resize the font.
@@ -583,7 +392,6 @@ impl Default for Config {
             line_height: 1.4,
             ui_font_size: default_ui_font_size(),
             ui_font_family: None,
-            theme: "light".to_string(),
             theme_preset: "light".to_string(),
             theme_follow_system: false,
             theme_preset_light: "light".to_string(),
@@ -600,8 +408,6 @@ impl Default for Config {
             prefix: default_prefix(),
             link_url: true,
             ssh_loopback_forward: true,
-            cursor_blink: true,
-            scrollback_limit: 10_000,
             new_tab_position: NewTabPosition::AfterCurrent,
             sidebar_width: default_sidebar_width(),
             sidebar_collapsed: false,
@@ -610,7 +416,6 @@ impl Default for Config {
             sidebar_auto_grouping: true,
             notify_on_command_finish: NotifyMode::Unfocused,
             check_for_updates: true,
-            update_channel: UpdateChannel::default(),
             auto_download_updates: true,
             install_cli_on_path: true,
             gui_language: default_gui_language(),
@@ -618,8 +423,6 @@ impl Default for Config {
             confirm_close: ConfirmClose::WhenBusy,
             show_tray_icon: true,
             bell: BellMode::Visual,
-            cursor_style: CursorStyle::Block,
-            prompt_cursor_style: PromptCursorStyle::Follow,
             macos_option_as_alt: false,
             mouse_hide_while_typing: true,
             focus_follows_mouse: false,
@@ -629,17 +432,14 @@ impl Default for Config {
             mouse_zoom_modifier: MouseZoomModifier::default(),
             mouse_right_click: MouseRightClick::Menu,
             clipboard_trim_trailing_spaces: false,
-            copy_join_wrapped: false,
             copy_on_select: false,
             http_proxy: None,
-            smart_select: true,
             word_separators: default_word_separators(),
             startup_mode: StartupMode::Normal,
             remember_window_size: true,
             ssh_profiles: Vec::new(),
             verify_host_keys: true,
             ssh_warn_on_close: false,
-            ssh_profile_frecency: HashMap::new(),
             shell_frecency: HashMap::new(),
             agent_frecency: HashMap::new(),
             quarantined: false,
@@ -682,10 +482,6 @@ impl LoadOutcome {
 impl gpui::Global for Config {}
 
 impl Config {
-    pub fn load() -> Self {
-        Self::load_with_outcome().0
-    }
-
     /// Loads the configuration once at startup, with the result for the startup notice.
     pub fn load_with_outcome() -> (Self, LoadOutcome) {
         #[cfg(test)]
@@ -697,7 +493,27 @@ impl Config {
     }
 
     pub(crate) fn load_from(path: &Path) -> (Self, LoadOutcome) {
-        match read_json::<Config>(path) {
+        match read_json::<Config>(path).and_then(|mut config| {
+            if let Some(config) = &mut config {
+                super::ssh::profile::validate_profiles(&mut config.ssh_profiles).map_err(
+                    |error| {
+                        JsonReadError::Parse(<serde_json::Error as serde::de::Error>::custom(error))
+                    },
+                )?;
+                if let Some(proxy) = config
+                    .http_proxy
+                    .as_deref()
+                    .filter(|proxy| !proxy.trim().is_empty())
+                {
+                    if !tty7_common::proxy::is_valid_manual(proxy) {
+                        return Err(JsonReadError::Parse(
+                            <serde_json::Error as serde::de::Error>::custom("invalid proxy URL"),
+                        ));
+                    }
+                }
+            }
+            Ok(config)
+        }) {
             Ok(Some(mut cfg)) => {
                 cfg.sanitize();
                 (cfg, LoadOutcome::Parsed)
@@ -720,8 +536,7 @@ impl Config {
                 // The next `save` overwrites this file wholesale, so handing
                 // back defaults with no trace quietly discards whatever the
                 // file held the moment anything — a dragged sidebar divider —
-                // writes. Park a copy first, the way `WindowViews::load`
-                // does, and mark the stand-in so `save` refuses to run for it.
+                // writes. Keep a copy and prevent saving the defaults over it.
                 log::warn!(
                     "failed to parse config at {}: {e}; keeping it aside and using defaults",
                     path.display()
@@ -735,6 +550,14 @@ impl Config {
     }
 
     fn sanitize(&mut self) {
+        for window in &mut self.windows {
+            window.bounds = window
+                .bounds
+                .filter(super::window_state::WindowState::is_usable);
+        }
+        self.default_window = self
+            .default_window
+            .filter(super::window_state::WindowState::is_usable);
         if !self.font_size.is_finite() || self.font_size <= 0.0 {
             self.font_size = Config::default().font_size;
         }
@@ -755,7 +578,6 @@ impl Config {
         {
             self.ui_font_family = None;
         }
-        self.scrollback_limit = self.scrollback_limit.clamp(100, MAX_SCROLLBACK);
         if !self.mouse_scroll_multiplier.is_finite() || self.mouse_scroll_multiplier <= 0.0 {
             self.mouse_scroll_multiplier = Config::default().mouse_scroll_multiplier;
         }
@@ -884,15 +706,7 @@ fn default_sidebar_width() -> f32 {
     260.0
 }
 
-pub const MAX_SCROLLBACK: usize = 100_000;
-
 /// `keybindings`, read one line at a time.
-///
-/// [`de_lenient`] is all-or-nothing per field, which for a map means one bad
-/// line throwing away every good one. Here each entry stands on its own: the
-/// ones that name a shortcut or a list of shortcuts bind, the ones that do not
-/// are logged and dropped. A `keybindings` that is not an object at all falls
-/// back to an empty map rather than failing the file.
 fn de_keybindings<'de, D>(deserializer: D) -> Result<HashMap<String, KeybindingOverride>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -905,19 +719,19 @@ where
     let mut bindings = HashMap::with_capacity(entries.len());
     for (action, raw) in entries {
         match KeybindingOverride::deserialize(&raw) {
+            Ok(KeybindingOverride::Add(key)) if key.is_empty() => {
+                log::warn!("ignoring empty shortcut for {action:?}; use [] to unbind");
+            }
             Ok(binding) => {
                 bindings.insert(action, binding);
             }
             Err(e) => log::warn!(
-                "ignoring keybinding for {action:?}: {raw} is not a shortcut, \
-                 a list of shortcuts, or \"\" to unbind ({e})"
+                "ignoring keybinding for {action:?}: expected a shortcut or list of shortcuts ({e})"
             ),
         }
     }
     Ok(bindings)
 }
-
-pub use tty7_common::config::de_lenient;
 
 #[cfg(test)]
 mod tests {
@@ -957,20 +771,11 @@ mod tests {
         assert!(recent.score(now) > stale.score(now));
     }
 
-    /// A config from before the setting keeps asking exactly what it asked
-    /// before, and a value this build does not know falls back to that too
-    /// rather than failing the file.
     #[test]
-    fn confirm_close_defaults_to_asking_when_busy() {
+    fn confirm_close_defaults_and_serialized_modes_follow_the_contract() {
         assert_eq!(Config::default().confirm_close, ConfirmClose::WhenBusy);
         let cfg: Config = serde_json::from_str(r#"{"font_size": 15.0}"#).unwrap();
         assert_eq!(cfg.confirm_close, ConfirmClose::WhenBusy);
-        let cfg: Config = serde_json::from_str(r#"{"confirm_close": "sometimes"}"#).unwrap();
-        assert_eq!(cfg.confirm_close, ConfirmClose::WhenBusy);
-    }
-
-    #[test]
-    fn confirm_close_round_trips_under_its_written_names() {
         for (mode, name) in [
             (ConfirmClose::Never, "never"),
             (ConfirmClose::WhenBusy, "when-busy"),
@@ -988,63 +793,29 @@ mod tests {
     }
 
     #[test]
-    fn ssh_warn_on_close_and_frecency_round_trip() {
-        let mut cfg = Config::default();
-        assert!(!cfg.ssh_warn_on_close);
-        cfg.ssh_warn_on_close = true;
-        let id = uuid::Uuid::new_v4();
-        cfg.ssh_profile_frecency.insert(
-            id,
-            ProfileUsage {
-                count: 4,
-                last_used: 42,
-            },
-        );
-        let dir = tempfile::tempdir().unwrap();
-        let config = dir.path().join("app.json");
-        cfg.try_save_to(&config).unwrap();
-        let (back, _) = Config::load_from(&config);
-        assert!(back.ssh_warn_on_close);
-        assert_eq!(back.ssh_profile_frecency.get(&id).unwrap().count, 4);
-    }
-
-    #[test]
-    fn sidebar_auto_grouping_defaults_on_and_round_trips() {
-        assert!(Config::default().sidebar_auto_grouping);
-        let off: Config = serde_json::from_str(r#"{"sidebar_auto_grouping":false}"#).unwrap();
-        assert!(!off.sidebar_auto_grouping);
-        let json = serde_json::to_string(&off).unwrap();
-        let back: Config = serde_json::from_str(&json).unwrap();
-        assert!(!back.sidebar_auto_grouping, "persisted");
-    }
-
-    #[test]
-    fn dim_inactive_panes_defaults_on_and_round_trips() {
-        assert!(Config::default().dim_inactive_panes);
-
-        let old: Config = serde_json::from_str(r#"{"font_size": 15.0}"#).unwrap();
-        assert!(old.dim_inactive_panes);
-
-        let off: Config = serde_json::from_str(r#"{"dim_inactive_panes": false}"#).unwrap();
-        assert!(!off.dim_inactive_panes);
-        let json = serde_json::to_string(&off).unwrap();
-        let back: Config = serde_json::from_str(&json).unwrap();
-        assert!(!back.dim_inactive_panes);
-    }
-
-    #[test]
-    fn auto_hide_titlebar_buttons_defaults_off_and_round_trips() {
-        assert!(!Config::default().auto_hide_titlebar_buttons);
-
-        // A file from before the key existed keeps its buttons on screen.
-        let old: Config = serde_json::from_str(r#"{"font_size": 15.0}"#).unwrap();
-        assert!(!old.auto_hide_titlebar_buttons);
-
-        let on: Config = serde_json::from_str(r#"{"auto_hide_titlebar_buttons": true}"#).unwrap();
-        assert!(on.auto_hide_titlebar_buttons);
-        let json = serde_json::to_string(&on).unwrap();
-        let back: Config = serde_json::from_str(&json).unwrap();
-        assert!(back.auto_hide_titlebar_buttons, "persisted");
+    fn boolean_preferences_keep_defaults_and_round_trip_explicit_values() {
+        let defaults = serde_json::to_value(Config::default()).unwrap();
+        for (key, expected_default) in [
+            ("ssh_warn_on_close", false),
+            ("sidebar_auto_grouping", true),
+            ("dim_inactive_panes", true),
+            ("auto_hide_titlebar_buttons", false),
+            ("font_thicken", true),
+        ] {
+            assert_eq!(defaults[key], expected_default, "{key} default");
+            for value in [false, true] {
+                let config: Config =
+                    serde_json::from_value(serde_json::json!({(key): value})).unwrap();
+                let json = serde_json::to_value(config).unwrap();
+                assert_eq!(json[key], value, "{key} reads explicit {value}");
+                let back: Config = serde_json::from_value(json).unwrap();
+                assert_eq!(
+                    serde_json::to_value(back).unwrap()[key],
+                    value,
+                    "{key} persists explicit {value}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1075,32 +846,22 @@ mod tests {
     }
 
     #[test]
-    fn font_features_are_optional_and_parse_as_gpui_features() {
+    fn font_features_parse_and_survive_a_config_round_trip() {
         let cfg: Config =
             serde_json::from_str(r#"{"font_features":{"calt":true,"liga":1}}"#).unwrap();
-        let features = cfg.font_features.expect("font features should parse");
+        let features = cfg
+            .font_features
+            .as_ref()
+            .expect("font features should parse");
         assert_eq!(features.is_calt_enabled(), Some(true));
-        assert!(
-            features
-                .tag_value_list()
-                .iter()
-                .any(|(tag, value)| tag == "liga" && *value == 1)
+        assert_eq!(
+            features.tag_value_list(),
+            &[("calt".to_string(), 1), ("liga".to_string(), 1)]
         );
-
-        let default_cfg = Config::default();
-        assert!(default_cfg.font_features.is_none());
-    }
-
-    #[test]
-    fn font_thicken_defaults_on_and_reads_an_explicit_off() {
-        // On is what tty7 drew before the key existed, so a config that never
-        // names it must keep rendering exactly as it did.
-        let cfg: Config = serde_json::from_str("{}").unwrap();
-        assert!(cfg.font_thicken);
-        assert!(Config::default().font_thicken);
-
-        let cfg: Config = serde_json::from_str(r#"{"font_thicken":false}"#).unwrap();
-        assert!(!cfg.font_thicken);
+        assert!(Config::default().font_features.is_none());
+        let json = serde_json::to_string(&cfg).unwrap();
+        let back: Config = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.font_features, cfg.font_features);
     }
 
     #[test]
@@ -1134,26 +895,8 @@ mod tests {
     }
 
     #[test]
-    fn font_features_survive_a_config_round_trip() {
-        let cfg: Config =
-            serde_json::from_str(r#"{"font_features":{"calt":true,"liga":1}}"#).unwrap();
-        let json = serde_json::to_string(&cfg).unwrap();
-        let back: Config = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.font_features, cfg.font_features);
-        assert_eq!(
-            back.font_features.as_ref().map(|f| f.tag_value_list()),
-            Some(&[("calt".to_string(), 1), ("liga".to_string(), 1)][..])
-        );
-    }
-
-    #[test]
-    fn stale_override_keys_are_ignored() {
-        let cfg: Config = serde_json::from_str(
-            r##"{"font_size": 20.0, "colors": {"border": "#fff"}, "ansi_colors": {"color1": "#f00"}}"##,
-        )
-        .expect("stale override keys must be ignored");
-        assert_eq!(cfg.font_size, 20.0);
-        assert_eq!(cfg.theme_preset, "light");
+    fn unknown_config_fields_are_rejected() {
+        assert!(serde_json::from_str::<Config>(r#"{"unknown": true}"#).is_err());
     }
 
     #[test]
@@ -1249,15 +992,6 @@ mod tests {
     }
 
     #[test]
-    fn a_config_written_before_ui_font_size_existed_keeps_the_chrome_it_had() {
-        // The whole interface is laid out against this, so a missing field
-        // must not resolve to serde's 0.0 — that collapses every window the
-        // user already has, on upgrade, without them touching a setting.
-        let cfg: Config = serde_json::from_str(r#"{"font_size": 15.0}"#).unwrap();
-        assert_eq!(cfg.ui_font_size, UI_FONT_SIZE_DEFAULT);
-    }
-
-    #[test]
     fn sanitize_holds_ui_font_size_to_sizes_the_layout_survives() {
         let sanitized = |ui_font_size: f32| {
             let mut cfg = Config {
@@ -1286,10 +1020,6 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             Self(dir)
         }
-
-        fn path(&self) -> &std::path::Path {
-            &self.0
-        }
     }
 
     impl Drop for TestDir {
@@ -1302,9 +1032,9 @@ mod tests {
     #[test]
     fn write_atomic_writes_through_a_symlink_instead_of_replacing_it() {
         let dir = TestDir::new("symlink");
-        let real = dir.path().join("dotfiles-app.json");
+        let real = dir.0.join("dotfiles-app.json");
         std::fs::write(&real, b"old").unwrap();
-        let link = dir.path().join("app.json");
+        let link = dir.0.join("app.json");
         std::os::unix::fs::symlink(&real, &link).unwrap();
         write_atomic(&link, b"new").unwrap();
         assert!(
@@ -1321,8 +1051,8 @@ mod tests {
     #[test]
     fn write_atomic_follows_relative_and_dangling_symlinks() {
         let dir = TestDir::new("symlink-relative");
-        std::fs::create_dir(dir.path().join("dotfiles")).unwrap();
-        let link = dir.path().join("app.json");
+        std::fs::create_dir(dir.0.join("dotfiles")).unwrap();
+        let link = dir.0.join("app.json");
         // Relative to the link's own directory, and not created yet.
         std::os::unix::fs::symlink("dotfiles/app.json", &link).unwrap();
         write_atomic(&link, b"fresh").unwrap();
@@ -1333,10 +1063,10 @@ mod tests {
                 .is_symlink()
         );
         assert_eq!(
-            std::fs::read(dir.path().join("dotfiles/app.json")).unwrap(),
+            std::fs::read(dir.0.join("dotfiles/app.json")).unwrap(),
             b"fresh"
         );
-        let leftover: Vec<_> = std::fs::read_dir(dir.path().join("dotfiles"))
+        let leftover: Vec<_> = std::fs::read_dir(dir.0.join("dotfiles"))
             .unwrap()
             .flatten()
             .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
@@ -1347,13 +1077,13 @@ mod tests {
     #[test]
     fn write_atomic_replaces_contents_and_leaves_no_temp() {
         let dir = TestDir::new("atomic");
-        let target = dir.path().join("data.json");
+        let target = dir.0.join("data.json");
         write_atomic(&target, b"first").unwrap();
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "first");
         write_atomic(&target, b"second-longer-and-then-short").unwrap();
         write_atomic(&target, b"3rd").unwrap();
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "3rd");
-        let leftover: Vec<_> = std::fs::read_dir(dir.path())
+        let leftover: Vec<_> = std::fs::read_dir(&dir.0)
             .unwrap()
             .flatten()
             .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
@@ -1362,14 +1092,8 @@ mod tests {
     }
 
     #[test]
-    fn behavior_enums_fall_back_leniently_on_bad_values() {
-        let cfg: Config = serde_json::from_str(
-            r#"{"font_size": 20.0, "new_tab_position": "middle", "notify_on_command_finish": "sometimes"}"#,
-        )
-        .expect("a bad enum value must not fail the whole parse");
-        assert_eq!(cfg.font_size, 20.0);
-        assert_eq!(cfg.new_tab_position, NewTabPosition::AfterCurrent);
-        assert_eq!(cfg.notify_on_command_finish, NotifyMode::Unfocused);
+    fn behavior_enums_require_known_values() {
+        assert!(serde_json::from_str::<Config>(r#"{"new_tab_position": "middle"}"#).is_err());
 
         let cfg: Config = serde_json::from_str(
             r#"{"new_tab_position": "end", "notify_on_command_finish": "always"}"#,
@@ -1414,7 +1138,7 @@ mod tests {
     }
 
     #[test]
-    fn window_backdrop_defaults_and_round_trips_leniently() {
+    fn window_backdrop_defaults_and_round_trips() {
         let cfg = Config::default();
         assert_eq!(cfg.window_backdrop, WindowBackdrop::Auto);
 
@@ -1430,29 +1154,10 @@ mod tests {
 
         let blur: Config = serde_json::from_str(r#"{"window_backdrop":"blur"}"#).unwrap();
         assert_eq!(blur.window_backdrop, WindowBackdrop::Blur);
-
-        // Unknown values fall back to Auto instead of rejecting the whole config.
-        let lenient: Config = serde_json::from_str(r#"{"window_backdrop":"nope"}"#).unwrap();
-        assert_eq!(lenient.window_backdrop, WindowBackdrop::Auto);
     }
 
     #[test]
-    fn sanitize_clamps_scrollback_into_band() {
-        let clamp = |n: usize| {
-            let mut cfg = Config {
-                scrollback_limit: n,
-                ..Config::default()
-            };
-            cfg.sanitize();
-            cfg.scrollback_limit
-        };
-        assert_eq!(clamp(0), 100);
-        assert_eq!(clamp(10_000), 10_000);
-        assert_eq!(clamp(usize::MAX), MAX_SCROLLBACK);
-    }
-
-    #[test]
-    fn new_terminal_prefs_default_and_parse_leniently() {
+    fn terminal_preferences_default_and_parse() {
         let cfg = Config::default();
         assert!(cfg.mouse_reporting);
         assert_eq!(cfg.notify_threshold_secs, 10);
@@ -1471,17 +1176,14 @@ mod tests {
         let cfg: Config = serde_json::from_str(r#"{"bell": "both"}"#).unwrap();
         assert_eq!(cfg.bell, BellMode::Both);
 
-        let cfg: Config = serde_json::from_str(r#"{"bell": "loud"}"#).unwrap();
-        assert_eq!(cfg.bell, BellMode::Visual);
-
         assert_eq!(serde_json::to_string(&BellMode::Both).unwrap(), "\"both\"");
     }
 
     /// #668: a config written on a Mac travels to a Linux box, where the
     /// platform modifier is a different key — so the *choice* is stored, not
-    /// the key it resolves to. Unset, or unknown, the wheel does not zoom.
+    /// the key it resolves to.
     #[test]
-    fn the_zoom_modifier_round_trips_and_falls_back() {
+    fn the_zoom_modifier_round_trips() {
         let cfg: Config = serde_json::from_str(r#"{"mouse_zoom_modifier": "none"}"#).unwrap();
         assert_eq!(cfg.mouse_zoom_modifier, MouseZoomModifier::None);
 
@@ -1492,9 +1194,6 @@ mod tests {
         assert_eq!(cfg.mouse_zoom_modifier, MouseZoomModifier::Platform);
 
         let cfg: Config = serde_json::from_str(r#"{"font_size": 15.0}"#).unwrap();
-        assert_eq!(cfg.mouse_zoom_modifier, MouseZoomModifier::None);
-
-        let cfg: Config = serde_json::from_str(r#"{"mouse_zoom_modifier": "meta"}"#).unwrap();
         assert_eq!(cfg.mouse_zoom_modifier, MouseZoomModifier::None);
 
         assert_eq!(
@@ -1584,20 +1283,15 @@ mod tests {
 
     #[test]
     fn keybindings_take_a_chord_or_a_list_and_write_back_what_they_read() {
-        // A string is the shape every config written before #868 has, from the
-        // Settings page and by hand; a list is the one that replaces an
-        // action's chords outright. Both have to load, and a save must not turn
-        // one into the other — the two mean different things.
         let written = serde_json::json!({
             "NextTab": "cmd-shift-]",
-            "AlternatePaste": "",
             "PrevTab": ["cmd-shift-[", "ctrl-shift-tab"],
             "SplitRight": [],
         });
         let cfg: Config =
             serde_json::from_value(serde_json::json!({ "keybindings": written.clone() }))
                 .expect("both shapes load");
-        assert_eq!(cfg.keybindings.len(), 4);
+        assert_eq!(cfg.keybindings.len(), 3);
         assert_eq!(serde_json::to_value(&cfg.keybindings).unwrap(), written);
     }
 
@@ -1609,7 +1303,7 @@ mod tests {
         // the shipped default, and the next settings write made that permanent.
         let cfg: Config = serde_json::from_str(
             r#"{"font_size": 20.0,
-                "keybindings": {"ActivateTab1": null, "ActivateTab2": 2,
+                "keybindings": {"PrevTab": "", "ActivateTab1": null, "ActivateTab2": 2,
                                 "ActivateTab3": {"key": "alt-shift-3"},
                                 "ActivateTab4": [], "NextTab": "ctrl-alt-]"}}"#,
         )
@@ -1642,13 +1336,9 @@ mod tests {
     }
 
     #[test]
-    fn save_load_round_trip_through_disk() {
+    fn quitting_persists_changed_settings_and_profiles_to_disk() {
         let _guard = lock_config_file();
         pin_config_dir();
-        let mut cfg = Config {
-            font_size: 18.0,
-            ..Config::default()
-        };
         let mut profile = crate::core::ssh::profile::SshProfile::new("prod-web");
         profile.host = "10.0.0.5".to_string();
         profile.user = "deploy".to_string();
@@ -1657,11 +1347,22 @@ mod tests {
         profile.credential_ref = Some(crate::core::keychain::CredentialRef::password(
             "deploy", "10.0.0.5", 2222,
         ));
-        cfg.ssh_profiles = vec![profile.clone()];
-        cfg.save();
+        let app = gpui::TestAppContext::single();
+        app.update(|cx| {
+            crate::install_config(Config::default(), cx);
+            crate::core::session::WorkspaceStore::init(cx);
+            let cfg = cx.global_mut::<Config>();
+            cfg.font_size = 18.0;
+            cfg.ssh_warn_on_close = true;
+            cfg.notify_threshold_secs = 73;
+            cfg.ssh_profiles = vec![profile.clone()];
+        });
+        app.quit();
 
-        let loaded = Config::load();
+        let (loaded, _) = Config::load_with_outcome();
         assert_eq!(loaded.font_size, 18.0);
+        assert!(loaded.ssh_warn_on_close);
+        assert_eq!(loaded.notify_threshold_secs, 73);
         assert_eq!(loaded.ssh_profiles, vec![profile]);
     }
 
@@ -1673,7 +1374,7 @@ mod tests {
         let text = "\u{FEFF}{\"font_size\": 21.0, \"mouse_reporting\": false}";
         write_atomic(&path, text.as_bytes()).unwrap();
 
-        let loaded = Config::load();
+        let (loaded, _) = Config::load_with_outcome();
         assert_eq!(loaded.font_size, 21.0);
         assert!(!loaded.mouse_reporting);
 
@@ -1734,7 +1435,7 @@ mod tests {
         // used to leave another copy, filling the config directory and then
         // overwriting the oldest one.
         for _ in 0..12 {
-            let _ = Config::load();
+            let _ = Config::load_with_outcome();
         }
         let parked: Vec<_> = quarantine_candidates(&path)
             .filter(|candidate| candidate.exists())
@@ -1747,7 +1448,7 @@ mod tests {
 
         // A *different* broken version is still worth keeping.
         std::fs::write(&path, "{ also not json").unwrap();
-        let _ = Config::load();
+        let _ = Config::load_with_outcome();
         let parked: Vec<_> = quarantine_candidates(&path)
             .filter(|candidate| candidate.exists())
             .collect();
@@ -1829,12 +1530,7 @@ mod tests {
         };
         let text = serde_json::to_string(&cfg).unwrap();
         assert!(!text.contains("quarantined"));
-        // And a hand-written `"quarantined": true` in the file does not
-        // suppress saves either — the flag belongs to the loader, not the file.
-        let parsed: Config =
-            serde_json::from_str(r#"{"quarantined": true, "font_size": 20.0}"#).unwrap();
-        assert!(!parsed.quarantined);
-        assert_eq!(parsed.font_size, 20.0);
+        assert!(serde_json::from_str::<Config>(r#"{"quarantined": true}"#).is_err());
     }
 
     #[test]
@@ -1853,26 +1549,6 @@ mod tests {
         let p = config_path("app.json").expect("config path resolves");
         assert!(p.ends_with("app.json"));
         assert_eq!(p.parent(), config_dir_path().as_deref());
-    }
-
-    #[test]
-    fn prompt_cursor_style_defaults_to_following_cursor_style() {
-        assert_eq!(
-            Config::default().prompt_cursor_style,
-            PromptCursorStyle::Follow
-        );
-        assert_eq!(PromptCursorStyle::Follow.shape(), None);
-
-        let cfg: Config =
-            serde_json::from_str(r#"{"cursor_style": "block", "prompt_cursor_style": "bar"}"#)
-                .unwrap();
-        assert_eq!(cfg.cursor_style, CursorStyle::Block);
-        assert_eq!(cfg.prompt_cursor_style.shape(), Some(CursorStyle::Bar));
-
-        // A value this build does not know falls back rather than failing the
-        // whole config.
-        let cfg: Config = serde_json::from_str(r#"{"prompt_cursor_style": "beam"}"#).unwrap();
-        assert_eq!(cfg.prompt_cursor_style, PromptCursorStyle::Follow);
     }
 }
 
@@ -1899,10 +1575,6 @@ pub(crate) fn pin_test_config_dir() {
     set_config_dir(dir);
 }
 
-pub fn gpui_font_features(features: &FontFeatures) -> gpui::FontFeatures {
-    gpui::FontFeatures(std::sync::Arc::new(features.tag_value_list().to_vec()))
-}
-
 #[cfg(test)]
 mod gpui_tests {
     use super::*;
@@ -1924,21 +1596,5 @@ mod gpui_tests {
     fn pinning_lands_outside_the_real_config_dir() {
         pin_test_config_dir();
         assert!(!is_real_user_config_dir(config_dir_path().as_deref()));
-    }
-
-    #[test]
-    fn font_features_match_gpui_byte_for_byte() {
-        const JSON: &str = r#"{"calt":true,"liga":1,"ss01":0,"zero":false,"bad":1,"kern":null}"#;
-
-        let ours: FontFeatures = serde_json::from_str(JSON).unwrap();
-        let theirs: gpui::FontFeatures = serde_json::from_str(JSON).unwrap();
-
-        assert_eq!(ours.tag_value_list(), theirs.tag_value_list());
-        assert_eq!(ours.is_calt_enabled(), theirs.is_calt_enabled());
-        assert_eq!(
-            serde_json::to_string(&ours).unwrap(),
-            serde_json::to_string(&theirs).unwrap()
-        );
-        assert_eq!(gpui_font_features(&ours), theirs);
     }
 }

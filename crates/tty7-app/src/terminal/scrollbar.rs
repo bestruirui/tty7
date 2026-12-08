@@ -1,7 +1,7 @@
 //! The scrollback bar down the right edge of a terminal pane (issue #432).
 //!
 //! A pane's scroll position does not live in a [`gpui::ScrollHandle`]: it is
-//! alacritty's `display_offset`, counted in rows of scrollback rather than in
+//! Ghostty's viewport offset, counted in rows of scrollback rather than in
 //! pixels of laid-out content. This handle translates between the two, so the
 //! pane can hand the grid to the same [`gpui::component::scroll::Scrollbar`] the
 //! sidebar and every list in the app already draw, and get their behaviour for
@@ -38,11 +38,6 @@ impl GridScroll {
     fn line_height(&self) -> f32 {
         self.line_height.max(1.)
     }
-
-    /// Rows that have scrolled off the top of the viewport.
-    fn above(&self) -> usize {
-        self.history.saturating_sub(self.display_offset)
-    }
 }
 
 /// The pane's end of the scrollbar: a snapshot of the grid the bar reads, and a
@@ -51,7 +46,7 @@ impl GridScroll {
 pub(crate) struct TerminalScrollHandle {
     grid: Rc<Cell<GridScroll>>,
     /// The `display_offset` the bar wants and the pane has not applied yet.
-    pending: Rc<Cell<Option<usize>>>,
+    pub(super) pending: Rc<Cell<Option<usize>>>,
 }
 
 impl TerminalScrollHandle {
@@ -76,16 +71,6 @@ impl TerminalScrollHandle {
             self.grid.set(live);
         }
     }
-
-    /// The row the bar was dragged to, if it was dragged since the last render.
-    pub(crate) fn take_pending(&self) -> Option<usize> {
-        self.pending.take()
-    }
-
-    #[cfg(test)]
-    fn snapshot(&self) -> GridScroll {
-        self.grid.get()
-    }
 }
 
 impl ScrollbarHandle for TerminalScrollHandle {
@@ -101,7 +86,8 @@ impl ScrollbarHandle for TerminalScrollHandle {
         let grid = self.grid.get();
         // Scroll offsets run negative as the content moves up past the top of
         // the viewport, which is what the rows above it have done.
-        point(px(0.), px(-(grid.above() as f32) * grid.line_height()))
+        let above = grid.history.saturating_sub(grid.display_offset);
+        point(px(0.), px(-(above as f32) * grid.line_height()))
     }
 
     fn set_offset(&self, offset: Point<Pixels>) {
@@ -171,7 +157,7 @@ mod tests {
 
         handle.set_offset(point(px(0.), px(-250.)));
         assert_eq!(
-            handle.take_pending(),
+            handle.pending.take(),
             Some(75),
             "25 rows down from the top of a 100-row scrollback"
         );
@@ -181,7 +167,7 @@ mod tests {
             "and the thumb stays where the drag put it until the pane renders"
         );
         assert_eq!(
-            handle.take_pending(),
+            handle.pending.take(),
             None,
             "asked for once, not every frame"
         );
@@ -194,7 +180,7 @@ mod tests {
 
         handle.set_offset(point(px(0.), px(400.)));
         assert_eq!(
-            handle.take_pending(),
+            handle.pending.take(),
             Some(100),
             "no further back than the top"
         );
@@ -202,7 +188,7 @@ mod tests {
         handle.sync(grid(100, 50));
         handle.set_offset(point(px(0.), px(-9000.)));
         assert_eq!(
-            handle.take_pending(),
+            handle.pending.take(),
             Some(0),
             "no further forward than the live edge"
         );
@@ -215,7 +201,7 @@ mod tests {
 
         // Half a row's worth of travel, which rounds back to where it was.
         handle.set_offset(point(px(0.), px(-604.)));
-        assert_eq!(handle.take_pending(), None);
+        assert_eq!(handle.pending.take(), None);
     }
 
     #[test]
@@ -232,7 +218,7 @@ mod tests {
             before,
             "a streaming pane would otherwise hold the thumb on screen the whole time"
         );
-        assert_eq!(handle.snapshot().history, 100);
+        assert_eq!(handle.grid.get().history, 100);
     }
 
     #[test]
@@ -241,11 +227,11 @@ mod tests {
 
         handle.sync(grid(100, 0));
         handle.sync(grid(100, 3));
-        assert_eq!(handle.snapshot().display_offset, 3, "the viewport moved");
+        assert_eq!(handle.grid.get().display_offset, 3, "the viewport moved");
 
         handle.sync(grid(140, 5));
         assert_eq!(
-            handle.snapshot().history,
+            handle.grid.get().history,
             140,
             "output arriving while scrolled back moves the rows under the thumb"
         );
@@ -253,7 +239,7 @@ mod tests {
         handle.sync(grid(140, 0));
         handle.sync(grid(0, 0));
         assert_eq!(
-            handle.snapshot().history,
+            handle.grid.get().history,
             0,
             "a cleared scrollback is not growth, and leaves nothing to scroll"
         );
@@ -264,7 +250,7 @@ mod tests {
             ..grid(0, 0)
         });
         assert_eq!(
-            handle.snapshot().screen_lines,
+            handle.grid.get().screen_lines,
             40,
             "a resized pane changes how much of the content is on screen"
         );
@@ -274,7 +260,7 @@ mod tests {
             ..grid(0, 0)
         });
         assert_eq!(
-            handle.snapshot().line_height,
+            handle.grid.get().line_height,
             18.,
             "and so does a font-size change"
         );

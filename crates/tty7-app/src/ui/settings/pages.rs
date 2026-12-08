@@ -10,14 +10,10 @@ use super::*;
 impl Tty7App {
     pub(crate) fn render_settings_general(&self, cx: &mut Context<Self>) -> AnyElement {
         let cfg = cx.global::<Config>();
-        let current_lang = Self::normalize_gui_language(&cfg.gui_language);
+        let current_lang = crate::ui::i18n::language_or_default(&cfg.gui_language);
         let language = self.settings_dropdown(
             "settings-language",
-            crate::ui::i18n::SUPPORTED_LANGUAGES
-                .iter()
-                .find(|lang| lang.code == current_lang)
-                .map(|lang| t(lang.label_key))
-                .unwrap_or_default(),
+            t(current_lang.label_key),
             None,
             crate::ui::i18n::SUPPORTED_LANGUAGES
                 .iter()
@@ -25,7 +21,7 @@ impl Tty7App {
                     let code = lang.code;
                     MenuEntry::item(
                         t(lang.label_key),
-                        code == current_lang,
+                        code == current_lang.code,
                         move |this, window, cx| this.set_gui_language(code, window, cx),
                     )
                 })
@@ -111,14 +107,14 @@ impl Tty7App {
                     1 => crate::core::config::StartupMode::Maximized,
                     _ => crate::core::config::StartupMode::Fullscreen,
                 };
-                this.set_startup_mode(mode, cx);
+                this.update_config(cx, |cfg| cfg.startup_mode = mode);
             },
         );
         let remember = self.settings_switch(
             "wt-remember-window",
             remember_window_size,
             cx,
-            |this, on, _, cx| this.set_remember_window_size(on, cx),
+            |this, on, _, cx| this.update_config(cx, |cfg| cfg.remember_window_size = on),
         );
         let restore = self.settings_switch(
             "wt-restore-session",
@@ -127,7 +123,7 @@ impl Tty7App {
             |this, on, _, cx| this.set_restore_session(on, cx),
         );
         let tray = self.settings_switch("wt-tray-icon", show_tray_icon, cx, |this, on, _, cx| {
-            this.set_show_tray_icon(on, cx)
+            this.update_config(cx, |cfg| cfg.show_tray_icon = on)
         });
         let notify = self.settings_choice(
             "wt-notify",
@@ -144,10 +140,10 @@ impl Tty7App {
                     1 => NotifyMode::Unfocused,
                     _ => NotifyMode::Always,
                 };
-                this.set_notify_mode(mode, cx);
+                this.update_config(cx, |cfg| cfg.notify_on_command_finish = mode);
             },
         );
-        let threshold = self.settings_choice_valued(
+        let threshold = self.settings_choice_full(
             "wt-notify-threshold",
             &NOTIFY_THRESHOLD_LABELS,
             threshold_sel,
@@ -232,7 +228,8 @@ impl Tty7App {
         commit: impl Fn(&mut Self, String, &mut Window, &mut Context<Self>) + 'static,
     ) -> AnyElement {
         let names = self
-            .active_settings()
+            .settings
+            .as_ref()
             .map(|s| s.font_names.clone())
             .unwrap_or_default();
         let mut options: Vec<SearchOption> = Vec::with_capacity(names.len() + 1);
@@ -306,9 +303,10 @@ impl Tty7App {
             UI_FONT_SIZE_MIN,
         };
         let cfg = cx.global::<Config>();
-        let cursor_style = cfg.cursor_style;
-        let prompt_cursor_style = cfg.prompt_cursor_style;
-        let cursor_blink = cfg.cursor_blink;
+        let terminal = self
+            .server_config
+            .as_ref()
+            .map(|settings| settings.terminal.as_ref().unwrap());
         let font_thicken = cfg.font_thicken;
         let font_family = cfg.font_family.clone();
         let font_bold = cfg.font_family_bold.clone();
@@ -323,7 +321,7 @@ impl Tty7App {
         });
         let font_size = self.font_size;
         let line_height = self.line_height;
-        let ui_font_size = self.ui_font_size(cx);
+        let ui_font_size = cfg.ui_font_size;
 
         let font_family_control = self.font_dropdown(
             "font-family",
@@ -335,21 +333,21 @@ impl Tty7App {
         let font_bold_control = self.font_dropdown(
             "font-family-bold",
             font_bold.as_deref(),
-            Some(font_default_label()),
+            Some(t(L10nKey::SettingsFontDefault)),
             cx,
             |this, name, _w, cx| this.commit_font_family_emphasis(true, name, cx),
         );
         let font_italic_control = self.font_dropdown(
             "font-family-italic",
             font_italic.as_deref(),
-            Some(font_default_label()),
+            Some(t(L10nKey::SettingsFontDefault)),
             cx,
             |this, name, _w, cx| this.commit_font_family_emphasis(false, name, cx),
         );
         let ui_font_control = self.font_dropdown(
             "ui-font-family",
             ui_font.as_deref(),
-            Some(ui_font_default_label()),
+            Some(t(L10nKey::SettingsUiFontDefault)),
             cx,
             |this, name, window, cx| this.commit_ui_font_family(name, window, cx),
         );
@@ -359,7 +357,7 @@ impl Tty7App {
             " pt",
             (font_size > FONT_SIZE_MIN, font_size < FONT_SIZE_MAX),
             cx,
-            |this, dir, cx| this.change_font_size(dir * FONT_SIZE_STEP, cx),
+            |this, dir, cx| this.set_font_size(this.font_size + dir * FONT_SIZE_STEP, cx),
         );
         let line_height_control = self.stepper_control(
             "line-height",
@@ -367,7 +365,7 @@ impl Tty7App {
             "",
             (line_height > LINE_HEIGHT_MIN, line_height < LINE_HEIGHT_MAX),
             cx,
-            |this, dir, cx| this.change_line_height(dir * LINE_HEIGHT_STEP, cx),
+            |this, dir, cx| this.set_line_height(this.line_height + dir * LINE_HEIGHT_STEP, cx),
         );
         let ui_font_size_control = self.stepper_control(
             "ui-font-size",
@@ -378,7 +376,10 @@ impl Tty7App {
                 ui_font_size < UI_FONT_SIZE_MAX,
             ),
             cx,
-            |this, dir, cx| this.change_ui_font_size(dir * UI_FONT_SIZE_STEP, cx),
+            |this, dir, cx| {
+                let size = cx.global::<Config>().ui_font_size + dir * UI_FONT_SIZE_STEP;
+                this.set_ui_font_size(size, cx);
+            },
         );
         let ligatures =
             self.settings_switch("font-ligatures", font_ligatures, cx, |this, on, _, cx| {
@@ -388,7 +389,7 @@ impl Tty7App {
         let thicken_row = cfg!(target_os = "macos").then(|| {
             let control =
                 self.settings_switch("font-thicken", font_thicken, cx, |this, on, _, cx| {
-                    this.set_font_thicken(on, cx)
+                    this.update_config(cx, |cfg| cfg.font_thicken = on)
                 });
             self.settings_row(
                 t(L10nKey::SettingsFontThicken),
@@ -399,10 +400,10 @@ impl Tty7App {
             .into_any_element()
         });
 
-        let cursor_idx = match cursor_style {
-            CursorStyle::Block => 0,
-            CursorStyle::Bar => 1,
-            CursorStyle::Underline => 2,
+        let cursor_idx = match terminal.map(|settings| settings.cursor_shape()) {
+            Some(CursorShape::Bar) => 1,
+            Some(CursorShape::Underline) => 2,
+            _ => 0,
         };
         let cursor_style_control = self.settings_choice(
             "cursor-style",
@@ -414,38 +415,72 @@ impl Tty7App {
             cursor_idx,
             cx,
             |this, ix, _w, cx| {
-                let style = match ix {
-                    0 => CursorStyle::Block,
-                    1 => CursorStyle::Bar,
-                    _ => CursorStyle::Underline,
+                let shape = match ix {
+                    0 => CursorShape::Block,
+                    1 => CursorShape::Bar,
+                    _ => CursorShape::Underline,
                 };
-                this.set_cursor_style(style, cx);
+                this.set_cursor_shape(shape, cx);
             },
         );
-        let prompt_cursor_idx = PROMPT_CURSOR_SHAPES
-            .iter()
-            .position(|s| *s == prompt_cursor_style)
-            .unwrap_or(0);
-        let prompt_cursor_labels = prompt_cursor_shape_labels();
-        let prompt_cursor_labels: Vec<&str> =
-            prompt_cursor_labels.iter().map(String::as_str).collect();
-        let prompt_cursor_style_control = self.settings_choice(
-            "prompt-cursor-style",
-            &prompt_cursor_labels,
-            prompt_cursor_idx,
+        let blink = self.settings_switch(
+            "cursor-blink",
+            terminal.is_none_or(|settings| settings.cursor_blink),
             cx,
-            |this, ix, _w, cx| {
-                if let Some(style) = PROMPT_CURSOR_SHAPES.get(ix) {
-                    this.set_prompt_cursor_style(*style, cx);
-                }
-            },
+            |this, on, _, cx| this.set_cursor_blink(on, cx),
         );
-        let blink = self.settings_switch("cursor-blink", cursor_blink, cx, |this, on, _, cx| {
-            this.set_cursor_blink(on, cx)
-        });
 
         let mut groups = vec![self.render_theme_group(cx)];
         groups.extend(self.render_theme_editor_group(cx));
+        if let Some(terminal) = terminal {
+            let themes = presets::all(cx);
+            let names: Vec<&str> = themes.iter().map(|theme| theme.name.as_str()).collect();
+            let palettes: Vec<_> = themes
+                .iter()
+                .map(|theme| tty7_client::v1::TerminalColors {
+                    dark: theme.dark,
+                    foreground: theme.foreground,
+                    background: theme.background.color(),
+                    cursor: theme.caret.unwrap_or(theme.accent),
+                    ansi_palette: theme
+                        .ansi16
+                        .iter()
+                        .map(|&(r, g, b)| u32::from_be_bytes([0, r, g, b]))
+                        .collect(),
+                })
+                .collect();
+            let selected = palettes
+                .iter()
+                .position(|palette| palette == terminal.colors.as_ref().unwrap());
+            let palette = self.settings_choice_full(
+                "terminal-palette",
+                &names,
+                selected,
+                Some(t(L10nKey::SettingsCustom).into()),
+                cx,
+                move |this, index, _, cx| {
+                    let colors = palettes[index].clone();
+                    this.update_server_config(cx, move |settings| {
+                        settings.terminal.as_mut().unwrap().colors = Some(colors);
+                    });
+                },
+            );
+            groups.push(
+                self.settings_group(
+                    Some(t(L10nKey::SettingsTerminalPalette)),
+                    None,
+                    [self
+                        .settings_row(
+                            t(L10nKey::SettingsTerminalPalette),
+                            t(L10nKey::SettingsTerminalPaletteDesc),
+                            palette,
+                            cx,
+                        )
+                        .into_any_element()],
+                    cx,
+                ),
+            );
+        }
         groups.push(
             self.settings_group(
                 Some(t(L10nKey::SettingsTerminalFontGroup)),
@@ -533,12 +568,6 @@ impl Tty7App {
                         cx,
                     ),
                     self.settings_row(
-                        t(L10nKey::SettingsPromptCursorShape),
-                        t(L10nKey::SettingsPromptCursorShapeDesc),
-                        prompt_cursor_style_control,
-                        cx,
-                    ),
-                    self.settings_row(
                         t(L10nKey::SettingsCursorBlink),
                         t(L10nKey::SettingsCursorBlinkDesc),
                         blink,
@@ -613,10 +642,7 @@ impl Tty7App {
                 this.set_window_blur(on, window, cx)
             })
         };
-        // `Auto` is the one backdrop that still defers to the legacy blur
-        // flag. Offer that switch exactly when it has an effect — otherwise a
-        // stored `window_blur: true` would blur the window with no control to
-        // clear it.
+        // Only Auto uses the separate window blur switch.
         #[cfg(target_os = "windows")]
         let auto_blur_row =
             (cx.global::<Config>().window_backdrop == WindowBackdrop::Auto).then(|| {
@@ -640,19 +666,19 @@ impl Tty7App {
             "dim-inactive-panes",
             dim_inactive_panes,
             cx,
-            |this, on, _, cx| this.set_dim_inactive_panes(on, cx),
+            |this, on, _, cx| this.update_config(cx, |cfg| cfg.dim_inactive_panes = on),
         );
         let auto_hide_chrome = self.settings_switch(
             "auto-hide-titlebar-buttons",
             auto_hide_titlebar_buttons,
             cx,
-            |this, on, _, cx| this.set_auto_hide_titlebar_buttons(on, cx),
+            |this, on, _, cx| this.update_config(cx, |cfg| cfg.auto_hide_titlebar_buttons = on),
         );
         let content_title = self.settings_switch(
             "show-content-title",
             show_content_title,
             cx,
-            |this, on, _, cx| this.set_show_content_title(on, cx),
+            |this, on, _, cx| this.update_config(cx, |cfg| cfg.show_content_title = on),
         );
         let follow_theme = overridden.then(|| {
             h_flex()
@@ -729,7 +755,7 @@ impl Tty7App {
 
     fn render_shell_group(&self, cx: &mut Context<Self>) -> AnyElement {
         let tk = Tk::of(cx);
-        let (program_input, args_input, wd_path_input) = match self.active_settings() {
+        let (program_input, args_input, wd_path_input) = match self.settings.as_ref() {
             Some(s) => (
                 s.shell_program_input.clone(),
                 s.shell_args_input.clone(),
@@ -737,62 +763,48 @@ impl Tty7App {
             ),
             None => return div().into_any_element(),
         };
-        let Some(config) = &self.server_config else {
+        let Some(config) = self
+            .server_config
+            .as_ref()
+            .filter(|_| !self.shells.is_empty())
+        else {
             return div()
                 .child(t(L10nKey::PendingConnecting))
                 .into_any_element();
         };
         let wd_strategy = config.working_directory.as_ref().unwrap().strategy();
-        let windows = crate::ui::host_registry::HostRegistry::lookup(cx, self.shells_host)
-            .is_some_and(|host| host.info.separator.as_deref().unwrap() == "\\");
-        let platform_default = if windows {
-            "PowerShell"
-        } else {
-            t(L10nKey::SettingsShellDefaultLoginShell)
-        };
-
-        // tty7 already knows which shells are installed — it lists them on the
-        // new-tab button — so the field carries a menu of them. The field
-        // stays: a shell tty7 did not find still has to be reachable by path.
-        // Detected shells only: a `custom_shells` row carries arguments this
-        // picker would silently drop.
-        let shells: Vec<_> = self
-            .shells
-            .shells
-            .iter()
-            .filter(|shell| !shell.user_authored)
-            .cloned()
-            .collect();
-        let current_program = program_input.read(cx).value().trim().to_string();
-        let platform_default_item: SharedString = if windows {
-            "PowerShell".into()
-        } else {
-            t(L10nKey::AppPlaceholderLoginShell).into()
-        };
-        let pick = |program: String, input: Entity<InputState>| {
-            move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                input.update(cx, |state, cx| state.set_value(program.clone(), window, cx));
-                this.commit_shell_from_picker(cx);
-            }
-        };
-        let mut entries = vec![MenuEntry::item(
-            platform_default_item,
-            current_program.is_empty(),
-            pick(String::new(), program_input.clone()),
-        )];
-        if !shells.is_empty() {
-            entries.push(MenuEntry::Separator);
-        }
-        for shell in &shells {
+        let mut entries = Vec::with_capacity(self.shells.len());
+        for shell in &self.shells {
+            let program = shell.program.clone().unwrap();
+            let label = shell.label.clone().unwrap();
+            let args = crate::ui::app::join_shell_args(&shell.args);
+            let is_default = shell.is_default;
+            let selection = shell.clone();
+            let program_input = program_input.clone();
+            let args_input = args_input.clone();
             entries.push(MenuEntry::item(
-                shell.label.clone().unwrap(),
-                Some(&current_program) == shell.program.as_ref(),
-                pick(shell.program.clone().unwrap(), program_input.clone()),
+                program,
+                is_default,
+                move |this, window, cx| {
+                    if is_default
+                        && program_input.read(cx).value().as_ref() == label.as_str()
+                        && args_input.read(cx).value().as_ref() == args.as_str()
+                    {
+                        return;
+                    }
+                    program_input
+                        .update(cx, |state, cx| state.set_value(label.clone(), window, cx));
+                    args_input.update(cx, |state, cx| state.set_value(args.clone(), window, cx));
+                    if let Some(settings) = this.settings.as_mut() {
+                        settings.shell_selection = Some(selection.clone());
+                    }
+                    this.commit_shell(window, cx);
+                },
             ));
         }
         let menu_id: SharedString = "shell-program-detected".into();
         let open = self.settings_menu_open(&menu_id);
-        let picker = (!shells.is_empty()).then(|| {
+        let picker = {
             let toggle = menu_id.clone();
             div()
                 .id("shell-program-detected-trigger")
@@ -814,12 +826,12 @@ impl Tty7App {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.toggle_settings_menu(toggle.clone(), 0, false, window, cx)
                 }))
-        });
+        };
         let program_control = div()
             .relative()
             .child(
                 self.settings_text_input(&program_input, FIELD_W, false, cx)
-                    .children(picker),
+                    .child(picker),
             )
             .when(open, |d| {
                 d.child(kit::popover_below(
@@ -892,7 +904,8 @@ impl Tty7App {
         ];
         if wd_strategy == WdStrategy::Custom {
             let error = self
-                .active_settings()
+                .settings
+                .as_ref()
                 .and_then(|settings| settings.save_error.clone());
             let control = self.settings_checked_input(&wd_path_input, PATH_FIELD_W, error, cx);
             rows.push(
@@ -914,15 +927,7 @@ impl Tty7App {
                 .child(t(L10nKey::SettingsShellFooter))
                 .into_any_element(),
         );
-        self.settings_group(
-            Some(t(L10nKey::SettingsShell)),
-            Some(t_fmt(
-                L10nKey::SettingsShellIntro,
-                &[("default", platform_default)],
-            )),
-            rows,
-            cx,
-        )
+        self.settings_group(Some(t(L10nKey::SettingsShell)), None, rows, cx)
     }
 
     pub(crate) fn render_settings_terminal(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -936,28 +941,30 @@ impl Tty7App {
         // A bucket highlights only on an exact match; any other value gets a
         // "Custom (N)" cell so the highlight never claims a number the config
         // does not have (#550).
-        let (scrollback_sel, scrollback_custom) =
-            preset_choice(&SCROLLBACK_BUCKETS, cfg.scrollback_limit, group_thousands);
+        let (scrollback_sel, scrollback_custom) = preset_choice(
+            &SCROLLBACK_BUCKETS,
+            self.server_config.as_ref().map_or(10_000, |settings| {
+                settings.terminal.as_ref().unwrap().max_scrollback_lines as usize
+            }),
+            group_thousands,
+        );
         let link_switch = self.settings_switch("term-link-url", link_url, cx, |this, on, _, cx| {
-            this.set_link_url(on, cx)
+            this.update_config(cx, |cfg| cfg.link_url = on)
         });
         let loopback_switch = self.settings_switch(
             "term-ssh-loopback-forward",
             ssh_loopback_forward,
             cx,
-            |this, on, _, cx| this.set_ssh_loopback_forward(on, cx),
+            |this, on, _, cx| this.update_config(cx, |cfg| cfg.ssh_loopback_forward = on),
         );
-        let scrollback = self.settings_choice_valued(
+        let scrollback = self.settings_choice_full(
             "term-scrollback",
             &SCROLLBACK_LABELS,
             scrollback_sel,
             scrollback_custom,
             cx,
             |this, ix, _w, cx| {
-                let lines = SCROLLBACK_BUCKETS
-                    .get(ix)
-                    .copied()
-                    .unwrap_or(Config::default().scrollback_limit);
+                let lines = SCROLLBACK_BUCKETS.get(ix).copied().unwrap_or(10_000);
                 this.set_scrollback_limit(lines, cx);
             },
         );
@@ -985,7 +992,7 @@ impl Tty7App {
                     3 => BellMode::Both,
                     _ => BellMode::default(),
                 };
-                this.set_bell_mode(mode, cx);
+                this.update_config(cx, |cfg| cfg.bell = mode);
             },
         );
         const MIN: f32 = 0.5;
@@ -1011,7 +1018,7 @@ impl Tty7App {
             "term-smooth-scroll",
             smooth_scroll,
             cx,
-            |this, on, _, cx| this.set_smooth_scroll(on, cx),
+            |this, on, _, cx| this.update_config(cx, |cfg| cfg.smooth_scroll = on),
         );
 
         Self::settings_page([
@@ -1089,7 +1096,6 @@ impl Tty7App {
         let mouse_reporting = cfg.mouse_reporting;
         let mouse_zoom = cfg.mouse_zoom_modifier;
         let option_as_alt = cfg.macos_option_as_alt;
-        let smart_select = cfg.smart_select;
         let copy_on_select = cfg.copy_on_select;
         let clip_trim = cfg.clipboard_trim_trailing_spaces;
 
@@ -1097,7 +1103,7 @@ impl Tty7App {
             "term-focus-follows",
             focus_follows,
             cx,
-            |this, on, _, cx| this.set_focus_follows_mouse(on, cx),
+            |this, on, _, cx| this.update_config(cx, |cfg| cfg.focus_follows_mouse = on),
         );
         let hide = self.settings_switch("term-mouse-hide", mouse_hide, cx, |this, on, _, cx| {
             this.set_mouse_hide_while_typing(on, cx)
@@ -1126,24 +1132,15 @@ impl Tty7App {
                 });
             },
         );
-        let smart =
-            self.settings_switch("term-smart-select", smart_select, cx, |this, on, _, cx| {
-                this.set_smart_select(on, cx)
-            });
         let copy = self.settings_switch(
             "term-copy-on-select",
             copy_on_select,
             cx,
-            |this, on, _, cx| this.set_copy_on_select(on, cx),
+            |this, on, _, cx| this.update_config(cx, |cfg| cfg.copy_on_select = on),
         );
         let trim = self.settings_switch("term-clip-trim", clip_trim, cx, |this, on, _, cx| {
-            this.set_clipboard_trim(on, cx)
+            this.update_config(cx, |cfg| cfg.clipboard_trim_trailing_spaces = on)
         });
-        let join_wrapped = cx.global::<Config>().copy_join_wrapped;
-        let join =
-            self.settings_switch("copy-join-wrapped", join_wrapped, cx, |this, on, _, cx| {
-                this.update_config(cx, |c| c.copy_join_wrapped = on)
-            });
         // Ctrl only earns a cell where it is a different key from the platform
         // modifier: off macOS the two are the same key. A config that names
         // `ctrl` there still highlights it, in the one cell that means it.
@@ -1175,7 +1172,7 @@ impl Tty7App {
                     (2, true) => MouseZoomModifier::Alt,
                     _ => MouseZoomModifier::None,
                 };
-                this.set_mouse_zoom_modifier(modifier, cx);
+                this.update_config(cx, |cfg| cfg.mouse_zoom_modifier = modifier);
             },
         );
         let shortcuts = self
@@ -1193,7 +1190,7 @@ impl Tty7App {
                 "term-option-as-alt",
                 option_as_alt,
                 cx,
-                |this, on, _, cx| this.set_macos_option_as_alt(on, cx),
+                |this, on, _, cx| this.update_config(cx, |cfg| cfg.macos_option_as_alt = on),
             );
             self.settings_group(
                 Some(t(L10nKey::SettingsKeyboard)),
@@ -1229,12 +1226,6 @@ impl Tty7App {
                 None,
                 [
                     self.settings_row(
-                        t(L10nKey::SettingsSmartSelection),
-                        t(L10nKey::SettingsSmartSelectionDesc),
-                        smart,
-                        cx,
-                    ),
-                    self.settings_row(
                         t(L10nKey::SettingsCopyOnSelect),
                         t(L10nKey::SettingsCopyOnSelectDesc),
                         copy,
@@ -1244,12 +1235,6 @@ impl Tty7App {
                         t(L10nKey::SettingsTrimTrailingSpaces),
                         t(L10nKey::SettingsTrimTrailingSpacesDesc),
                         trim,
-                        cx,
-                    ),
-                    self.settings_row(
-                        t(L10nKey::SettingsCopyJoinWrapped),
-                        t(L10nKey::SettingsCopyJoinWrappedDesc),
-                        join,
                         cx,
                     ),
                 ]
@@ -1328,7 +1313,7 @@ impl Tty7App {
                     1 => ConfirmClose::WhenBusy,
                     _ => ConfirmClose::Always,
                 };
-                this.set_confirm_close(mode, cx);
+                this.update_config(cx, |cfg| cfg.confirm_close = mode);
             },
         );
         let new_tab = self.settings_choice(
@@ -1337,21 +1322,20 @@ impl Tty7App {
             new_tab_idx,
             cx,
             |this, ix, _w, cx| {
-                this.set_new_tab_position(
-                    if ix == 0 {
+                this.update_config(cx, |cfg| {
+                    cfg.new_tab_position = if ix == 0 {
                         NewTabPosition::AfterCurrent
                     } else {
                         NewTabPosition::End
-                    },
-                    cx,
-                );
+                    }
+                });
             },
         );
         let grouping = self.settings_switch(
             "wt-sidebar-auto-grouping",
             sidebar_auto_grouping,
             cx,
-            |this, on, _, cx| this.set_sidebar_auto_grouping(on, cx),
+            |this, on, _, cx| this.update_config(cx, |cfg| cfg.sidebar_auto_grouping = on),
         );
         self.settings_group(
             Some(t(L10nKey::SettingsTabs)),
@@ -1382,7 +1366,7 @@ impl Tty7App {
     }
 
     pub(crate) fn render_settings_about(&self, cx: &mut Context<Self>) -> AnyElement {
-        use crate::core::update::UpdatePhase;
+        use crate::core::update::{RELEASES_URL, UpdatePhase, open_url};
         let tk = Tk::of(cx);
         let status = cx
             .try_global::<crate::core::update::UpdateStatus>()
@@ -1464,11 +1448,7 @@ impl Tty7App {
                         t(L10nKey::SettingsUpdateDownloadManually),
                         BtnKind::Link,
                     )
-                    .on_click(cx.listener(|_, _, _w, cx| {
-                        crate::core::update::open_releases_page(
-                            cx.global::<Config>().update_channel,
-                        )
-                    })),
+                    .on_click(cx.listener(|_, _, _w, _cx| open_url(RELEASES_URL))),
                 )
                 .child(
                     kit::button(
@@ -1583,9 +1563,7 @@ impl Tty7App {
                             })
                         })();
                         match result {
-                            Ok(path) => {
-                                cx.reveal_path(&crate::ui::path_display::native_separators(&path))
-                            }
+                            Ok(path) => cx.reveal_path(&tty7_common::path::local_spelling(&path)),
                             Err(error) => crate::ui::host_ops::notify_err(
                                 window,
                                 cx,
@@ -1623,40 +1601,11 @@ impl Tty7App {
     }
 
     fn render_settings_maintenance(&self, cx: &mut Context<Self>) -> AnyElement {
-        let stale_daemon = crate::core::launch::local_daemon_stale_build();
-        // Whether picking up the new build costs the user their running panes
-        // decides what this offer is, so it decides what it says.
-        let stale_daemon_note = if crate::core::launch::local_daemon_supports("handoff") {
-            L10nKey::SettingsDaemonStaleDescInPlace
-        } else {
-            L10nKey::SettingsDaemonStaleDesc
-        };
+        let stale_daemon = crate::core::launch::local_daemon_stale_version();
         let cfg = cx.global::<Config>();
         let check_for_updates = cfg.check_for_updates;
         let auto_download = cfg.auto_download_updates;
-        let channel_idx = match cfg.update_channel {
-            UpdateChannel::Stable => 0,
-            UpdateChannel::Nightly => 1,
-        };
-        let channel = self.settings_choice(
-            "wt-update-channel",
-            &[
-                t(L10nKey::SettingsUpdateChannelStable),
-                t(L10nKey::SettingsUpdateChannelNightly),
-            ],
-            channel_idx,
-            cx,
-            |this, ix, _w, cx| {
-                this.set_update_channel(
-                    match ix {
-                        0 => UpdateChannel::Stable,
-                        _ => UpdateChannel::Nightly,
-                    },
-                    cx,
-                );
-            },
-        );
-        let Some(http_proxy_input) = self.active_settings().map(|s| s.http_proxy_input.clone())
+        let Some(http_proxy_input) = self.settings.as_ref().map(|s| s.http_proxy_input.clone())
         else {
             return div().into_any_element();
         };
@@ -1669,13 +1618,13 @@ impl Tty7App {
             self.settings_checked_input(&http_proxy_input, FIELD_W, http_proxy_error, cx);
         let check =
             self.settings_switch("check-updates", check_for_updates, cx, |this, on, _, cx| {
-                this.set_check_for_updates(on, cx)
+                this.update_config(cx, |cfg| cfg.check_for_updates = on)
             });
         let auto = self.settings_switch(
             "auto-download-updates",
             auto_download,
             cx,
-            |this, on, _, cx| this.set_auto_download_updates(on, cx),
+            |this, on, _, cx| this.update_config(cx, |cfg| cfg.auto_download_updates = on),
         );
         let restart = self
             .settings_button(
@@ -1688,10 +1637,10 @@ impl Tty7App {
         // A stale server has a more specific thing to say than the row's
         // standing description, and it ends with the same button.
         let server_desc = match stale_daemon.as_deref() {
-            Some(build) => format!(
+            Some(version) => format!(
                 "{} {}",
-                t_fmt(L10nKey::SettingsDaemonStale, &[("build", build)]),
-                t(stale_daemon_note)
+                t_fmt(L10nKey::SettingsDaemonStale, &[("version", version)]),
+                t(L10nKey::SettingsDaemonStaleDesc)
             ),
             None => t(L10nKey::SettingsServerDesc).to_string(),
         };
@@ -1707,13 +1656,6 @@ impl Tty7App {
                 t(L10nKey::SettingsCheckUpdatesOnLaunch),
                 t(L10nKey::SettingsCheckUpdatesDesc),
                 check,
-                cx,
-            )
-            .into_any_element(),
-            self.settings_row(
-                t(L10nKey::SettingsUpdateChannel),
-                t(L10nKey::SettingsUpdateChannelDesc),
-                channel,
                 cx,
             )
             .into_any_element(),

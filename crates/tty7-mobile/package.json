@@ -1,13 +1,14 @@
 {
   "name": "tty7-mobile",
   "private": true,
-  "version": "0.1.0",
   "type": "module",
   "scripts": {
     "proto": "node scripts/generate-proto.mjs",
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "predev": "node scripts/ghostty.mjs",
+    "prebuild": "node scripts/ghostty.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.11.1",
@@ -15,10 +16,7 @@
     "@tauri-apps/plugin-biometric": "^2.5.0",
     "@tauri-apps/plugin-haptics": "^2.4.1",
     "@tauri-apps/plugin-notification": "^2.8.1",
-    "@tauri-apps/plugin-opener": "^2.7.3",
-    "@xterm/addon-search": "^0.16.0",
-    "@xterm/addon-webgl": "^0.19.0",
-    "@xterm/xterm": "^6.0.0"
+    "@tauri-apps/plugin-opener": "^2.7.3"
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.12.6",

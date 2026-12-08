@@ -22,7 +22,8 @@ pub struct HostChoice {
 }
 
 pub fn available_hosts(cx: &App) -> Vec<HostChoice> {
-    cx.global::<Config>()
+    let mut hosts: Vec<_> = cx
+        .global::<Config>()
         .ssh_profiles
         .iter()
         .map(|profile| HostChoice {
@@ -30,13 +31,14 @@ pub fn available_hosts(cx: &App) -> Vec<HostChoice> {
             label: profile_label(profile),
             target: RemoteTarget::Profile { id: profile.id },
         })
-        .collect()
+        .collect();
+    hosts.sort_by_key(|host| host.label.to_lowercase());
+    hosts
 }
 
 /// A label for a bare target when no route snapshot is at hand (a pane's
 /// `PaneWorkspace` carries only the target): the live listing while it
-/// exists, the target's own spelling when that is human-readable, and the
-/// deleted-profile placeholder for the bare-UUID case (#485).
+/// exists, otherwise the deleted-profile placeholder.
 pub fn target_label(cx: &App, target: &RemoteTarget) -> String {
     label_from_hosts(&available_hosts(cx), target)
 }
@@ -49,21 +51,10 @@ pub fn label_from_hosts(hosts: &[HostChoice], target: &RemoteTarget) -> String {
     if let Some(choice) = hosts.iter().find(|h| h.target == *target) {
         return choice.label.clone();
     }
-    match target {
-        RemoteTarget::Profile { .. } => t(L10nKey::RemoteProfileGone).to_string(),
-        other => other.to_string(),
-    }
+    t(L10nKey::RemoteProfileGone).to_string()
 }
 
-/// Whether the saved profile still exists; direct targets carry their endpoint.
-pub fn route_resolvable(cx: &App, target: &RemoteTarget) -> bool {
-    target.resolvable(&cx.global::<Config>().ssh_profiles)
-}
-
-/// The name a route entry answers to: the live listing while the route still
-/// exists, then the remembered snapshot, and — for a profile entry saved
-/// before snapshots existed — a placeholder, but never the bare profile UUID
-/// (#485).
+/// Prefer the live profile name, then its snapshot, then a placeholder.
 pub fn route_label(cx: &App, host: &RemoteRef) -> String {
     match live_label(cx, &host.target) {
         Some(label) => label,
@@ -71,7 +62,7 @@ pub fn route_label(cx: &App, host: &RemoteRef) -> String {
     }
 }
 
-/// A managed profile's current name; other targets carry their own labels.
+/// The saved host configuration's current name.
 fn live_label(cx: &App, target: &RemoteTarget) -> Option<String> {
     match target {
         RemoteTarget::Profile { id } => cx
@@ -80,7 +71,6 @@ fn live_label(cx: &App, target: &RemoteTarget) -> Option<String> {
             .iter()
             .find(|p| p.id == *id)
             .map(profile_label),
-        RemoteTarget::Direct { .. } => None,
     }
 }
 
@@ -95,22 +85,15 @@ fn profile_label(profile: &crate::core::ssh::profile::SshProfile) -> String {
 }
 
 pub fn filter_hosts(hosts: &[HostChoice], query: &str) -> Vec<HostChoice> {
-    let query = query.trim();
-    if query.is_empty() {
-        return hosts.to_vec();
-    }
-    let mut scored: Vec<(i32, &HostChoice)> = hosts
+    let query = query.trim().to_lowercase();
+    hosts
         .iter()
-        .filter_map(|host| host_score(query, host).map(|score| (score, host)))
-        .collect();
-    scored.sort_by(|a, b| b.0.cmp(&a.0));
-    scored.into_iter().map(|(_, host)| host.clone()).collect()
-}
-
-fn host_score(query: &str, host: &HostChoice) -> Option<i32> {
-    let label = crate::ui::fuzzy_score(query, &host.label);
-    let detail = crate::ui::fuzzy_score(query, &host.detail).map(|score| score - 3);
-    label.into_iter().chain(detail).max()
+        .filter(|host| {
+            host.label.to_lowercase().contains(&query)
+                || host.detail.to_lowercase().contains(&query)
+        })
+        .cloned()
+        .collect()
 }
 
 fn endpoint_label(user: &str, host: &str, port: u16) -> String {
@@ -126,13 +109,13 @@ fn endpoint_label(user: &str, host: &str, port: u16) -> String {
     }
 }
 
-pub fn spec_for(target: &RemoteTarget, cx: &App) -> Result<SshSpec, String> {
-    spec_from(target, cx, &crate::core::keychain::OsCredentialStore)
+pub fn connection_spec(target: &RemoteTarget, cx: &App) -> Result<SshSpec, String> {
+    let spec = spec_from(target, cx, &crate::core::keychain::OsCredentialStore)?;
+    note_origin(&spec, target);
+    Ok(spec)
 }
 
-/// [`spec_for`] with no secrets in it, built without asking the keychain for
-/// any: for callers that only describe the route, which run on the UI thread
-/// and would strip the password again the moment they had it.
+/// Describe the route on the UI thread without querying the keychain.
 pub fn public_spec_for(target: &RemoteTarget, cx: &App) -> Result<SshSpec, String> {
     spec_from(target, cx, &crate::core::keychain::NoCredentials)
 }
@@ -157,25 +140,7 @@ fn spec_from(
                 cfg.verify_host_keys,
             ))
         }
-        RemoteTarget::Direct { user, host, port } => {
-            let mut profile = crate::core::ssh::profile::SshProfile::new(host.clone());
-            profile.host = host.clone();
-            profile.user = user.clone();
-            profile.port = *port;
-            Ok(crate::ui::ssh_connect::build_ssh_spec(
-                &profile,
-                &[],
-                store,
-                cfg.verify_host_keys,
-            ))
-        }
     }
-}
-
-pub fn connection_spec(target: &RemoteTarget, cx: &App) -> Result<SshSpec, String> {
-    let spec = spec_for(target, cx)?;
-    note_origin(&spec, target);
-    Ok(spec)
 }
 
 pub struct Connected {
@@ -209,23 +174,20 @@ pub async fn connect(
     Ok(Connected { host, rows })
 }
 
-pub fn list_workspaces(host: &Arc<RemoteHost>) -> Vec<RemoteWorkspaceRow> {
-    rows_from_machine(&host.state.read().unwrap())
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoteWorkspaceRow {
     pub id: WorkspaceId,
     pub name: String,
 }
 
-pub fn rows_from_machine(machine: &tty7_client::v1::State) -> Vec<RemoteWorkspaceRow> {
+pub fn list_workspaces(host: &Arc<RemoteHost>) -> Vec<RemoteWorkspaceRow> {
+    let machine = host.state.read().unwrap();
     machine
         .workspaces
         .iter()
         .map(|ws| RemoteWorkspaceRow {
             id: ws.id.as_ref().unwrap().parse().unwrap(),
-            name: crate::ui::machine_mirror::display_name_of(ws, machine),
+            name: crate::ui::machine_mirror::display_name_of(ws, &machine),
         })
         .collect()
 }
@@ -516,19 +478,20 @@ pub(crate) fn claim_mailbox() -> std::sync::MutexGuard<'static, ()> {
 
 pub fn api_mismatch(error: &str) -> Option<(u32, &str)> {
     let start = error.find("server API v")? + "server API v".len();
-    let (version, rest) = error[start..].split_once(" (build ")?;
-    let (build, _) = rest.split_once(") is incompatible with API v1")?;
-    Some((version.parse().ok()?, build))
+    let (api_version, rest) = error[start..].split_once(" (version ")?;
+    let suffix = format!(") is incompatible with API v{}", tty7_client::API_VERSION);
+    let (version, _) = rest.split_once(&suffix)?;
+    Some((api_version.parse().ok()?, version))
 }
 
 pub fn api_complaint(error: &str, machine: &str) -> Option<String> {
-    let (version, build) = api_mismatch(error)?;
-    let key = if version < 1 {
+    let (api_version, version) = api_mismatch(error)?;
+    let key = if api_version < tty7_client::API_VERSION {
         L10nKey::RemoteServerOutdated
     } else {
         L10nKey::RemoteServerTooNew
     };
-    Some(t_fmt(key, &[("machine", machine), ("build", build)]))
+    Some(t_fmt(key, &[("machine", machine), ("version", version)]))
 }
 
 pub async fn restart_server(
@@ -575,14 +538,6 @@ mod tests {
             detail: "qhw@222.29.101.16".into(),
         }];
         assert_eq!(label_from_hosts(&listed, &gone), "lager");
-
-        // Targets that spell themselves readably never need the placeholder.
-        let alias = RemoteTarget::Direct {
-            user: String::new(),
-            host: "build-box".into(),
-            port: 22,
-        };
-        assert_eq!(label_from_hosts(&[], &alias), "build-box");
     }
 
     fn request() -> InstallRequest {
@@ -598,14 +553,17 @@ mod tests {
     }
 
     fn refusal(peer: u32) -> String {
-        format!("server API v{peer} (build 26.7.7-nightly) is incompatible with API v1")
+        format!(
+            "server API v{peer} (version 26.7.7) is incompatible with API v{}",
+            tty7_client::API_VERSION
+        )
     }
 
     #[test]
     fn a_dialect_refusal_is_restated_as_which_side_is_behind() {
         let behind = api_complaint(&refusal(0), "java").expect("a refusal is recognised");
         assert!(
-            behind.contains("java") && behind.contains("26.7.7-nightly"),
+            behind.contains("java") && behind.contains("26.7.7"),
             "{behind}"
         );
         assert!(
@@ -716,7 +674,7 @@ mod tests {
         crate::ui::ssh_connect::build_ssh_spec(
             &profile,
             &[],
-            &crate::core::keychain::InMemoryCredentialStore::new(),
+            &crate::core::keychain::InMemoryCredentialStore::default(),
             false,
         )
     }
@@ -753,7 +711,9 @@ mod tests {
     fn a_routed_auth_prompt_carries_the_machine_that_raised_it() {
         let _turn = claim_mailbox();
         while take_pending_auth().is_some() {}
-        let target = RemoteTarget::direct("me", "build-box", 22);
+        let target = RemoteTarget::Profile {
+            id: uuid::Uuid::new_v4(),
+        };
         let route = native_spec("me", "build-box", 22);
         note_origin(&route, &target);
         let origin_key = crate::core::ssh::ConnectionKey::from_spec(&route)
@@ -807,7 +767,9 @@ mod tests {
     fn a_routed_prompt_reads_abandoned_once_its_asker_gives_up() {
         let _turn = claim_mailbox();
         while take_pending_auth().is_some() {}
-        let target = RemoteTarget::direct("me", "gone-box", 22);
+        let target = RemoteTarget::Profile {
+            id: uuid::Uuid::new_v4(),
+        };
         let route = native_spec("me", "gone-box", 22);
         note_origin(&route, &target);
 
@@ -858,7 +820,9 @@ mod tests {
 
     #[test]
     fn a_pane_and_its_workspace_resolve_to_the_same_machine() {
-        let target = RemoteTarget::direct("me", "twin-box", 22);
+        let target = RemoteTarget::Profile {
+            id: uuid::Uuid::new_v4(),
+        };
         let spec = native_spec("me", "twin-box", 22);
         note_origin(&spec, &target);
         assert_eq!(
@@ -876,10 +840,8 @@ mod tests {
 
     fn host(label: &str, detail: &str) -> HostChoice {
         HostChoice {
-            target: RemoteTarget::Direct {
-                user: String::new(),
-                host: label.to_string(),
-                port: 22,
+            target: RemoteTarget::Profile {
+                id: uuid::Uuid::new_v4(),
             },
             label: label.to_string(),
             detail: detail.to_string(),
@@ -913,7 +875,7 @@ mod tests {
         assert_eq!(by_address[0].label, "aws-xy");
 
         let mixed = filter_hosts(&hosts, "or");
-        assert_eq!(mixed[0].label, "orb", "a name match beats an endpoint one");
+        assert_eq!(mixed[0].label, "orb");
     }
 
     #[test]

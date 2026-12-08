@@ -11,11 +11,7 @@ pub mod proxy;
 pub mod shell;
 pub mod singleton;
 #[cfg(windows)]
-pub mod update_guard;
-#[cfg(windows)]
-pub mod winproc;
+pub mod winstr;
 
-pub mod path_spelling;
+pub mod path;
 pub mod shell_quote;
-
-pub mod term_modes;

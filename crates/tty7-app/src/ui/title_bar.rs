@@ -4,12 +4,8 @@ use gpui::component::{ActiveTheme as _, Icon, IconName, Selectable as _, Sizable
 use gpui::{App, Context, MouseButton, Window, div, prelude::*, px};
 
 use crate::core::config::Config;
-use crate::ui::app::{TILE_GLYPH, TILE_SIZE, TitleBarRow as _, Tty7App, tile_trailing_inset};
+use crate::ui::app::{TILE_GLYPH, TILE_SIZE, TILE_TRAILING_INSET, TitleBarRow as _, Tty7App};
 use crate::ui::i18n::{L10nKey, t};
-
-pub(crate) fn chrome_tile_variant(cx: &gpui::App) -> ButtonCustomVariant {
-    chrome_tile_variant_for(false, cx)
-}
 
 pub(crate) fn chrome_tile_variant_for(selected: bool, cx: &gpui::App) -> ButtonCustomVariant {
     ButtonCustomVariant::new(cx)
@@ -87,7 +83,7 @@ impl gpui::RenderOnce for TitleBar {
                 .flex_row_dir(cx)
                 .flex_shrink_0()
                 .gap(px(4.))
-                .pr(px(tile_trailing_inset()));
+                .pr(px(TILE_TRAILING_INSET));
             for (id, icon, area, shown) in [
                 (
                     "minimize",
@@ -123,7 +119,7 @@ impl gpui::RenderOnce for TitleBar {
                                 button
                                     .group("window-close")
                                     .custom(
-                                        chrome_tile_variant(cx)
+                                        chrome_tile_variant_for(false, cx)
                                             .hover(cx.theme().danger)
                                             .active(cx.theme().danger_active),
                                     )
@@ -222,13 +218,10 @@ impl Tty7App {
             .child(
                 div().occlude().flex_shrink_0().child(
                     chrome_tile(
-                        Button::new("titlebar-right-panel")
-                            // Keep the outline fixed; only the panel region's
-                            // fill changes to show whether the panel is visible.
-                            .icon(Icon::empty().path(match panel_open {
-                                true => "icons/panel-right.svg",
-                                false => "icons/panel-right-collapsed.svg",
-                            })),
+                        Button::new("titlebar-right-panel").icon(match panel_open {
+                            true => IconName::PanelRightClose,
+                            false => IconName::PanelRightOpen,
+                        }),
                         cx,
                     )
                     .rounded_lg()
@@ -269,7 +262,7 @@ impl Tty7App {
         let trailing = if controls_w > 0. {
             4.
         } else {
-            tile_trailing_inset()
+            TILE_TRAILING_INSET
         };
         let chrome_band_w = (!cfg!(target_os = "macos") && self.right_panel_open())
             .then(|| (self.right_panel_px(window) - controls_w - 1.).max(0.));
@@ -311,8 +304,7 @@ impl Tty7App {
                     )
                     .child(
                         chrome_tile(
-                            Button::new("titlebar-settings")
-                                .icon(Icon::empty().path("icons/setting.svg")),
+                            Button::new("titlebar-settings").icon(IconName::Settings),
                             cx,
                         )
                         .rounded_lg()
@@ -335,8 +327,7 @@ impl Tty7App {
                     )
                     .child(
                         chrome_tile(
-                            Button::new("titlebar-expand-sidebar")
-                                .icon(Icon::empty().path("icons/panel-left-collapsed.svg")),
+                            Button::new("titlebar-expand-sidebar").icon(IconName::PanelLeftOpen),
                             cx,
                         )
                         .rounded_lg()
@@ -386,7 +377,7 @@ impl Tty7App {
                         .flex_none()
                         .w(px(w))
                         .items_center()
-                        .pl(px(tile_trailing_inset()))
+                        .pl(px(TILE_TRAILING_INSET))
                         .child(chrome),
                 ),
                 None => this.child(chrome),
