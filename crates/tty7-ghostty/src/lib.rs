@@ -129,13 +129,24 @@ impl Terminal {
         sys::init()?;
         let mut raw = ptr::null_mut();
         check(unsafe { ghostty_terminal_new(ptr::null(), &mut raw, cols, rows) })?;
-        Ok(Self {
+        let mut terminal = Self {
             raw,
             search: ptr::null_mut(),
             gesture: ptr::null_mut(),
             decoder: None,
             callbacks: None,
-        })
+        };
+        let grapheme_cluster = GhosttyTerminalModeConfig {
+            mode: 2027,
+            value: true,
+        };
+        unsafe {
+            terminal.set_option(
+                GHOSTTY_TERMINAL_OPT_MODE_DEFAULT,
+                ptr::from_ref(&grapheme_cluster).cast(),
+            )?;
+        }
+        Ok(terminal)
     }
 
     pub fn as_raw(&self) -> GhosttyTerminal {
