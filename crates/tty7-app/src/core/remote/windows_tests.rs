@@ -1,12 +1,10 @@
 //! The installer against a fake Windows OpenSSH host.
 //!
 //! The fake answers the way such a host does where it matters: `uname` is not
-//! a command, SFTP spells paths `/C:/…` and reports no execute bits, a rename
-//! onto an existing file fails, and the running server's image cannot be
-//! deleted. Every other command has to arrive as one of `windows_host`'s
-//! encoded PowerShell scripts — anything else is recorded as foreign, and the
-//! tests fail on it, because a POSIX command reaching `cmd.exe` is exactly the
-//! bug this suite exists to catch.
+//! a command, SFTP spells paths `/C:/…` and reports no execute bits, and a
+//! rename onto an existing file fails. Every other command has to arrive as an
+//! encoded `windows_host` PowerShell script. The fake records foreign commands,
+//! so a POSIX command reaching `cmd.exe` fails the test.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -55,8 +53,6 @@ struct FakeWindows {
     /// `None`: PowerShell does not answer either (not Windows after all).
     arch: Option<String>,
     files: Mutex<HashMap<String, (Vec<u8>, bool)>>,
-    /// The image of the running daemon, in SFTP spelling.
-    running: Mutex<Option<String>>,
     steps: Mutex<Vec<Step>>,
 }
 
@@ -69,7 +65,6 @@ impl FakeWindows {
             uname: None,
             arch: Some(arch.to_string()),
             files: Mutex::new(files),
-            running: Mutex::new(None),
             steps: Mutex::new(Vec::new()),
         }
     }
@@ -95,8 +90,7 @@ impl FakeWindows {
         self
     }
 
-    fn serving(self, image: &str) -> Self {
-        *self.running.lock().unwrap() = Some(image.to_string());
+    fn serving(self) -> Self {
         self.files.lock().unwrap().insert(
             format!("{HOME}/{}/runtime.json", tty7_common::paths::CONFIG_SUBDIR),
             (Vec::new(), false),
@@ -190,26 +184,17 @@ impl RemoteOps for FakeWindows {
                 None => Err("powershell.exe: command not found".into()),
             },
             "server-endpoint" => {
-                ok(r#"{"pid":42,"port":12345,"token":"00000000-0000-4000-8000-000000000001"}"#)
+                ok(r#"{"port":12345,"token":"00000000-0000-4000-8000-000000000001"}"#)
             }
-            "running-exe" => ok(&self
-                .running
-                .lock()
-                .unwrap()
-                .as_deref()
-                .and_then(asset::windows_native_path)
-                .unwrap_or_default()),
             "stop" => {
                 assert!(
                     invoked(&script, "--stop").is_some(),
                     "the stop goes through a server binary: {script}"
                 );
-                *self.running.lock().unwrap() = None;
                 ok("")
             }
             "launch" => {
                 assert!(invoked(&script, "--daemon").is_some(), "{script}");
-                *self.running.lock().unwrap() = Some(BINARY.to_string());
                 ok("")
             }
             other => panic!("the fake does not know the `{other}` script"),
@@ -270,19 +255,11 @@ impl RemoteOps for FakeWindows {
         }
         let file = files.remove(from).ok_or("2: No such file")?;
         files.insert(to.to_string(), file);
-        // A running image keeps running from wherever it is moved to.
-        let mut running = self.running.lock().unwrap();
-        if running.as_deref() == Some(from) {
-            *running = Some(to.to_string());
-        }
         Ok(())
     }
 
     fn remove_file(&self, path: &str) -> Result<(), String> {
         self.step(Step::Remove(path.to_string()));
-        if self.running.lock().unwrap().as_deref() == Some(path) {
-            return Err("4: Failure (the image is in use)".into());
-        }
         self.files.lock().unwrap().remove(path);
         Ok(())
     }
@@ -517,11 +494,10 @@ fn a_linux_shell_over_windows_sftp_is_refused() {
     assert!(!host.has(BIN_DIR), "nothing was written");
 }
 
-/// The running image cannot be deleted on Windows, but it can be renamed, and
-/// that is how an update gets its name back.
+/// Windows SFTP requires the existing destination to be moved before replacement.
 #[test]
-fn an_update_moves_the_running_image_aside_and_the_next_one_sweeps_it() {
-    let host = FakeWindows::new("AMD64").installed(BINARY).serving(BINARY);
+fn an_update_moves_the_existing_image_aside_and_the_next_one_sweeps_it() {
+    let host = FakeWindows::new("AMD64").installed(BINARY).serving();
     let release = Release::new();
     let user = Approve(Mutex::new(Vec::new()));
 
@@ -543,7 +519,7 @@ fn an_update_moves_the_running_image_aside_and_the_next_one_sweeps_it() {
             Step::Rename { from, to } if from == BINARY => Some(to.clone()),
             _ => None,
         })
-        .expect("the running image was moved aside");
+        .expect("the existing image was moved aside");
     assert!(
         aside.starts_with(&format!("{BIN_DIR}/.tty7-server.exe.")) && aside.ends_with(".old"),
         "{aside}"
@@ -551,7 +527,7 @@ fn an_update_moves_the_running_image_aside_and_the_next_one_sweeps_it() {
     assert!(host.has(BINARY), "the new server took the name");
     assert!(
         host.has(&aside),
-        "the old image is still there until it stops running"
+        "the previous image remains until a later deployment removes it"
     );
 
     let scripts = host.scripts();
@@ -566,7 +542,7 @@ fn an_update_moves_the_running_image_aside_and_the_next_one_sweeps_it() {
         "an update is not a first install"
     );
 
-    // The old image has stopped; the next update clears it away.
+    // The next update clears the moved-aside image away.
     Installer::with_source(
         &host,
         &ReleaseDownload { fetch: &release },
@@ -580,8 +556,8 @@ fn an_update_moves_the_running_image_aside_and_the_next_one_sweeps_it() {
 }
 
 #[test]
-fn a_restart_on_windows_asks_the_server_to_stop_instead_of_signalling_it() {
-    let host = FakeWindows::new("AMD64").installed(BINARY).serving(BINARY);
+fn a_restart_on_windows_stops_the_server_before_launching_it() {
+    let host = FakeWindows::new("AMD64").installed(BINARY).serving();
     let release = Release::new();
     let user = Approve(Mutex::new(Vec::new()));
     Installer::with_source(

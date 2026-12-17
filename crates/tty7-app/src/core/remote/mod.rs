@@ -423,12 +423,13 @@ impl<'a> Installer<'a> {
         let home = self.ops.home_dir().map_err(InstallError::NoHome)?;
         self.check_platform(platform, &home)?;
         let paths = asset::remote_paths_on(platform, &home);
-        let running = read_server_runtime(self.ops, platform, &home)
+        let stop = read_server_runtime(self.ops, platform, &home)
             .map_err(|error| InstallError::Launch {
                 reason: error.to_string(),
             })?
-            .and_then(|(pid, _, _)| self.running_server_exe(platform, pid));
-        self.install(asset, &paths, running.as_deref())?;
+            .is_some()
+            .then_some(paths.binary.as_str());
+        self.install(asset, &paths, stop)?;
         install_progress().report(&self.host, InstallPhase::Restarting);
         self.launch_daemon(&paths)?;
         Ok(paths)
@@ -442,23 +443,6 @@ impl<'a> Installer<'a> {
                 path: paths.binary.clone(),
                 reason,
             })
-    }
-
-    /// The running server's image, in the same spelling as the paths the
-    /// installer keeps — on Windows the native path the process list reports
-    /// is turned back into SFTP's, so it compares equal to ours.
-    fn running_server_exe(&self, platform: RemotePlatform, pid: u32) -> Option<String> {
-        match platform {
-            RemotePlatform::Unix => {
-                let out = self.ops.run(&under_sh(&running_exe_command(pid))).ok()?;
-                let exe = out.stdout.trim();
-                (!exe.is_empty()).then(|| exe.to_string())
-            }
-            RemotePlatform::Windows => {
-                let out = self.ops.run(&windows_host::running_exe_command(pid)).ok()?;
-                asset::sftp_path_from_windows(out.stdout.trim())
-            }
-        }
     }
 
     fn install(
@@ -535,8 +519,7 @@ impl<'a> Installer<'a> {
                 RemotePlatform::Unix => {
                     let _ = self.ops.remove_file(&paths.binary);
                 }
-                // Windows may still hold the stopped image open. Moving it
-                // aside frees its name for the replacement.
+                // Windows SFTP rename does not replace an existing destination.
                 RemotePlatform::Windows => {
                     let aside = moved_aside(&paths.binary);
                     if self.ops.rename(&paths.binary, &aside).is_err() {
@@ -644,12 +627,6 @@ impl<'a> Installer<'a> {
     }
 }
 
-fn running_exe_command(pid: u32) -> String {
-    format!(
-        "if [ -d /proc ]; then readlink /proc/{pid}/exe 2>/dev/null; else ps -p {pid} -o comm=; fi"
-    )
-}
-
 fn unique_temp(shared: &str) -> String {
     let pid = std::process::id();
     if let Some(stem) = shared.strip_suffix(".tmp.exe") {
@@ -702,25 +679,14 @@ pub fn server_endpoint(
     home: &str,
 ) -> io::Result<Option<(u16, uuid::Uuid)>> {
     let platform = RemotePlatform::of_sftp_home(home);
-    let Some((pid, port, token)) = read_server_runtime(conn, platform, home)? else {
-        return Ok(None);
-    };
-    let command = match platform {
-        RemotePlatform::Unix => under_sh(&running_exe_command(pid)),
-        RemotePlatform::Windows => windows_host::running_exe_command(pid),
-    };
-    let output = conn.run(&command).map_err(io::Error::other)?;
-    if !output.success() || output.stdout.trim().is_empty() {
-        return Ok(None);
-    }
-    Ok(Some((port, token)))
+    read_server_runtime(conn, platform, home)
 }
 
 fn read_server_runtime(
     ops: &dyn RemoteOps,
     platform: RemotePlatform,
     home: &str,
-) -> io::Result<Option<(u32, u16, uuid::Uuid)>> {
+) -> io::Result<Option<(u16, uuid::Uuid)>> {
     let path = format!("{home}/{}/runtime.json", tty7_common::paths::CONFIG_SUBDIR);
     if ops.stat(&path).map_err(io::Error::other)?.is_none() {
         return Ok(None);
@@ -737,8 +703,8 @@ fn read_server_runtime(
     }
     let runtime: tty7_common::config::ServerRuntime = serde_json::from_str(&output.stdout)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    Ok(match (runtime.pid, runtime.port, runtime.token) {
-        (Some(pid), Some(port), Some(token)) => Some((pid, port.get(), token)),
+    Ok(match (runtime.port, runtime.token) {
+        (Some(port), Some(token)) => Some((port.get(), token)),
         _ => None,
     })
 }

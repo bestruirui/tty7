@@ -761,6 +761,14 @@ impl Tty7Service for Service {
         }))
     }
 
+    async fn stop_server(
+        &self,
+        _: Request<StopServerRequest>,
+    ) -> Result<Response<pbjson_types::Empty>, Status> {
+        self.shutdown.send_replace(true);
+        Ok(Response::new(pbjson_types::Empty {}))
+    }
+
     async fn ping(&self, _: Request<PingRequest>) -> Result<Response<pbjson_types::Empty>, Status> {
         Ok(Response::new(pbjson_types::Empty {}))
     }
@@ -2458,8 +2466,6 @@ fn io_status(error: std::io::Error) -> Status {
 }
 
 pub async fn serve() -> anyhow::Result<()> {
-    #[cfg(unix)]
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let _seat = match tty7_common::singleton::claim() {
         tty7_common::singleton::Claim::Held(seat) => seat,
         tty7_common::singleton::Claim::Taken => return Ok(()),
@@ -2554,55 +2560,24 @@ pub async fn serve() -> anyhow::Result<()> {
             log::error!("tab restoration failed: {error}");
         }
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
-        use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
-        let name = crate::stop_event_name(std::process::id(), token);
-        let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, name.as_ptr()) };
-        if event.is_null() {
-            return Err(std::io::Error::last_os_error().into());
-        }
-        let event = unsafe { OwnedHandle::from_raw_handle(event) };
-        let shutdown = service.shutdown.clone();
-        std::thread::Builder::new()
-            .name("tty7-stop".into())
-            .spawn(move || {
-                if unsafe { WaitForSingleObject(event.as_raw_handle(), INFINITE) } == WAIT_OBJECT_0
-                {
-                    shutdown.send_replace(true);
-                }
-            })?;
-    }
     let runtime_path = directory.join("runtime.json");
     tty7_common::config::write_json(
         &runtime_path,
         &tty7_common::config::ServerRuntime {
-            pid: Some(std::process::id()),
             port: std::num::NonZeroU16::new(socket.port()),
             token: Some(token),
         },
         true,
     )?;
+    let mut shutdown = service.shutdown.subscribe();
     let result: anyhow::Result<()> = async {
         if enabled {
             service.mobile_access.set_enabled(&service, true).await?;
         }
         service
             .router()
-            .serve_with_incoming_shutdown(listener, async {
-                #[cfg(unix)]
-                {
-                    let _ = terminate.recv().await;
-                    service.shutdown.send_replace(true);
-                }
-                #[cfg(windows)]
-                let _ = service
-                    .shutdown
-                    .subscribe()
-                    .wait_for(|stopping| *stopping)
-                    .await;
+            .serve_with_incoming_shutdown(listener, async move {
+                let _ = shutdown.wait_for(|stopping| *stopping).await;
             })
             .await?;
         service.mobile_access.stop().await;
@@ -2635,6 +2610,8 @@ pub async fn serve() -> anyhow::Result<()> {
     {
         return Err(error.into());
     }
+    // Keep the lock held through process teardown so --stop observes process exit.
+    std::mem::forget(_seat);
     Ok(())
 }
 

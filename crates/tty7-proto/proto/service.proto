@@ -9,6 +9,7 @@ import "model.proto";
 service Tty7Service {
   rpc GetState(GetStateRequest) returns (State);
   rpc GetServerInfo(GetServerInfoRequest) returns (ServerInfo);
+  rpc StopServer(StopServerRequest) returns (google.protobuf.Empty);
   rpc Ping(PingRequest) returns (google.protobuf.Empty);
   rpc CreateWorkspace(CreateWorkspaceRequest) returns (Workspace);
   rpc RenameWorkspace(RenameWorkspaceRequest) returns (Workspace);
@@ -54,6 +55,7 @@ service Tty7Service {
 
 message GetStateRequest {}
 message GetServerInfoRequest {}
+message StopServerRequest {}
 message PingRequest {}
 
 message CreateWorkspaceRequest {

@@ -52,7 +52,6 @@ struct FakeRemote {
     uname: String,
     put_error: Option<String>,
     daemon_running: Mutex<bool>,
-    running_exe: Mutex<Option<String>>,
     startup_error: Option<String>,
     /// The stop command comes back as a failure and the daemon keeps serving —
     /// a login shell that could not read the script, which is the shape the
@@ -77,7 +76,6 @@ impl FakeRemote {
             uname: "Linux x86_64\n".to_string(),
             put_error: None,
             daemon_running: Mutex::new(false),
-            running_exe: Mutex::new(None),
             startup_error: None,
             stop_fails: false,
         }
@@ -112,17 +110,20 @@ impl FakeRemote {
         );
     }
 
-    fn serving(self, exe: &str) -> Self {
+    fn serving(self) -> Self {
         *self.daemon_running.lock().unwrap() = true;
         self.files.lock().unwrap().insert(
             format!("{HOME}/{}/runtime.json", tty7_common::paths::CONFIG_SUBDIR),
             FakeFile {
-                bytes: Vec::new(),
+                bytes: br#"{
+                    "port": 12345,
+                    "token": "00000000-0000-4000-8000-000000000001"
+                }"#
+                .to_vec(),
                 mode: 0o600,
                 is_dir: false,
             },
         );
-        *self.running_exe.lock().unwrap() = Some(exe.to_string());
         self
     }
 
@@ -159,10 +160,6 @@ impl RemoteOps for FakeRemote {
         if cmd == "uname -sm" {
             return ok(&self.uname);
         }
-        if cmd == under_sh(&running_exe_command(42)) {
-            let exe = self.running_exe.lock().unwrap().clone().unwrap_or_default();
-            return ok(&exe);
-        }
         if cmd.contains("--stop") {
             if self.stop_fails {
                 return Ok(ExecOutput {
@@ -172,11 +169,10 @@ impl RemoteOps for FakeRemote {
                 });
             }
             *self.daemon_running.lock().unwrap() = false;
-            *self.running_exe.lock().unwrap() = None;
             return ok("");
         }
         if cmd.contains("runtime.json") {
-            return ok(r#"{"pid":42,"port":12345,"token":"00000000-0000-4000-8000-000000000001"}"#);
+            return ok(r#"{"port":12345,"token":"00000000-0000-4000-8000-000000000001"}"#);
         }
         if cmd.contains("--daemon") {
             self.journal.lock().unwrap().push(Journal::Launch);
@@ -188,7 +184,6 @@ impl RemoteOps for FakeRemote {
                 });
             }
             *self.daemon_running.lock().unwrap() = true;
-            *self.running_exe.lock().unwrap() = Some(BINARY.to_string());
             return ok("");
         }
         Err(format!("the fake remote does not know `{cmd}`"))
@@ -850,7 +845,7 @@ fn a_failed_launch_reports_the_server_error() {
 
 #[test]
 fn restart_replaces_the_running_daemon() {
-    let remote = FakeRemote::new().with_previous_install().serving(BINARY);
+    let remote = FakeRemote::new().with_previous_install().serving();
     remote.preinstall(BINARY, 0o755);
     let release = FakeRelease::new();
     let user = FakeUser::declining();
@@ -866,98 +861,49 @@ fn restart_replaces_the_running_daemon() {
     .expect("restart must succeed");
 
     let journal = remote.journal();
-    let killed = journal
+    let stop = journal
         .iter()
         .position(
             |j| matches!(j, Journal::Exec(c) if *c == format!("{} --stop", quote_literal(BINARY, Quoting::PosixOrFish))),
         )
         .expect("the old daemon is asked to stop");
     let launched = journal.iter().position(|j| *j == Journal::Launch).unwrap();
-    assert!(killed < launched, "stop before start — one socket, not two");
+    assert!(stop < launched, "stop before start — one socket, not two");
     assert!(*remote.daemon_running.lock().unwrap());
 }
 
 #[test]
-fn a_restart_with_nothing_to_start_leaves_the_running_daemon_alone() {
-    // A server is running elsewhere, but the deployment path has no executable.
-    // Restart must leave those sessions running.
-    let old = "/opt/tty7/tty7-server".to_string();
-    let remote = FakeRemote::new().serving(&old);
-    remote.preinstall(&old, 0o755);
+fn restart_refuses_without_the_managed_server_binary() {
+    let remote = FakeRemote::new();
     let release = FakeRelease::new();
     let user = FakeUser::declining();
 
-    let refused = Installer::with_source(
+    let error = Installer::with_source(
         &remote,
         &ReleaseDownload { fetch: &release },
         &user,
-        "me@behind-box:22",
+        "me@missing-box:22",
     )
     .with_version(VERSION)
     .restart_daemon()
-    .expect_err("there is no matching server to restart into");
+    .expect_err("restart needs the installed server binary");
 
     assert!(
-        matches!(&refused, InstallError::NoServerToRestart { path, .. } if path == BINARY),
-        "{refused:?}"
+        matches!(&error, InstallError::NoServerToRestart { path, .. } if path == BINARY),
+        "{error:?}"
     );
+    assert!(!*remote.daemon_running.lock().unwrap());
     assert!(
-        !remote.journal().iter().any(
-            |j| matches!(j, Journal::Exec(c) if *c == format!("{} --stop", quote_literal(BINARY, Quoting::PosixOrFish)))
-        ),
-        "nothing was stopped: {:?}",
-        remote.journal()
+        !remote
+            .journal()
+            .iter()
+            .any(|entry| matches!(entry, Journal::Exec(command) if command.contains("--stop")))
     );
-    assert!(
-        *remote.daemon_running.lock().unwrap(),
-        "the machine is still serving the build it was serving before"
-    );
-    assert_eq!(
-        remote.running_exe.lock().unwrap().as_deref(),
-        Some(old.as_str())
-    );
-}
-
-#[test]
-fn replacing_installs_the_matching_server_and_then_restarts_into_it() {
-    let old = "/opt/tty7/tty7-server".to_string();
-    let remote = FakeRemote::new().serving(&old);
-    remote.preinstall(&old, 0o755);
-    let release = FakeRelease::new();
-    let user = FakeUser::approving();
-
-    Installer::with_source(
-        &remote,
-        &ReleaseDownload { fetch: &release },
-        &user,
-        "me@behind-box:22",
-    )
-    .with_version(VERSION)
-    .deploy()
-    .expect("replace installs what restart could not find");
-
-    assert!(remote.file(BINARY).is_some(), "the matching server landed");
-    let journal = remote.journal();
-    let killed = journal
-        .iter()
-        .position(
-            |j| matches!(j, Journal::Exec(c) if *c == format!("{} --stop", quote_literal(&old, Quoting::PosixOrFish))),
-        )
-        .expect("the old daemon is asked to stop");
-    let written = journal
-        .iter()
-        .position(|j| matches!(j, Journal::Rename { to, .. } if to == BINARY))
-        .expect("the new server is put in place");
-    assert!(
-        killed < written,
-        "stop before replacing the executable: {journal:?}"
-    );
-    assert!(*remote.daemon_running.lock().unwrap());
 }
 
 /// An installed server whose bytes differ from the selected update.
 fn installed_old_binary() -> FakeRemote {
-    let remote = FakeRemote::new().with_previous_install().serving(BINARY);
+    let remote = FakeRemote::new().with_previous_install().serving();
     remote
         .files
         .lock()
@@ -1004,7 +950,7 @@ fn manual_deployment_replaces_the_installed_binary_and_restarts() {
             .any(|j| matches!(j, Journal::Put { path, .. } if path == BINARY)),
         "never written in place over the file the running server was started from: {journal:?}"
     );
-    let killed = journal
+    let stop = journal
         .iter()
         .position(
             |j| matches!(j, Journal::Exec(c) if *c == format!("{} --stop", quote_literal(BINARY, Quoting::PosixOrFish))),
@@ -1015,7 +961,7 @@ fn manual_deployment_replaces_the_installed_binary_and_restarts() {
         .rposition(|j| *j == Journal::Launch)
         .expect("and the new one started");
     assert!(
-        killed < written && written < launched,
+        stop < written && written < launched,
         "stop, then install, then start: {journal:?}"
     );
     assert!(*remote.daemon_running.lock().unwrap());
@@ -1046,16 +992,13 @@ fn remote_paths_are_shell_quoted() {
     );
 }
 
-/// A stop that never reached the far end has to say so. It used to be
-/// discarded outright, so the only thing anyone saw was the wait timing out —
-/// which reads as "the daemon refused to die" when the truth was that the
-/// command asking it to had fallen over before the `kill`.
+/// A failed stop command must report its remote error and leave the server running.
 #[test]
-fn a_stop_that_failed_is_named_in_the_timeout() {
+fn a_stop_failure_is_reported_and_leaves_the_server_running() {
     let remote = FakeRemote::new()
         .with_previous_install()
         .refusing_to_stop()
-        .serving(BINARY);
+        .serving();
     remote.preinstall(BINARY, 0o755);
     let release = FakeRelease::new();
     let user = FakeUser::declining();

@@ -118,20 +118,6 @@ pub(crate) fn parse_probe(stdout: &str) -> Option<String> {
     })
 }
 
-/// The image of the tty7 daemon this account is running, native-spelled, or
-/// nothing.
-///
-/// Only this account's: an administrator can see every user's
-/// processes, and another user's daemon is not the one this client talks to.
-pub(crate) fn running_exe_command(pid: u32) -> String {
-    powershell(
-        "running-exe",
-        &format!(
-            "try {{ $process = Get-CimInstance Win32_Process -Filter \"ProcessId={pid}\"; if ($process.CommandLine -like '*--daemon*' -and (Invoke-CimMethod -InputObject $process -MethodName GetOwner).User -eq $env:USERNAME) {{ [Console]::Out.Write($process.ExecutablePath) }} }} catch {{}}\nexit 0\n"
-        ),
-    )
-}
-
 pub(crate) fn stop_command(binary: &str) -> String {
     powershell(
         "stop",
@@ -169,7 +155,6 @@ mod tests {
         for cmd in [
             probe_command(),
             launch_command(BINARY),
-            running_exe_command(42),
             stop_command(BINARY),
         ] {
             let (_, b64) = cmd.rsplit_once(' ').unwrap();

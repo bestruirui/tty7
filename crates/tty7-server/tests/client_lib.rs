@@ -69,13 +69,18 @@ impl Server {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        assert!(
-            self.child
-                .try_wait()
-                .unwrap()
-                .expect("--stop must return after the server exits")
-                .success()
-        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                assert!(status.success());
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the server did not exit after releasing its lock"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     fn restart(&mut self) {

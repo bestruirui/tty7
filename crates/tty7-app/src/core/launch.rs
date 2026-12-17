@@ -81,9 +81,13 @@ pub async fn stop() -> anyhow::Result<()> {
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
+    clear_local_server_state();
+    Ok(())
+}
+
+fn clear_local_server_state() {
     remember_local_version(None);
     *MISMATCHED_DAEMON.lock().unwrap() = None;
-    Ok(())
 }
 
 pub fn gui_instance(

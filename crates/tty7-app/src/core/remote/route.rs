@@ -99,7 +99,7 @@ pub async fn connect(
         let proxy = manual_proxy.map(str::to_owned);
         let ((port, token), binary, started) = tokio::task::spawn_blocking(move || {
             let home = install_ssh.home_dir().map_err(io::Error::other)?;
-            let mut paths =
+            let paths =
                 super::asset::remote_paths_on(super::RemotePlatform::of_sftp_home(&home), &home);
             let mut endpoint = if action == RouteAction::Forward && !start_server {
                 super::server_endpoint(&install_ssh, &home)?
@@ -107,7 +107,7 @@ pub async fn connect(
                 None
             };
             let started = endpoint.is_none();
-            if started {
+            let binary = if started {
                 let fetch = super::download::HttpsFetcher::new(proxy.as_deref())
                     .map_err(io::Error::other)?;
                 let confirm = super::install_confirm();
@@ -119,10 +119,17 @@ pub async fn connect(
                     install_ssh.key.as_str(),
                 );
                 match action {
-                    RouteAction::Forward => installer.start_daemon(&paths)?,
-                    RouteAction::RestartServer => paths = installer.restart_daemon()?,
-                    RouteAction::UpdateServer => paths = installer.deploy()?,
+                    RouteAction::Forward => {
+                        installer.start_daemon(&paths)?;
+                        paths.binary
+                    }
+                    RouteAction::RestartServer => installer.restart_daemon()?.binary,
+                    RouteAction::UpdateServer => installer.deploy()?.binary,
                 }
+            } else {
+                paths.binary
+            };
+            if started {
                 endpoint = super::server_endpoint(&install_ssh, &home)?;
             }
             let endpoint = endpoint.ok_or_else(|| {
@@ -131,7 +138,7 @@ pub async fn connect(
                     "server is not listening after startup",
                 )
             })?;
-            Ok::<_, io::Error>((endpoint, paths.binary, started))
+            Ok::<_, io::Error>((endpoint, binary, started))
         })
         .await
         .map_err(io::Error::other)??;

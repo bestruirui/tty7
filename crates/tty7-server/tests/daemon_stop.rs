@@ -1,9 +1,9 @@
 use std::process::Command;
-use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
 
 #[test]
-fn stop_waits_for_exit_and_removes_the_runtime_file() {
+fn stop_waits_for_lock_release_and_removes_the_runtime_file() {
     let home = tempfile::tempdir().unwrap();
+    tty7_common::paths::set_config_dir(home.path().join(tty7_common::paths::CONFIG_SUBDIR));
     let server = |arg: &str| {
         let output = Command::new(env!("CARGO_BIN_EXE_tty7-server"))
             .arg(arg)
@@ -26,28 +26,10 @@ fn stop_waits_for_exit_and_removes_the_runtime_file() {
         .unwrap()
         .unwrap();
     assert!(runtime.port.is_some());
-    let pid = Pid::from_u32(runtime.pid.expect("the daemon publishes its PID"));
-    let mut system = System::new().unwrap();
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::Some(&[pid]),
-        true,
-        ProcessRefreshKind::nothing().without_tasks(),
-    );
-    let started = system
-        .process(pid)
-        .expect("the daemon is running")
-        .start_time();
     server("--stop");
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::Some(&[pid]),
-        true,
-        ProcessRefreshKind::nothing().without_tasks(),
-    );
-    assert!(
-        !system.process(pid).is_some_and(|process| {
-            process.start_time() == started && process.status() != ProcessStatus::Zombie
-        }),
-        "--stop returned while the daemon was still running"
-    );
+    let tty7_common::singleton::Claim::Held(seat) = tty7_common::singleton::claim() else {
+        panic!("--stop returned while the daemon still held the server lock");
+    };
+    drop(seat);
     assert!(!path.try_exists().unwrap());
 }

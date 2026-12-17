@@ -169,8 +169,6 @@ fn resolve_symlinks(path: &std::path::Path) -> PathBuf {
 #[serde(default)]
 pub struct ServerRuntime {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub pid: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub port: Option<std::num::NonZeroU16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token: Option<uuid::Uuid>,
