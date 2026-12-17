@@ -77,13 +77,13 @@ pub async fn validate(config: &mut tty7_proto::v1::ServerSettings) -> Result<(),
         Ok(_) => {}
     }
     let colors = terminal.colors.get_or_insert_with(|| TerminalColors {
-        dark: true,
-        foreground: 0xececed,
-        background: 0x18181a,
-        cursor: 0x78a8f5,
+        dark: false,
+        foreground: 0x1c1c1e,
+        background: 0xfcfcfb,
+        cursor: 0x1f6bf0,
         ansi_palette: vec![
-            0x616161, 0xff8272, 0xb4fa72, 0xfefdc2, 0xa5d5fe, 0xff8ffd, 0xd0d1fe, 0xf1f1f1,
-            0x8e8e8e, 0xffc4bd, 0xd6fcb9, 0xfefdd5, 0xc1e3fe, 0xffb1fe, 0xe5e6fe, 0xfeffff,
+            0x24292e, 0xd1242f, 0x1a7f37, 0x9a6700, 0x0969da, 0x8250df, 0x1b7c83, 0x6e7781,
+            0x57606a, 0xcf222e, 0x1f883d, 0xbf8700, 0x218bff, 0xa475f9, 0x3192aa, 0x8c959f,
         ],
     });
     if colors.ansi_palette.len() != 16 {
