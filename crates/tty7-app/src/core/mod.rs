@@ -4,6 +4,7 @@ pub mod config;
 pub mod default_terminal;
 pub mod explorer_context_menu;
 pub mod keychain;
+pub mod notifications;
 pub mod rate_meter;
 pub mod remote;
 pub mod session;

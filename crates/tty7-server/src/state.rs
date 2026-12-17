@@ -6,7 +6,7 @@ use tokio::sync::{Mutex, broadcast};
 use tonic::Status;
 use tty7_proto::v1::{
     AgentKind, AutoGroupKey, Pane, PaneLayout, State, StateChange, StateChanges, Tab, Workspace,
-    WorkspaceGroups, auto_group_key, pane_layout, state_change,
+    WorkspaceGroups, auto_group_key, pane_layout, server_event, state_change,
 };
 
 use crate::saved::{SavedAgent, SavedPane, SavedState};
@@ -22,7 +22,7 @@ pub struct Data {
 
 pub struct Store {
     data: Mutex<Data>,
-    changes: broadcast::Sender<StateChanges>,
+    pub(crate) events: broadcast::Sender<server_event::Event>,
     directory: PathBuf,
     pub(crate) id: uuid::Uuid,
 }
@@ -43,7 +43,7 @@ impl Store {
                 workspaces_dirty,
                 folder_entries: HashMap::new(),
             }),
-            changes: broadcast::channel(1024).0,
+            events: broadcast::channel(1024).0,
             directory,
             id: settings.id,
         })
@@ -81,9 +81,10 @@ impl Store {
         Ok(device.name.clone().unwrap_or_default())
     }
 
-    pub async fn subscribe(&self) -> (State, broadcast::Receiver<StateChanges>) {
+    pub async fn subscribe(&self) -> (State, broadcast::Receiver<server_event::Event>) {
         let data = self.data.lock().await;
-        (data.state.clone(), self.changes.subscribe())
+        let events = self.events.subscribe();
+        (data.state.clone(), events)
     }
 
     pub async fn saved_pane(&self, id: &str) -> Option<SavedPane> {
@@ -131,7 +132,7 @@ impl Store {
             }
             *current = next;
             if !changes.changes.is_empty() {
-                let _ = store.changes.send(changes);
+                let _ = store.events.send(server_event::Event::Changes(changes));
             }
             Ok(result)
         })

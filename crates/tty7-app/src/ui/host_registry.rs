@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use gpui::{App, Global};
+use tty7_client::events::Update;
 
 pub use crate::core::server::HostId;
 pub type SharedHost = std::sync::Arc<crate::core::server::Host>;
@@ -21,21 +22,18 @@ impl HostRegistry {
         Self::get(cx, id).filter(|host| host.connected())
     }
 
-    pub fn insert(cx: &mut App, host: SharedHost) -> Option<SharedHost> {
+    pub fn insert(cx: &mut App, host: SharedHost) {
         let id = host.id;
-        let previous = cx
-            .default_global::<HostRegistry>()
-            .hosts
-            .insert(id, host.clone());
-        if previous
-            .as_ref()
-            .is_some_and(|previous| std::sync::Arc::ptr_eq(previous, &host))
+        let registry = cx.default_global::<HostRegistry>();
+        if let Some(current) = registry.hosts.get(&id)
+            && std::sync::Arc::ptr_eq(current, &host)
         {
-            return previous;
+            return;
         }
+        registry.hosts.insert(id, host.clone());
         let updates = host.updates.clone();
         if id.is_local() {
-            crate::ui::local_link::LocalLink::on_connected(cx, &host);
+            crate::core::launch::remember_local_version(host.info.version.clone());
         }
         let weak = std::sync::Arc::downgrade(&host);
         cx.spawn(async move |cx| {
@@ -50,12 +48,16 @@ impl HostRegistry {
                         return false;
                     }
                     match update {
-                        Ok(()) => crate::ui::tree_sync::on_state(cx, id, false),
+                        Ok(Update::State) => crate::ui::tree_sync::on_state(cx, id, false),
+                        Ok(Update::Notification(event)) => {
+                            crate::core::notifications::deliver(id, event, cx);
+                        }
                         Err(error) => {
                             log::warn!("server connection ended: {error}");
-                            Self::remove(cx, id);
                             if id.is_local() {
                                 crate::ui::local_link::LocalLink::invalidate(cx);
+                            } else {
+                                Self::remove(cx, id);
                             }
                             cx.refresh_windows();
                             return false;
@@ -70,11 +72,10 @@ impl HostRegistry {
         })
         .detach();
         crate::ui::tree_sync::on_state(cx, id, true);
-        previous
     }
 
-    pub fn remove(cx: &mut App, id: HostId) -> Option<SharedHost> {
-        cx.default_global::<HostRegistry>().hosts.remove(&id)
+    pub fn remove(cx: &mut App, id: HostId) {
+        cx.default_global::<HostRegistry>().hosts.remove(&id);
     }
 
     pub fn ids(cx: &mut App) -> Vec<HostId> {

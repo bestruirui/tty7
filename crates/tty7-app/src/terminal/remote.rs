@@ -127,8 +127,6 @@ pub struct RemoteTerminal {
     pub(crate) preferred_size: Option<rpc::TerminalSize>,
     pane: Arc<Mutex<rpc::Pane>>,
     prompt: Arc<Mutex<rpc::PromptState>>,
-    commands: Arc<Mutex<Vec<rpc::CommandResult>>>,
-    notes: Arc<Mutex<Vec<rpc::TerminalNotification>>>,
     clipboard: Arc<Mutex<VecDeque<rpc::ClipboardWrite>>>,
     pub(super) mobile_size_owner: Option<String>,
     input: tokio::sync::mpsc::UnboundedSender<rpc::TerminalInput>,
@@ -168,8 +166,6 @@ impl RemoteTerminal {
                     ..Default::default()
                 })),
                 prompt: Default::default(),
-                commands: Default::default(),
-                notes: Default::default(),
                 clipboard: Default::default(),
                 mobile_size_owner: None,
                 input,
@@ -230,8 +226,6 @@ impl RemoteTerminal {
         terminal.set_callbacks(OutputCallbacks(notifier.clone(), render_state.clone()))?;
         let term = Arc::new(TerminalMutex::new(terminal));
         let prompt = Arc::new(Mutex::new(rpc::PromptState::default()));
-        let commands = Arc::new(Mutex::new(Vec::new()));
-        let notes = Arc::new(Mutex::new(Vec::new()));
         let clipboard = Arc::new(Mutex::new(VecDeque::new()));
         let closed = Arc::new(AtomicBool::new(false));
         let child_exited = Arc::new(AtomicBool::new(false));
@@ -246,8 +240,6 @@ impl RemoteTerminal {
             let (
                 term,
                 prompt,
-                commands,
-                notes,
                 clipboard,
                 closed,
                 child_exited,
@@ -258,8 +250,6 @@ impl RemoteTerminal {
             ) = (
                 term.clone(),
                 prompt.clone(),
-                commands.clone(),
-                notes.clone(),
                 clipboard.clone(),
                 closed.clone(),
                 child_exited.clone(),
@@ -346,12 +336,6 @@ impl RemoteTerminal {
                                 size.cell_h,
                             )?,
                             terminal_event::Event::Prompt(value) => *prompt.lock().unwrap() = value,
-                            terminal_event::Event::CommandFinished(value) => {
-                                commands.lock().unwrap().push(value)
-                            }
-                            terminal_event::Event::Notification(value) => {
-                                notes.lock().unwrap().push(value)
-                            }
                             terminal_event::Event::ClipboardWrite(value) => {
                                 clipboard.lock().unwrap().push_back(value)
                             }
@@ -365,7 +349,8 @@ impl RemoteTerminal {
                             terminal_event::Event::Error(error) => {
                                 log::warn!("terminal operation failed: {}", error.message)
                             }
-                            terminal_event::Event::ShellMark(_)
+                            terminal_event::Event::CommandFinished(_)
+                            | terminal_event::Event::ShellMark(_)
                             | terminal_event::Event::Created(_) => {}
                         }
                         Ok(())
@@ -398,8 +383,6 @@ impl RemoteTerminal {
             preferred_size,
             pane: Arc::new(Mutex::new(pane)),
             prompt,
-            commands,
-            notes,
             clipboard,
             mobile_size_owner: None,
             input,
@@ -520,12 +503,6 @@ impl RemoteTerminal {
     }
     pub fn busy(&self) -> Option<bool> {
         self.pane.lock().unwrap().busy
-    }
-    pub fn take_command_finished(&self) -> Vec<rpc::CommandResult> {
-        std::mem::take(&mut *self.commands.lock().unwrap())
-    }
-    pub fn take_osc_notes(&self) -> Vec<rpc::TerminalNotification> {
-        std::mem::take(&mut *self.notes.lock().unwrap())
     }
     pub fn pop_clipboard_write(&self) -> Option<rpc::ClipboardWrite> {
         self.clipboard.lock().unwrap().pop_front()

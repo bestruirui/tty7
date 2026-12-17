@@ -1,10 +1,13 @@
+use crate::core::server::HostId;
+use tty7_client::notifications::Templates;
+use tty7_client::v1::{AgentKind, PaneNotification};
 use uuid::Uuid;
 
 #[cfg(target_os = "windows")]
 const AUMID: &str = "com.github.tty7";
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
-pub(crate) fn init_notifications() {
+pub(crate) fn init() {
     #[cfg(target_os = "windows")]
     {
         if let Err(error) = register_windows_notifications() {
@@ -39,6 +42,9 @@ fn register_windows_notifications() -> std::io::Result<()> {
     // https://github.com/CommunityToolkit/WindowsCommunityToolkit/blob/main/Microsoft.Toolkit.Uwp.Notifications/Toasts/Compat/ToastNotificationManagerCompat.cs
     let key = format!(r"Software\Classes\AppUserModelId\{AUMID}");
     write_string(&key, Some("DisplayName"), OsStr::new("tty7"))?;
+    if let Some(path) = icon_path(None) {
+        write_string(&key, Some("IconUri"), path.as_os_str())?;
+    }
     write_string(&key, Some("CustomActivator"), OsStr::new(&clsid))
 }
 
@@ -71,18 +77,71 @@ fn write_string(subkey: &str, name: Option<&str>, value: &std::ffi::OsStr) -> st
     }
 }
 
-/// Show a desktop notification whose click reveals the terminal pane.
-pub(crate) fn notify_desktop_for_pane(title: Option<&str>, body: &str, pane_id: Uuid) {
-    let summary = sanitize_notification_text(title.unwrap_or("tty7"), NOTIFY_TITLE_MAX);
-    let body = sanitize_notification_text(body, NOTIFY_BODY_MAX);
+fn icon_path(agent: Option<AgentKind>) -> Option<std::path::PathBuf> {
+    use crate::ui::agent_display::{AgentDisplay, rasterize_agent_svg};
+    let agent = agent.filter(|kind| kind.icon_path() != "icons/bot.svg");
+    let dir = tty7_common::paths::config_path("notification-icons")?;
+    let name = agent.map_or("tty7", |kind| kind.slug());
+    let path = dir.join(format!("{name}.png"));
+    if !path.is_file() {
+        std::fs::create_dir_all(&dir).ok()?;
+        if let Some(kind) = agent {
+            let icon = rasterize_agent_svg(kind, 128, 0x787880)?;
+            std::fs::write(&path, icon.encode_png().ok()?).ok()?;
+        } else {
+            std::fs::write(&path, include_bytes!("../../../../assets/logo@256.png")).ok()?;
+        }
+    }
+    Some(path)
+}
+
+pub(crate) fn deliver(host: HostId, event: PaneNotification, cx: &mut gpui::App) {
+    use crate::core::config::{Config, NotifyMode};
+    use crate::ui::i18n::{L10nKey, t};
+    use crate::ui::windows::WindowRegistry;
+    use tty7_client::v1::pane_notification::Content;
+
+    let cfg = cx.global::<Config>();
+    let mode = if event.agent.is_some()
+        || matches!(
+            &event.content,
+            Some(Content::AgentWaiting(_) | Content::AgentFinished(_))
+        ) {
+        cfg.notify_on_agent
+    } else {
+        cfg.notify_on_command_finish
+    };
+    let Ok(pane_id) = event.pane_id.parse::<Uuid>() else {
+        return;
+    };
+    if mode == NotifyMode::Never
+        || (mode == NotifyMode::Unfocused
+            && WindowRegistry::focused_terminal(cx) == Some((host, pane_id)))
+    {
+        return;
+    }
+
+    let templates = Templates {
+        waiting: t(L10nKey::NotifyAgentWaiting),
+        turn_finished: t(L10nKey::NotifyTurnFinished),
+        agent_finished: t(L10nKey::NotifyAgentFinished),
+        command_finished: t(L10nKey::NotifyCommandFinished),
+        named_command_finished: t(L10nKey::NotifyCommandFinishedWithCommand),
+    };
+    let Some(note) = templates.render(event) else {
+        return;
+    };
+    let icon = icon_path(note.agent).or_else(|| icon_path(None));
+    let summary = note.title;
+    let body = note.body;
 
     #[cfg(target_os = "macos")]
-    macos_notify::deliver(summary, body, pane_id);
+    macos_notify::deliver(summary, body, notification_identifier(host, pane_id), icon);
 
     #[cfg(target_os = "windows")]
     if let Some(tx) = toast_thread()
         && tx
-            .send((summary, body, notification_identifier(pane_id)))
+            .send((summary, body, notification_identifier(host, pane_id), icon))
             .is_err()
     {
         log::warn!("Windows notification thread stopped");
@@ -95,6 +154,11 @@ pub(crate) fn notify_desktop_for_pane(title: Option<&str>, body: &str, pane_id: 
             match notify_rust::Notification::new()
                 .summary(&summary)
                 .body(&body)
+                .icon(
+                    icon.as_deref()
+                        .and_then(|path| path.to_str())
+                        .unwrap_or("tty7"),
+                )
                 .action("default", action_label)
                 .show_async()
                 .await
@@ -104,7 +168,7 @@ pub(crate) fn notify_desktop_for_pane(title: Option<&str>, body: &str, pane_id: 
                         .wait_for_action_async(|response| {
                             if matches!(response, notify_rust::NotificationResponse::Default) {
                                 crate::ui::tray::send_or_queue(
-                                    crate::ui::tray::TrayAction::RevealSession { pane_id },
+                                    crate::ui::tray::TrayAction::RevealSession { host, pane_id },
                                 );
                             }
                         })
@@ -116,49 +180,26 @@ pub(crate) fn notify_desktop_for_pane(title: Option<&str>, body: &str, pane_id: 
     }
 }
 
-/// Longest title / body we hand to a notification backend.
-///
-/// The text comes straight off the terminal (OSC 9/777 payloads, window
-/// titles, an agent's own status line), so it is attacker-shaped: arbitrarily
-/// long, and free to contain control bytes. Every backend truncates in its own
-/// ugly way, and on Windows a stray `ESC` makes the toast XML fail to parse and
-/// the whole notification disappear — so clamp both here, once, for all paths.
-const NOTIFY_TITLE_MAX: usize = 96;
-const NOTIFY_BODY_MAX: usize = 512;
-
-fn sanitize_notification_text(s: &str, max_chars: usize) -> String {
-    let mut out = String::new();
-    let mut taken = 0usize;
-    for ch in s.chars() {
-        // XML 1.0 allows exactly tab / LF / CR out of the control range.
-        if ch.is_control() && !matches!(ch, '\t' | '\n' | '\r') {
-            continue;
-        }
-        if taken == max_chars {
-            out.push('…');
-            break;
-        }
-        out.push(ch);
-        taken += 1;
-    }
-    out
-}
-
 /// The pane UUID survives view rebuilding and application restarts. The suffix
 /// keeps separate notifications for the same pane from replacing each other.
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
-fn notification_identifier(pane_id: Uuid) -> String {
+fn notification_identifier(host: HostId, pane_id: Uuid) -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    format!("tty7-pane:{pane_id}:{}:{seq}", std::process::id())
+    format!(
+        "tty7-pane:{pane_id}:{}:{}:{seq}",
+        host.0,
+        std::process::id()
+    )
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
-fn pane_id_in_identifier(identifier: &str) -> Option<Uuid> {
-    let rest = identifier.strip_prefix("tty7-pane:")?;
-    let (pane_id, _) = rest.split_once(':')?;
-    pane_id.parse().ok()
+fn target_in_identifier(identifier: &str) -> Option<(HostId, Uuid)> {
+    let mut parts = identifier.strip_prefix("tty7-pane:")?.split(':');
+    let pane = parts.next()?.parse().ok()?;
+    let host = HostId(parts.next()?.parse().ok()?);
+    Some((host, pane))
 }
 
 /// macOS notifications, straight to `NSUserNotificationCenter`.
@@ -207,6 +248,15 @@ mod macos_notify {
 
         // SAFETY: `NSUserNotificationCenterDelegate` has no safety requirements.
         unsafe impl NSUserNotificationCenterDelegate for Delegate {
+            #[unsafe(method(userNotificationCenter:shouldPresentNotification:))]
+            fn should_present(
+                &self,
+                _center: &NSUserNotificationCenter,
+                _notification: &NSUserNotification,
+            ) -> bool {
+                true
+            }
+
             /// Runs on the main thread, when the user clicks the banner or the
             /// entry in Notification Center. A channel push, then the clicked
             /// entry is dropped from the center — a one-way message, unlike the
@@ -217,11 +267,12 @@ mod macos_notify {
                 center: &NSUserNotificationCenter,
                 notification: &NSUserNotification,
             ) {
-                if let Some(pane_id) = notification
+                if let Some((host, pane_id)) = notification
                     .identifier()
-                    .and_then(|id| super::pane_id_in_identifier(&id.to_string()))
+                    .and_then(|id| super::target_in_identifier(&id.to_string()))
                 {
                     crate::ui::tray::send_or_queue(crate::ui::tray::TrayAction::RevealSession {
+                        host,
                         pane_id,
                     });
                 }
@@ -257,13 +308,25 @@ mod macos_notify {
     /// Hands the notification to the center and returns. `deliverNotification:`
     /// is an XPC message, so it goes out on a short-lived thread rather than
     /// from wherever the OSC sequence was parsed — never the UI thread.
-    pub(super) fn deliver(title: String, body: String, pane_id: uuid::Uuid) {
+    pub(super) fn deliver(
+        title: String,
+        body: String,
+        id: String,
+        icon: Option<std::path::PathBuf>,
+    ) {
+        use objc2_app_kit::NSImage;
         std::thread::spawn(move || {
             autoreleasepool(|_| {
                 let notification = NSUserNotification::new();
                 notification.setTitle(Some(&NSString::from_str(&title)));
+                if let Some(path) = icon.as_deref().and_then(|path| path.to_str())
+                    && let Some(image) =
+                        NSImage::initWithContentsOfFile(NSImage::alloc(), &NSString::from_str(path))
+                {
+                    // SAFETY: NSUserNotification retains the NSImage passed to setContentImage:.
+                    let _: () = unsafe { msg_send![&*notification, setContentImage: &*image] };
+                }
                 notification.setInformativeText(Some(&NSString::from_str(&body)));
-                let id = super::notification_identifier(pane_id);
                 notification.setIdentifier(Some(&NSString::from_str(&id)));
                 NSUserNotificationCenter::defaultUserNotificationCenter()
                     .deliverNotification(&notification);
@@ -273,7 +336,7 @@ mod macos_notify {
 }
 
 #[cfg(target_os = "windows")]
-type ToastRequest = (String, String, String);
+type ToastRequest = (String, String, String, Option<std::path::PathBuf>);
 
 #[cfg(target_os = "windows")]
 fn toast_thread() -> Option<&'static std::sync::mpsc::Sender<ToastRequest>> {
@@ -290,8 +353,9 @@ fn toast_thread() -> Option<&'static std::sync::mpsc::Sender<ToastRequest>> {
                     log::warn!("failed to initialize notification thread: {error}");
                     return;
                 }
-                while let Ok((title, body, launch)) = rx.recv() {
-                    if let Err(error) = show_windows_toast(&title, &body, &launch) {
+                while let Ok((title, body, launch, icon)) = rx.recv() {
+                    let url = icon.and_then(|path| url::Url::from_file_path(path).ok());
+                    if let Err(error) = show_windows_toast(&title, &body, launch, url.as_ref()) {
                         log::warn!("failed to show notification: {error}");
                     }
                 }
@@ -305,11 +369,18 @@ fn toast_thread() -> Option<&'static std::sync::mpsc::Sender<ToastRequest>> {
 
 /// Windows returns `launch` through the COM notification activation callback.
 #[cfg(any(target_os = "windows", test))]
-fn toast_xml(title: &str, body: &str, launch: &str) -> String {
+fn toast_xml(title: &str, body: &str, launch: &str, icon: Option<&url::Url>) -> String {
+    let image = icon.map_or_else(String::new, |url| {
+        format!(
+            r#"<image placement="appLogoOverride" src="{}"/>"#,
+            xml_escape(url.as_str())
+        )
+    });
     format!(
         r#"<toast launch="{}" activationType="foreground">
   <visual>
-    <binding template="ToastText02">
+    <binding template="ToastGeneric">
+      {image}
       <text id="1">{}</text>
       <text id="2">{}</text>
     </binding>
@@ -322,22 +393,43 @@ fn toast_xml(title: &str, body: &str, launch: &str) -> String {
 }
 
 #[cfg(target_os = "windows")]
-fn show_windows_toast(title: &str, body: &str, launch: &str) -> windows::core::Result<()> {
+fn show_windows_toast(
+    title: &str,
+    body: &str,
+    launch: String,
+    icon: Option<&url::Url>,
+) -> windows::core::Result<()> {
     use windows::Data::Xml::Dom::XmlDocument;
+    use windows::Foundation::TypedEventHandler;
     use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+    use windows::core::IInspectable;
 
     let doc = XmlDocument::new()?;
-    doc.LoadXml(&toast_xml(title, body, launch).into())?;
+    doc.LoadXml(&toast_xml(title, body, &launch, icon).into())?;
     let toast = ToastNotification::CreateToastNotification(&doc)?;
+    toast.Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(
+        move |_, _| {
+            toast_activated(&launch);
+            Ok(())
+        },
+    ))?;
     let notifier = ToastNotificationManager::CreateToastNotifierWithId(&AUMID.into())?;
     notifier.Show(&toast)
 }
 
 #[cfg(target_os = "windows")]
 pub(crate) fn toast_activated(launch: &str) {
-    if let Some(pane_id) = pane_id_in_identifier(launch) {
-        crate::ui::tray::send_or_queue(crate::ui::tray::TrayAction::RevealSession { pane_id });
+    // A banner click can reach both Activated and the COM activator, in either order.
+    static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+    let Some((host, pane_id)) = target_in_identifier(launch) else {
+        return;
+    };
+    let mut last = LAST.lock().unwrap();
+    if *last == launch {
+        return;
     }
+    launch.clone_into(&mut last);
+    crate::ui::tray::send_or_queue(crate::ui::tray::TrayAction::RevealSession { host, pane_id });
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -355,23 +447,26 @@ mod notification_tests {
 
     #[test]
     fn a_notification_identifier_carries_its_pane_back_out() {
-        let id = notification_identifier(Uuid::from_u128(42));
-        assert_eq!(pane_id_in_identifier(&id), Some(Uuid::from_u128(42)));
+        let id = notification_identifier(HostId(9), Uuid::from_u128(42));
+        assert_eq!(
+            target_in_identifier(&id),
+            Some((HostId(9), Uuid::from_u128(42)))
+        );
     }
 
     #[test]
     fn two_notifications_for_one_pane_do_not_replace_each_other() {
         // The center replaces a delivered notification whose identifier repeats.
         assert_ne!(
-            notification_identifier(Uuid::from_u128(7)),
-            notification_identifier(Uuid::from_u128(7))
+            notification_identifier(HostId(9), Uuid::from_u128(7)),
+            notification_identifier(HostId(9), Uuid::from_u128(7))
         );
     }
 
     #[test]
     fn a_foreign_identifier_reveals_nothing() {
         for id in ["", "tty7-pane:", "tty7-pane:invalid:0:0", "other:42:0:0"] {
-            assert_eq!(pane_id_in_identifier(id), None, "{id:?}");
+            assert_eq!(target_in_identifier(id), None, "{id:?}");
         }
     }
 
@@ -379,24 +474,11 @@ mod notification_tests {
     fn a_notification_from_another_process_keeps_its_pane() {
         let pane_id = Uuid::from_u128(42);
         let other_pid = std::process::id().wrapping_add(1);
-        let identifier = format!("tty7-pane:{pane_id}:{other_pid}:0");
-        assert_eq!(pane_id_in_identifier(&identifier), Some(pane_id));
-    }
-
-    #[test]
-    fn sanitizing_drops_control_bytes_but_keeps_line_breaks() {
-        let raw = "build \x1b[31mfailed\x07\nsee log\ttail";
+        let identifier = format!("tty7-pane:{pane_id}:9:{other_pid}:0");
         assert_eq!(
-            sanitize_notification_text(raw, NOTIFY_BODY_MAX),
-            "build [31mfailed\nsee log\ttail"
+            target_in_identifier(&identifier),
+            Some((HostId(9), pane_id))
         );
-    }
-
-    #[test]
-    fn sanitizing_clamps_by_chars_not_bytes() {
-        let out = sanitize_notification_text(&"账".repeat(200), 8);
-        assert_eq!(out, format!("{}…", "账".repeat(8)));
-        assert_eq!(sanitize_notification_text("short", 8), "short");
     }
 
     /// Pulls the `launch` attribute back out the way the shell would see it.
@@ -416,11 +498,12 @@ mod notification_tests {
         let xml = toast_xml(
             "title",
             "body",
-            &notification_identifier(Uuid::from_u128(42)),
+            &notification_identifier(HostId(9), Uuid::from_u128(42)),
+            None,
         );
         assert_eq!(
-            pane_id_in_identifier(&launch_attribute(&xml)),
-            Some(Uuid::from_u128(42))
+            target_in_identifier(&launch_attribute(&xml)),
+            Some((HostId(9), Uuid::from_u128(42)))
         );
     }
 
@@ -430,9 +513,9 @@ mod notification_tests {
     #[test]
     fn windows_parses_the_toast_and_keeps_its_launch_string() {
         use windows::Data::Xml::Dom::XmlDocument;
-        let id = notification_identifier(Uuid::from_u128(7));
+        let id = notification_identifier(HostId(9), Uuid::from_u128(7));
         let doc = XmlDocument::new().expect("XmlDocument");
-        doc.LoadXml(&toast_xml("a & <b>", "\"c\" 'd'", &id).into())
+        doc.LoadXml(&toast_xml("a & <b>", "\"c\" 'd'", &id, None).into())
             .expect("toast xml parses");
         let launch = doc
             .DocumentElement()

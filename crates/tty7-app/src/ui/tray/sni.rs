@@ -107,12 +107,7 @@ impl ksni::Tray for SniTray {
 
 fn translate(item: SpecItem) -> ksni::MenuItem<SniTray> {
     match item {
-        SpecItem::Item {
-            id,
-            label,
-            checked: None,
-            avatar,
-        } => ksni::menu::StandardItem {
+        SpecItem::Item { id, label, avatar } => ksni::menu::StandardItem {
             label,
             icon_data: avatar
                 .and_then(|(agent, status)| icon::agent_avatar(agent, status))
@@ -122,24 +117,6 @@ fn translate(item: SpecItem) -> ksni::MenuItem<SniTray> {
             ..Default::default()
         }
         .into(),
-        SpecItem::Item {
-            id,
-            label,
-            checked: Some(checked),
-            ..
-        } => ksni::menu::CheckmarkItem {
-            label,
-            checked,
-            activate: Box::new(move |tray: &mut SniTray| tray.send(&id)),
-            ..Default::default()
-        }
-        .into(),
         SpecItem::Separator => ksni::MenuItem::Separator,
-        SpecItem::Submenu { label, items } => ksni::menu::SubMenu {
-            label,
-            submenu: items.into_iter().map(translate).collect(),
-            ..Default::default()
-        }
-        .into(),
     }
 }

@@ -294,7 +294,7 @@ async fn grpc_creation_input_observation_and_group_changes_stay_consistent() {
         })
         .await
         .unwrap();
-    let mut subscription = tty7_client::state::Subscription::open(&mut client)
+    let mut subscription = tty7_client::events::Subscription::open(&mut client)
         .await
         .unwrap();
     let mut session = create(

@@ -1,6 +1,8 @@
 use std::time::Duration;
 
 use anyhow::Result;
+use tokio::sync::watch;
+use tty7_client::events::{Subscription, Update};
 use tty7_client::v1::*;
 pub use tty7_client::v1::{LinkState as LinkInfo, PairedHost as Host};
 use tty7_transport::iroh::{Address, Connection, Endpoint};
@@ -9,19 +11,47 @@ use tty7_transport::iroh::{Address, Connection, Endpoint};
 pub struct Session {
     connection: Connection,
     pub client: tty7_client::Client,
+    pub state: watch::Receiver<Result<State, String>>,
 }
 
 impl Session {
-    pub async fn connect(endpoint: &Endpoint, host: &Host) -> Result<Self> {
+    pub async fn connect(endpoint: &Endpoint, host: &Host, app: tauri::AppHandle) -> Result<Self> {
+        let host_id = host.id.clone().unwrap();
         let connection = endpoint
             .connect_grpc(&Address {
-                id: host.id.clone().unwrap(),
+                id: host_id.clone(),
                 relay: host.relay.clone(),
                 addrs: host.addrs.clone(),
             })
             .await?;
-        let (client, _) = tty7_client::Client::open(connection.clone(), None).await?;
-        Ok(Self { connection, client })
+        let (mut client, _) = tty7_client::Client::open(connection.clone(), None).await?;
+        let mut events = Subscription::open(&mut client).await?;
+        let (updates, state) = watch::channel(Ok(events.state.clone()));
+        tokio::spawn(async move {
+            loop {
+                let update = tokio::select! {
+                    _ = updates.closed() => return,
+                    update = events.next() => update,
+                };
+                match update {
+                    Ok(Update::State) => {
+                        let _ = updates.send_replace(Ok(events.state.clone()));
+                    }
+                    Ok(Update::Notification(event)) => {
+                        crate::notifications::notify(&app, &host_id, event);
+                    }
+                    Err(error) => {
+                        let _ = updates.send(Err(error.to_string()));
+                        return;
+                    }
+                }
+            }
+        });
+        Ok(Self {
+            connection,
+            client,
+            state,
+        })
     }
 
     pub fn link(&self) -> LinkInfo {
@@ -38,7 +68,7 @@ impl Session {
     }
 
     pub fn is_closed(&self) -> bool {
-        self.connection.close_reason().is_some()
+        self.connection.close_reason().is_some() || self.state.has_changed().is_err()
     }
     pub fn close(&self) {
         self.connection.close(0u32.into(), b"closed");

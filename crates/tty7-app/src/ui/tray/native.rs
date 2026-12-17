@@ -1,8 +1,6 @@
 use super::{SpecItem, TrayAction, TraySnapshot, action_from_id, icon};
 use gpui::AsyncApp;
-use tray_icon::menu::{
-    CheckMenuItem, IconMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
-};
+use tray_icon::menu::{IconMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 pub(super) struct Backend {
@@ -91,19 +89,6 @@ fn append(menu: &Menu, item: &SpecItem) {
     let appended = match item {
         SpecItem::Item { .. } => menu.append(leaf_item(item).as_ref()),
         SpecItem::Separator => menu.append(&PredefinedMenuItem::separator()),
-        SpecItem::Submenu { label, items } => {
-            let sub = Submenu::new(label, true);
-            for child in items {
-                let child: Box<dyn IsMenuItem> = match child {
-                    SpecItem::Item { .. } => leaf_item(child),
-                    _ => Box::new(PredefinedMenuItem::separator()),
-                };
-                if let Err(e) = sub.append(child.as_ref()) {
-                    log::warn!("tray submenu item failed to append: {e}");
-                }
-            }
-            menu.append(&sub)
-        }
     };
     if let Err(e) = appended {
         log::warn!("tray menu item failed to append: {e}");
@@ -111,24 +96,9 @@ fn append(menu: &Menu, item: &SpecItem) {
 }
 
 fn leaf_item(item: &SpecItem) -> Box<dyn IsMenuItem> {
-    let SpecItem::Item {
-        id,
-        label,
-        checked,
-        avatar,
-    } = item
-    else {
+    let SpecItem::Item { id, label, avatar } = item else {
         return Box::new(PredefinedMenuItem::separator());
     };
-    if let Some(checked) = checked {
-        return Box::new(CheckMenuItem::with_id(
-            id.clone(),
-            label,
-            true,
-            *checked,
-            None,
-        ));
-    }
     if let Some((agent, status)) = avatar {
         let rendered = icon::agent_avatar(*agent, *status).map(|pm| {
             let img = icon::to_rgba(&pm);

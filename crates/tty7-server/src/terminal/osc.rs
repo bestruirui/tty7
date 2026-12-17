@@ -68,7 +68,11 @@ impl Osc {
         events
     }
 
-    pub fn unknown(&mut self, payload: &[u8]) -> Vec<TerminalEvent> {
+    pub fn unknown(
+        &mut self,
+        payload: &[u8],
+        notifications: &mut Vec<TerminalNotification>,
+    ) -> Vec<TerminalEvent> {
         let params: Vec<_> = payload.split(|byte| *byte == b';').collect();
         let Some((&kind, values)) = params.split_first() else {
             return Vec::new();
@@ -108,9 +112,6 @@ impl Osc {
                 } else {
                     data
                 };
-                if id.is_empty() {
-                    self.notifications.remove(id);
-                }
                 let pending = self.notifications.entry(id.to_owned()).or_default();
                 let text = if part == "title" {
                     &mut pending.title
@@ -120,19 +121,7 @@ impl Osc {
                 text.get_or_insert_with(String::new)
                     .push_str(&String::from_utf8_lossy(&data));
                 if done {
-                    let mut notification = self.notifications.remove(id).unwrap();
-                    if notification.body.as_deref().is_none_or(str::is_empty) {
-                        notification.body = notification.title.take();
-                    }
-                    if notification
-                        .body
-                        .as_deref()
-                        .is_some_and(|body| !body.is_empty())
-                    {
-                        events.push(TerminalEvent {
-                            event: Some(terminal_event::Event::Notification(notification)),
-                        });
-                    }
+                    notifications.push(self.notifications.remove(id).unwrap());
                 }
             }
             _ => {}

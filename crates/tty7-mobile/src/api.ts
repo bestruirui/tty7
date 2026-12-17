@@ -9,7 +9,7 @@ export type LinkInfo = LinkState;
 
 export type { AgentState, Pane, Tab, PaneLayout, AutoGroupKey } from "./proto/model";
 export { AgentKind, AgentStatus } from "./proto/model";
-import type { StateEvent, TerminalEvent, TerminalOpen, TerminalCreated } from "./proto/service";
+import type { TerminalEvent, TerminalOpen, TerminalCreated } from "./proto/service";
 
 export type Workspace = Omit<model.Workspace, "groups"> & Required<Pick<model.Workspace, "tabIds">> & {
   groups: Omit<Required<model.WorkspaceGroups>, "pinned"> & {
@@ -27,50 +27,21 @@ export type TreeMsg =
 
 export type PaneEvent = TerminalEvent;
 
-function readWorkspace(workspace: model.Workspace): Workspace {
-  workspace.tabIds ??= [];
-  const groups = workspace.groups!;
-  groups.pinned ??= [];
-  for (const group of groups.pinned) group.collapsed ??= false;
-  groups.autoGrouping ??= false;
-  groups.autoCollapsed ??= [];
-  groups.ungroupedCollapsed ??= false;
-  return workspace as Workspace;
-}
-
-function applyState(previous: State | undefined, event: StateEvent): State {
-  if (event.snapshot) {
-    const state = event.snapshot;
-    state.workspaces ??= [];
-    for (const workspace of state.workspaces) readWorkspace(workspace);
-    state.tabs ??= [];
-    state.panes ??= [];
-    state.revision ??= "0";
-    return state as State;
+function readState(state: model.State): State {
+  state.workspaces ??= [];
+  for (const workspace of state.workspaces) {
+    workspace.tabIds ??= [];
+    const groups = workspace.groups!;
+    groups.pinned ??= [];
+    for (const group of groups.pinned) group.collapsed ??= false;
+    groups.autoGrouping ??= false;
+    groups.autoCollapsed ??= [];
+    groups.ungroupedCollapsed ??= false;
   }
-  const state = previous!;
-  for (const change of event.changes!.changes ?? []) {
-    if (change.workspace) {
-      const list = state.workspaces;
-      const at = list.findIndex((item) => item.id === change.workspace!.id);
-      const workspace = readWorkspace(change.workspace);
-      if (at < 0) list.push(workspace); else list[at] = workspace;
-    } else if (change.tab) {
-      const list = state.tabs;
-      const at = list.findIndex((item) => item.id === change.tab!.id);
-      if (at < 0) list.push(change.tab); else list[at] = change.tab;
-    } else if (change.pane) {
-      const list = state.panes;
-      const at = list.findIndex((item) => item.id === change.pane!.id);
-      if (at < 0) list.push(change.pane); else list[at] = change.pane;
-    } else if (change.removedWorkspaceId) state.workspaces = state.workspaces.filter((item) => item.id !== change.removedWorkspaceId);
-    else if (change.removedTabId) state.tabs = state.tabs.filter((item) => item.id !== change.removedTabId);
-    else if (change.removedPaneId) state.panes = state.panes.filter((item) => item.id !== change.removedPaneId);
-    else if (change.settings) state.settings = change.settings;
-    else if (change.access) state.access = change.access;
-  }
-  state.revision = event.changes!.revision ?? "0";
-  return state;
+  state.tabs ??= [];
+  state.panes ??= [];
+  state.revision ??= "0";
+  return state as State;
 }
 
 export const hosts = () => invoke<Host[]>("hosts");
@@ -99,71 +70,17 @@ export const openedLink = () => invoke<string | null>("opened_link");
 /** Sends the app to the background, as Back from the first screen does. */
 export const toBackground = () => invoke<void>("to_background");
 
-const watches = new Map<string, {
-  ready: Promise<number>;
-  listeners: Map<number, (msg: TreeMsg) => void>;
-  state?: State;
-  link?: LinkInfo;
-}>();
-let nextWatch = 1;
-
-export async function watch(hostId: string, onMsg: (msg: TreeMsg) => void) {
-  let shared = watches.get(hostId);
-  const id = nextWatch++;
-  if (!shared) {
-    const channel = new Channel<{ type: "state"; event: StateEvent } | Exclude<TreeMsg, { type: "state" }>>();
-    shared = { ready: invoke<number>("watch", { hostId, onEvent: channel }), listeners: new Map() };
-    watches.set(hostId, shared);
-    const current = shared;
-    channel.onmessage = (msg) => {
-      if (watches.get(hostId) !== current) return;
-      let update: TreeMsg;
-      if (msg.type === "state") {
-        current.state = applyState(current.state, msg.event);
-        update = { type: "state", state: current.state };
-      } else {
-        if (msg.type === "link") current.link = msg.link;
-        else watches.delete(hostId);
-        update = msg;
-      }
-      for (const listener of current.listeners.values()) listener(update);
-    };
-    shared.ready = shared.ready.catch((error) => {
-      if (watches.get(hostId) === current) watches.delete(hostId);
-      throw error;
-    });
-  }
-  shared.listeners.set(id, onMsg);
-  if (shared.state) onMsg({ type: "state", state: shared.state });
-  if (shared.link) onMsg({ type: "link", link: shared.link });
-  await shared.ready;
-  return id;
+export function watch(hostId: string, onMsg: (msg: TreeMsg) => void) {
+  const onEvent = new Channel<{ type: "state"; state: model.State } | Exclude<TreeMsg, { type: "state" }>>();
+  onEvent.onmessage = (msg) => {
+    onMsg(msg.type === "state" ? { type: "state", state: readState(msg.state) } : msg);
+  };
+  return invoke<number>("watch", { hostId, onEvent });
 }
 
-/** Release the page's listener; navigation in the same turn keeps the stream. */
-export async function unwatch(id: number) {
-  for (const [host, shared] of watches) {
-    if (!shared.listeners.delete(id)) continue;
-    await Promise.resolve();
-    if (shared.listeners.size || watches.get(host) !== shared) return;
-    watches.delete(host);
-    await invoke<void>("unwatch", { watch: await shared.ready });
-    return;
-  }
-}
+export const unwatch = (watch: number) => invoke<void>("unwatch", { watch });
 
-/** Whether the connection to a machine still gets answers. A dead one is
- * dropped, so whatever opens next dials afresh. */
-export async function alive(hostId: string) {
-  const shared = watches.get(hostId);
-  const connected = await invoke<boolean>("alive", { hostId });
-  if (!connected && shared && watches.get(hostId) === shared) {
-    watches.delete(hostId);
-    for (const listener of shared.listeners.values()) listener({ type: "closed", message: null });
-    await invoke<void>("unwatch", { watch: await shared.ready });
-  }
-  return connected;
-}
+export const alive = (hostId: string) => invoke<boolean>("alive", { hostId });
 
 /** Keeps the connection up in the background while a screen holds one: `host`
  * names the machine, `null` lets go. Android only; iOS gets a short grace. */

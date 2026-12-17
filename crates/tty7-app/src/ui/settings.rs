@@ -16,7 +16,7 @@ use tty7_client::v1::CursorShape;
 use uuid::Uuid;
 
 use crate::core::config::{
-    BellMode, Config, ConfirmClose, MouseRightClick, MouseZoomModifier, NewTabPosition, NotifyMode,
+    BellMode, Config, ConfirmClose, MouseRightClick, MouseZoomModifier, NewTabPosition,
     UI_FONT_SIZE_DEFAULT, WindowBackdrop,
 };
 use crate::core::keychain::{
@@ -112,8 +112,6 @@ const STACK_ROW_BELOW: f32 = 500.;
 const SCROLLBACK_BUCKETS: [usize; 3] = [1_000, 10_000, 100_000];
 const SCROLLBACK_LABELS: [&str; 3] = ["1,000", "10,000", "100,000"];
 
-/// The notify-threshold presets. The last one is drawn in minutes, which is
-/// why these labels are written out rather than derived.
 const NOTIFY_THRESHOLD_BUCKETS: [u64; 4] = [5, 10, 30, 60];
 const NOTIFY_THRESHOLD_LABELS: [&str; 4] = ["5s", "10s", "30s", "1m"];
 
@@ -121,8 +119,7 @@ const NOTIFY_THRESHOLD_LABELS: [&str; 4] = ["5s", "10s", "30s", "1m"];
 /// for the trailing cell that names it.
 ///
 /// The match is exact on purpose. Matching a *range* is what made
-/// `max_scrollback_lines: 5000` light up "10,000" and `notify_threshold_secs: 20`
-/// light up "30s", with no digits anywhere on the row to correct the
+/// `max_scrollback_lines: 5000` light up "10,000", with no digits to correct the
 /// impression, and clicking the cell that was wrongly lit overwrote the real
 /// value with the bucket's (#550).
 fn preset_choice<T: Copy + PartialEq>(
@@ -218,6 +215,7 @@ pub(crate) enum SettingsSection {
     General,
     Appearance,
     Terminal,
+    Notifications,
     KeyboardMouse,
     Ssh,
     Mobile,
@@ -227,10 +225,11 @@ pub(crate) enum SettingsSection {
 }
 
 impl SettingsSection {
-    pub(crate) const ALL: [SettingsSection; 8] = [
+    pub(crate) const ALL: [SettingsSection; 9] = [
         SettingsSection::General,
         SettingsSection::Appearance,
         SettingsSection::Terminal,
+        SettingsSection::Notifications,
         SettingsSection::KeyboardMouse,
         SettingsSection::Ssh,
         SettingsSection::Mobile,
@@ -250,6 +249,7 @@ impl SettingsSection {
             Self::General => L10nKey::SettingsNavGeneral,
             Self::Appearance => L10nKey::SettingsNavAppearance,
             Self::Terminal => L10nKey::SettingsNavTerminal,
+            Self::Notifications => L10nKey::SettingsNotifications,
             Self::KeyboardMouse => L10nKey::SettingsNavInput,
             Self::Ssh => L10nKey::SettingsNavSsh,
             Self::Mobile => L10nKey::SettingsNavMobile,
@@ -264,6 +264,7 @@ impl SettingsSection {
             Self::General => gpui::assets::IconName::SlidersHorizontal,
             Self::Appearance => gpui::assets::IconName::Palette,
             Self::Terminal => gpui::assets::IconName::Terminal,
+            Self::Notifications => gpui::assets::IconName::Bell,
             Self::KeyboardMouse | Self::Keybindings => gpui::assets::IconName::Keyboard,
             Self::Ssh => gpui::assets::IconName::Globe,
             Self::Mobile => gpui::assets::IconName::Smartphone,
@@ -277,6 +278,7 @@ impl SettingsSection {
             SettingsSection::General => "settings:general",
             SettingsSection::Appearance => "settings:appearance",
             SettingsSection::Terminal => "settings:terminal",
+            SettingsSection::Notifications => "settings:notifications",
             SettingsSection::KeyboardMouse => "settings:keyboard-mouse",
             SettingsSection::Ssh => "settings:ssh",
             SettingsSection::Mobile => "settings:mobile",
@@ -718,6 +720,18 @@ settings_catalog! {
         modified: cfg.show_tray_icon != defaults.show_tray_icon,
         reset: app.update_config(cx, |cfg| cfg.show_tray_icon = defaults.show_tray_icon),
     }
+    #[cfg(windows)]
+    SettingsExplorerContextMenu => General, SettingsSearchExplorerContextMenuKeywords {
+        key: "explorer_context_menu",
+        description: SettingsExplorerContextMenuDesc,
+        modified: cfg.explorer_context_menu != defaults.explorer_context_menu,
+        #[cfg(windows)]
+        reset: app.update_explorer_context_menu(
+            defaults.explorer_context_menu,
+            window,
+            cx,
+        ),
+    }
     SettingsNewTabPosition => General, SettingsSearchNewTabPositionKeywords {
         key: "new_tab_position",
         description: SettingsNewTabPositionDesc,
@@ -736,17 +750,23 @@ settings_catalog! {
         modified: cfg.sidebar_auto_grouping != defaults.sidebar_auto_grouping,
         reset: app.update_config(cx, |cfg| cfg.sidebar_auto_grouping = defaults.sidebar_auto_grouping),
     }
-    SettingsNotifyOnCommandFinish => General, SettingsSearchNotifyOnCommandFinishKeywords {
+    SettingsNotifyOnAgent => Notifications, SettingsSearchNotifyOnAgentKeywords {
+        key: "notify_on_agent",
+        description: SettingsNotifyOnAgentDesc,
+        modified: cfg.notify_on_agent != defaults.notify_on_agent,
+        reset: app.update_config(cx, |cfg| cfg.notify_on_agent = defaults.notify_on_agent),
+    }
+    SettingsNotifyOnCommandFinish => Notifications, SettingsSearchNotifyOnCommandFinishKeywords {
         key: "notify_on_command_finish",
         description: SettingsNotifyOnCommandFinishDesc,
         modified: cfg.notify_on_command_finish != defaults.notify_on_command_finish,
         reset: app.update_config(cx, |cfg| cfg.notify_on_command_finish = defaults.notify_on_command_finish),
     }
-    SettingsNotifyThreshold => General, SettingsSearchNotifyThresholdKeywords {
+    SettingsNotifyThreshold => Notifications, SettingsSearchNotifyThresholdKeywords {
         key: "notify_threshold_secs",
         description: SettingsNotifyThresholdDesc,
-        modified: cfg.notify_threshold_secs != defaults.notify_threshold_secs,
-        reset: app.set_notify_threshold(defaults.notify_threshold_secs, cx),
+        modified: server.is_some_and(|config| config.notify_threshold_secs.unwrap() != 10),
+        reset: app.update_server_config(cx, |config| config.notify_threshold_secs = Some(10)),
     }
     SettingsSearchKeybindingsTitle => KeyboardMouse, SettingsSearchKeybindingsKeywords {
         key: "keybindings",
@@ -2455,7 +2475,7 @@ mod tests {
             );
             assert!(SettingsSection::ALL.contains(&entry.section));
         }
-        assert_eq!(SettingsSection::ALL.len(), 8);
+        assert_eq!(SettingsSection::ALL.len(), 9);
         assert!(!SettingsSection::ALL.contains(&SettingsSection::Keybindings));
     }
 
@@ -2516,13 +2536,13 @@ mod tests {
     #[test]
     fn modified_settings_compare_their_own_values_only() {
         let mut cfg = Config::default();
-        cfg.notify_threshold_secs += 1;
+        cfg.confirm_close = ConfirmClose::Always;
         let changed = settings_search_entries()
             .iter()
             .filter(|e| e.modified(&cfg, None))
             .map(|e| e.title)
             .collect::<Vec<_>>();
-        assert_eq!(changed, vec![L10nKey::SettingsNotifyThreshold]);
+        assert_eq!(changed, vec![L10nKey::SettingsConfirmClose]);
     }
 
     /// The title-bar switch is found under Appearance by its config key and by
@@ -2763,16 +2783,6 @@ mod tests {
             preset_choice(&SCROLLBACK_BUCKETS, 100_000, group_thousands).0,
             Some(2)
         );
-
-        // Same rule on the notify row, where 20s used to light up "30s".
-        let (sel, custom) = preset_choice(&NOTIFY_THRESHOLD_BUCKETS, 20, |secs| format!("{secs}s"));
-        assert_eq!(sel, None);
-        assert!(custom.is_some_and(|c| c.contains("20s")));
-        assert_eq!(
-            preset_choice(&NOTIFY_THRESHOLD_BUCKETS, 60, |secs| format!("{secs}s")).0,
-            Some(3),
-            "60s is the '1m' cell, not a custom value"
-        );
     }
 
     /// Each preset cell has to name the number clicking it writes, and the
@@ -2783,10 +2793,6 @@ mod tests {
         for (bucket, label) in SCROLLBACK_BUCKETS.iter().zip(SCROLLBACK_LABELS) {
             assert_eq!(group_thousands(*bucket), label);
         }
-        assert_eq!(
-            NOTIFY_THRESHOLD_BUCKETS.len(),
-            NOTIFY_THRESHOLD_LABELS.len()
-        );
         // Grouping starts at four digits and repeats every three.
         assert_eq!(group_thousands(0), "0");
         assert_eq!(group_thousands(999), "999");
@@ -2892,7 +2898,7 @@ mod tests {
             ("opacity", Appearance),
             ("blur", Appearance),
             ("grouping", General),
-            ("threshold", General),
+            ("threshold", Notifications),
             ("report mouse", KeyboardMouse),
             ("nushell", Terminal),
             ("bell", Terminal),
@@ -3226,7 +3232,7 @@ mod tests {
 #[cfg(test)]
 mod gpui_tests {
     use super::{SettingsSection, SshAuthMode, SshProfile};
-    use crate::core::config::{Config, MouseZoomModifier};
+    use crate::core::config::{Config, ConfirmClose, MouseZoomModifier};
     use crate::ui::app::Tty7App;
     use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext, px, size};
 
@@ -3617,7 +3623,7 @@ mod gpui_tests {
         app.update_in(&mut vcx, |app, window, cx| {
             app.open_settings_section(SettingsSection::General, window, cx);
             cx.global_mut::<Config>().quarantined = true;
-            app.set_notify_threshold(73, cx);
+            app.update_config(cx, |cfg| cfg.confirm_close = ConfirmClose::Always);
         });
         vcx.run_until_parked();
         let error = vcx
@@ -3630,7 +3636,7 @@ mod gpui_tests {
         app.update_in(&mut vcx, |app, _, cx| {
             cx.global_mut::<Config>().quarantined = false;
             app.persist_settings_config(cx);
-            assert_eq!(cx.global::<Config>().notify_threshold_secs, 73);
+            assert_eq!(cx.global::<Config>().confirm_close, ConfirmClose::Always);
         });
         vcx.run_until_parked();
         assert!(vcx.debug_bounds("settings-save-error").is_none());
@@ -3704,41 +3710,41 @@ mod gpui_tests {
         let (app, mut vcx) = harness(cx);
         app.update_in(&mut vcx, |app, window, cx| {
             app.open_settings_section(SettingsSection::General, window, cx);
-            app.set_notify_threshold(71, cx);
+            app.update_config(cx, |cfg| cfg.confirm_close = ConfirmClose::Never);
             app.update_config(cx, |cfg| {
                 cfg.copy_on_select = !Config::default().copy_on_select
             });
             let search = app.settings.as_ref().unwrap().search.clone();
-            search.update(cx, |s, cx| s.set_value("notify_threshold_secs", window, cx));
+            search.update(cx, |s, cx| s.set_value("confirm_close", window, cx));
             app.autoselect_settings_search(cx);
         });
         vcx.simulate_resize(size(px(720.), px(560.)));
         vcx.run_until_parked();
         let trigger = vcx
-            .debug_bounds("wt-notify-threshold-trigger")
-            .expect("the search result keeps the threshold control");
+            .debug_bounds("wt-confirm-close-trigger")
+            .expect("the search result keeps the close confirmation control");
         vcx.simulate_click(trigger.center(), Default::default());
         vcx.run_until_parked();
         let option = vcx
-            .debug_bounds("wt-notify-threshold-item-3")
-            .expect("the threshold menu offers one minute");
+            .debug_bounds("wt-confirm-close-item-2")
+            .expect("the confirmation menu offers Always");
         vcx.simulate_click(option.center(), Default::default());
         vcx.run_until_parked();
         assert_eq!(
-            vcx.update(|_, cx| cx.global::<Config>().notify_threshold_secs),
-            60,
-            "the search result control updates the threshold"
+            vcx.update(|_, cx| cx.global::<Config>().confirm_close),
+            ConfirmClose::Always,
+            "the search result control updates the confirmation mode"
         );
         let reset = vcx
-            .debug_bounds("reset-setting-SettingsNotifyThreshold")
+            .debug_bounds("reset-setting-SettingsConfirmClose")
             .expect("the changed search result offers reset");
         vcx.simulate_click(reset.center(), Default::default());
         vcx.run_until_parked();
         app.update_in(&mut vcx, |app, _, cx| {
             assert!(app.settings.as_ref().unwrap().search_active);
             assert_eq!(
-                cx.global::<Config>().notify_threshold_secs,
-                Config::default().notify_threshold_secs
+                cx.global::<Config>().confirm_close,
+                Config::default().confirm_close
             );
             assert_eq!(
                 cx.global::<Config>().copy_on_select,

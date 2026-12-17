@@ -741,7 +741,11 @@ impl Tty7App {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.activate(i, window, cx);
+                        if let Some(leaf) = this.tabs.get(i).and_then(|tab| tab.focus_target()) {
+                            this.reveal_terminal(leaf.pane_id(cx), window, cx);
+                        } else {
+                            this.activate(i, window, cx);
+                        }
                     }))
                     .child(self.tab_avatar(
                         ("sidebar-avatar", i),

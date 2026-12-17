@@ -3,9 +3,11 @@ title: "The tty7 command"
 description: "Driving the workbench from a script, a Makefile, or another agent."
 ---
 
-`tty7` is a thin, non-interactive client of the tty7 server. Every verb runs and
-exits; `--json` makes the output machine-readable. **The GUI does not have to be
-running** — the server is what owns the panes.
+`tty7` is a thin, non-interactive client of the tty7 server. Every server
+command runs and exits; `--json` makes the output machine-readable. **The GUI
+does not have to be running** — the server is what owns the panes. To open a
+local directory in the desktop app, run `tty7 <PATH>`; it starts the app if
+needed.
 
 It ships inside every installer and is put on PATH at launch, so it works from
 any terminal on the machine. [Installation →](/getting-started/installation#the-tty7-command)

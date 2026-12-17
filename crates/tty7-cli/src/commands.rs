@@ -21,7 +21,40 @@ pub enum Outcome {
 }
 
 pub async fn execute(cli: Cli, context: &Context) -> Result<Outcome> {
-    if matches!(cli.command, Some(Command::Server(ServerCmd::Logs))) {
+    let Some(command) = cli.command else {
+        use std::process::Stdio;
+
+        if cli.machine.is_some() {
+            bail!("opening a directory requires a local target");
+        }
+        let path = std::path::absolute(cli.path.unwrap())?;
+        if !path.is_dir() {
+            bail!("not a directory: {}", path.display());
+        }
+        let name = format!("tty7-app{}", std::env::consts::EXE_SUFFIX);
+        let bundled = std::env::current_exe()?.with_file_name(&name);
+        let executable = if bundled.is_file() {
+            bundled
+        } else {
+            name.into()
+        };
+        std::process::Command::new(executable)
+            .arg("--open-path")
+            .arg(&path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| anyhow::anyhow!("could not start tty7-app: {error}"))?;
+        return Ok(Outcome::Report(Report {
+            human: String::new(),
+            json: json!({"path": path, "launched": true}),
+        }));
+    };
+    if cli.path.is_some() {
+        bail!("a directory cannot be combined with a subcommand");
+    }
+    if matches!(command, Command::Server(ServerCmd::Logs)) {
         if cli.machine.is_some() {
             bail!("server logs are available on the local machine");
         }
@@ -35,7 +68,7 @@ pub async fn execute(cli: Cli, context: &Context) -> Result<Outcome> {
             json: json!({"path": path, "lines": lines}),
         }));
     }
-    if let Some(Command::Machine(command)) = &cli.command {
+    if let Command::Machine(command) = &command {
         return match command {
             MachineCmd::Ls => {
                 let routes = tty7_client::connection::forwarded_servers()?;
@@ -51,38 +84,7 @@ pub async fn execute(cli: Cli, context: &Context) -> Result<Outcome> {
             _ => bail!("manage SSH connections in the GUI"),
         };
     }
-    if cli.command.is_none() {
-        if cli.machine.is_some() {
-            bail!("GUI launch requires a local target");
-        }
-        if let Ok((mut client, _)) = crate::backend::connect(None).await {
-            if client
-                .rpc
-                .open_window(OpenWindowRequest {
-                    path: cli
-                        .path
-                        .as_ref()
-                        .map(|path| path.to_string_lossy().into_owned()),
-                    workspace_id: None,
-                })
-                .await?
-                .into_inner()
-                .delivered
-            {
-                return Ok(Outcome::Report(Report {
-                    human: String::new(),
-                    json: json!({"opened": true}),
-                }));
-            }
-        }
-        crate::gui::launch(cli.path.as_deref())?;
-        return Ok(Outcome::Report(Report {
-            human: String::new(),
-            json: json!({"opened": true}),
-        }));
-    }
     let (mut client, info) = crate::backend::connect(cli.machine.as_deref()).await?;
-    let command = cli.command.unwrap();
     match command {
         Command::Run(args) => {
             let workspace_id = if let Some(value) = args.ws.as_deref().or(context.ws.as_deref()) {
@@ -314,7 +316,7 @@ pub async fn execute(cli: Cli, context: &Context) -> Result<Outcome> {
         Command::Events => {
             let mut events = client
                 .rpc
-                .watch_state(WatchStateRequest {})
+                .watch_events(WatchEventsRequest {})
                 .await?
                 .into_inner();
             while let Some(event) = events.message().await? {
@@ -327,7 +329,7 @@ pub async fn execute(cli: Cli, context: &Context) -> Result<Outcome> {
         }
         Command::Wait(args) => {
             let id = address::pane(args.target.as_deref(), context)?;
-            let mut subscription = tty7_client::state::Subscription::open(&mut client).await?;
+            let mut subscription = tty7_client::events::Subscription::open(&mut client).await?;
             let baseline = subscription
                 .state
                 .panes
@@ -504,7 +506,7 @@ pub async fn execute(cli: Cli, context: &Context) -> Result<Outcome> {
                     json!({"removed": id})
                 }
                 Command::Ws(WsCmd::Stop { .. }) => bail!("workspace stop is not implemented"),
-                Command::New { path, open } => {
+                Command::New { path } => {
                     let workspace = client
                         .rpc
                         .create_workspace(CreateWorkspaceRequest { name: None })
@@ -527,15 +529,6 @@ pub async fn execute(cli: Cli, context: &Context) -> Result<Outcome> {
                         })
                         .await?
                         .into_inner();
-                    if open {
-                        client
-                            .rpc
-                            .open_window(OpenWindowRequest {
-                                path: None,
-                                workspace_id: workspace.id.clone(),
-                            })
-                            .await?;
-                    }
                     json!({"workspace": workspace, "tab": tab})
                 }
                 Command::Tab(TabCmd::Ls { ws }) => {

@@ -6,7 +6,6 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
-use tty7_client::connection as transport;
 use tty7_client::v1::{GetServerInfoRequest, ServerInfo};
 #[cfg(target_os = "linux")]
 use tty7_common::config;
@@ -36,7 +35,7 @@ pub fn remember_local_version(version: Option<String>) {
     *LOCAL_DAEMON_VERSION.lock().unwrap() = version;
 }
 
-async fn query_server() -> anyhow::Result<Option<tty7_client::Client>> {
+async fn query_server() -> anyhow::Result<Option<(tty7_client::Client, ServerInfo)>> {
     let (client, info) = tokio::time::timeout(Duration::from_secs(1), async {
         let mut client = tty7_client::Client::local().await?;
         let info = client
@@ -53,11 +52,10 @@ async fn query_server() -> anyhow::Result<Option<tty7_client::Client>> {
         return Ok(None);
     }
     *MISMATCHED_DAEMON.lock().unwrap() = None;
-    remember_local_version(info.version);
-    Ok(Some(client))
+    Ok(Some((client, info)))
 }
 
-pub async fn ensure_running() -> anyhow::Result<Option<tty7_client::Client>> {
+pub async fn ensure_running() -> anyhow::Result<Option<(tty7_client::Client, ServerInfo)>> {
     if let Ok(client) = query_server().await {
         return Ok(client);
     }
@@ -88,38 +86,95 @@ pub async fn stop() -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn recorded_daemon_is_dead() -> bool {
-    recorded_daemon_is_dead_with(transport::recorded_pid(), daemon_process_alive)
+pub fn gui_instance(
+    directory: &std::path::Path,
+    path: Option<&std::path::Path>,
+    relaunch_after_update: bool,
+) -> std::io::Result<Option<smol::channel::Receiver<Option<PathBuf>>>> {
+    use std::io::{Read, Write};
+    use std::net::Shutdown;
+    #[cfg(unix)]
+    use std::os::unix::net::{UnixListener, UnixStream};
+    #[cfg(windows)]
+    use uds_windows::{UnixListener, UnixStream};
+
+    let socket = directory.join("app.sock");
+    let timeout = Duration::from_secs(1);
+    let open_path = path.map(std::path::absolute).transpose()?;
+    let notify = |mut stream: UnixStream| -> std::io::Result<Option<u32>> {
+        stream.set_read_timeout(Some(timeout))?;
+        stream.set_write_timeout(Some(timeout))?;
+        serde_json::to_writer(&mut stream, &open_path).map_err(std::io::Error::other)?;
+        stream.shutdown(Shutdown::Write)?;
+        let mut pid = [0; 4];
+        Ok(stream
+            .read_exact(&mut pid)
+            .ok()
+            .map(|()| u32::from_ne_bytes(pid)))
+    };
+    if !relaunch_after_update && let Ok(stream) = UnixStream::connect(&socket) {
+        #[cfg(windows)]
+        if let Some(pid) = notify(stream).ok().flatten() {
+            allow_foreground(pid);
+            return Ok(None);
+        }
+        #[cfg(unix)]
+        let _ = notify(stream);
+        return Ok(None);
+    }
+
+    let listener = loop {
+        match UnixListener::bind(&socket) {
+            Ok(listener) => break listener,
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                if let Ok(stream) = UnixStream::connect(&socket) {
+                    if relaunch_after_update {
+                        std::thread::sleep(timeout / 10);
+                        continue;
+                    }
+                    #[cfg(windows)]
+                    if let Some(pid) = notify(stream).ok().flatten() {
+                        allow_foreground(pid);
+                    }
+                    #[cfg(unix)]
+                    let _ = notify(stream);
+                    return Ok(None);
+                }
+                match std::fs::remove_file(&socket) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    };
+    let (sender, requests) = smol::channel::unbounded();
+    std::thread::Builder::new()
+        .name("tty7-gui".into())
+        .spawn(move || {
+            for connection in listener.incoming() {
+                let Ok(mut stream) = connection else { break };
+                if stream.set_read_timeout(Some(timeout)).is_err() {
+                    continue;
+                }
+                if let Ok(path) =
+                    serde_json::from_reader::<_, Option<PathBuf>>((&stream).take(256 * 1024))
+                    && sender.try_send(path).is_ok()
+                {
+                    let _ = stream.write_all(&std::process::id().to_ne_bytes());
+                }
+            }
+        })?;
+    Ok(Some(requests))
 }
 
-/// The rule alone, so it can be tested without a runtime record on disk — pinning a
-/// config directory would mean an env var, and that is process-global state
-/// every other test running beside this one would inherit.
-///
-/// Note what a missing runtime record answers: **not dead**, because nothing here
-/// knows otherwise. Callers must not read that as "alive" — a refused connect
-/// is still the authority, and `ensure_running` keeps its own stale branch for
-/// exactly that.
-fn recorded_daemon_is_dead_with(recorded: Option<u32>, alive: impl Fn(u32) -> bool) -> bool {
-    let Some(pid) = recorded else {
-        return false;
-    };
-    pid > 4 && pid != std::process::id() && !alive(pid)
-}
-
-fn daemon_process_alive(pid: u32) -> bool {
-    let Ok(mut system) = sysinfo::System::new() else {
-        return true;
-    };
-    let pid = sysinfo::Pid::from_u32(pid);
-    system.refresh_processes_specifics(
-        sysinfo::ProcessesToUpdate::Some(&[pid]),
-        true,
-        sysinfo::ProcessRefreshKind::nothing().without_tasks(),
-    );
-    system
-        .process(pid)
-        .is_some_and(|p| p.status() != sysinfo::ProcessStatus::Zombie)
+#[cfg(windows)]
+fn allow_foreground(pid: u32) {
+    // SAFETY: this grants foreground activation to the process that owns app.sock.
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(pid);
+    }
 }
 
 pub fn server_executable() -> anyhow::Result<PathBuf> {
@@ -496,10 +551,9 @@ mod windows_spawn_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    #[cfg(unix)]
     #[test]
     fn supported_shell_detection_matches_shell_basenames_only() {
         assert!(is_supported_shell(Path::new("/opt/homebrew/bin/fish")));
@@ -511,35 +565,5 @@ mod tests {
             "/Applications/kitty.app/kitty"
         )));
         assert!(!is_supported_shell(Path::new("/usr/bin/omp")));
-    }
-
-    #[test]
-    fn a_missing_runtime_record_is_not_a_dead_daemon() {
-        let dead = |_| false;
-        let alive = |_| true;
-
-        // A server may hold its lock before publishing runtime information.
-        assert!(!recorded_daemon_is_dead_with(None, dead));
-
-        // A live recorded pid alone does not establish that the server died.
-        assert!(!recorded_daemon_is_dead_with(Some(4242), alive));
-
-        // Our own pid: an in-process daemon, so certainly not dead.
-        assert!(!recorded_daemon_is_dead_with(
-            Some(std::process::id()),
-            dead
-        ));
-
-        // Reserved low pids are never a daemon of ours; refuse to call them
-        // dead so nothing downstream reaps them.
-        for reserved in [0, 1, 4] {
-            assert!(
-                !recorded_daemon_is_dead_with(Some(reserved), dead),
-                "pid {reserved} must never be treated as our dead daemon"
-            );
-        }
-
-        // The one case that is evidence: a plausible pid that is gone.
-        assert!(recorded_daemon_is_dead_with(Some(4242), dead));
     }
 }

@@ -130,7 +130,7 @@ pub fn on_state(cx: &mut App, host_id: HostId, full: bool) {
             });
         });
     }
-    crate::ui::tray::retry_pending(cx);
+    crate::ui::tray::retry_pending(host_id, cx);
 }
 
 impl Tty7App {
@@ -226,11 +226,7 @@ impl Tty7App {
             }
         }
         if let Some(pane_id) = self.pending_pane {
-            self.handle_tray_action(
-                crate::ui::tray::TrayAction::RevealSession { pane_id },
-                window,
-                cx,
-            );
+            self.reveal_terminal(pane_id, window, cx);
         }
         cx.notify();
     }

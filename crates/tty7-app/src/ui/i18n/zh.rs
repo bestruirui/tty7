@@ -250,8 +250,8 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::ThemeDuplicateFailed => "无法复制主题",
         L10nKey::ThemeSaveFailed => "无法保存主题",
         L10nKey::OpenInFileManagerFailed => "无法打开 {path}",
-        L10nKey::ExplorerMenuOpenIn => "在 tty7 中打开",
-        L10nKey::ExplorerMenuOpenHere => "在此处打开 tty7",
+        L10nKey::ExplorerMenuOpenIn => "使用 tty7 打开",
+        L10nKey::ExplorerMenuOpenHere => "使用 tty7 在此处打开",
         L10nKey::SettingsDuplicateToEdit => "复制以编辑",
         L10nKey::SettingsHosts => "主机",
         L10nKey::SettingsNothingMatches => "没有匹配 {query} 的内容。",
@@ -389,6 +389,9 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsRestoreLastLayoutDesc => "启动时恢复上次的标签页、分屏和目录。",
         L10nKey::SettingsShowTrayIcon => "显示托盘图标",
         L10nKey::SettingsShowTrayIconDesc => "agent 等待输入时提醒，可跳到对应窗格。",
+        L10nKey::SettingsExplorerContextMenu => "文件资源管理器右键菜单",
+        L10nKey::SettingsExplorerContextMenuDesc => "在文件资源管理器中添加或移除 tty7 菜单项。",
+        L10nKey::SettingsExplorerContextMenuFailed => "无法更新文件资源管理器右键菜单。",
         L10nKey::SettingsTabs => "标签页",
         L10nKey::SettingsNewTabPosition => "新标签页位置",
         L10nKey::SettingsNewTabPositionDesc => "新打开的标签页插入的位置。",
@@ -401,16 +404,22 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::ConfirmCloseAlways => "总是",
         L10nKey::SettingsSidebarGrouping => "自动分组",
         L10nKey::SettingsSidebarGroupingDesc => "未固定的标签页按 git 仓库分组。",
-        L10nKey::SettingsNotifications => "通知",
-        L10nKey::SettingsNotifyOnCommandFinish => "命令完成时通知",
-        L10nKey::SettingsNotifyOnCommandFinishDesc => "较长的前台命令完成后发出桌面提醒。",
-        L10nKey::SettingsNotifyThreshold => "最短命令运行时间",
-        L10nKey::SettingsNotifyThresholdDesc => "仅在命令运行达到此时长后发送完成通知。",
         L10nKey::SettingsWindow => "启动与恢复",
-        L10nKey::NotifyModeNever => "从不",
-        L10nKey::NotifyModeUnfocused => "窗口未聚焦时",
-        L10nKey::NotifyModeAlways => "总是",
-        L10nKey::ProgramNotesDropped => "此窗格的其他通知未显示",
+        L10nKey::SettingsNotifications => "通知",
+        L10nKey::NotifyNever => "从不",
+        L10nKey::NotifyUnfocused => "未聚焦时",
+        L10nKey::NotifyAlways => "总是",
+        L10nKey::SettingsNotifyOnAgent => "Agent 通知",
+        L10nKey::SettingsNotifyOnAgentDesc => "Agent 等待输入或完成任务时，在本机显示系统通知。",
+        L10nKey::SettingsNotifyOnCommandFinish => "命令通知",
+        L10nKey::SettingsNotifyOnCommandFinishDesc => "命令运行结束时，在本机显示系统通知。",
+        L10nKey::SettingsNotifyThreshold => "最短命令运行时间",
+        L10nKey::SettingsNotifyThresholdDesc => {
+            "命令运行满此时长后结束，服务端才会向所有在线设备推送完成通知。"
+        }
+        L10nKey::SettingsSearchNotifyOnAgentKeywords => "Agent 智能体 等待 输入 完成 通知 提醒",
+        L10nKey::SettingsSearchNotifyOnCommandFinishKeywords => "命令 完成 通知 提醒",
+        L10nKey::SettingsSearchNotifyThresholdKeywords => "命令 时长 秒 阈值",
         L10nKey::SettingsStartupNormal => "普通",
         L10nKey::SettingsStartupMaximized => "最大化",
         L10nKey::SettingsStartupFullscreen => "全屏",
@@ -629,12 +638,6 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsSearchConfirmCloseKeywords => {
             "关闭前确认 关闭 标签页 窗格 询问 提示 运行中 空闲 总是 从不 confirm close tab pane ask prompt busy idle always never"
         }
-        L10nKey::SettingsSearchNotifyOnCommandFinishKeywords => {
-            "命令完成时通知 通知 提醒 命令 notify command finish notification alert desktop"
-        }
-        L10nKey::SettingsSearchNotifyThresholdKeywords => {
-            "通知阈值 通知 秒数 时长 命令 notify threshold notification duration seconds"
-        }
         L10nKey::SettingsSearchOpacityKeywords => {
             "不透明度 透明度 窗口 半透明 alpha opacity transparency translucent window"
         }
@@ -705,6 +708,9 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         }
         L10nKey::SettingsSearchShowTrayIconKeywords => {
             "显示托盘图标 托盘 菜单栏 状态 图标 show tray icon menu bar status"
+        }
+        L10nKey::SettingsSearchExplorerContextMenuKeywords => {
+            "资源管理器 文件管理器 右键菜单 文件夹 目录 explorer file manager context menu folder"
         }
         L10nKey::SettingsSearchSidebarGroupingKeywords => {
             "自动分组 标签页 分组 仓库 git ssh 主机 固定 未分组 侧栏 sidebar auto grouping tabs repo repository pinned pin host ungrouped"
@@ -1154,16 +1160,15 @@ pub fn translate_zh(key: L10nKey) -> Option<&'static str> {
         L10nKey::AppMenuRestartServer => "重启 tty7 server…",
         L10nKey::WindowUntitled => "未命名",
         L10nKey::TrayShowTty7 => "显示 tty7",
-        L10nKey::TrayNotifications => "通知",
         L10nKey::TrayAgentNeedsInput => "需要输入",
-        L10nKey::AgentStatusWorking => "运行中",
-        L10nKey::AgentStatusWaiting => "需要输入",
-        L10nKey::AgentStatusDone => "已完成",
         L10nKey::NotifyCommandFinished => "命令运行完成，用时 {secs} 秒",
         L10nKey::NotifyCommandFinishedWithCommand => "{command} 已完成，用时 {secs} 秒",
         L10nKey::NotifyAgentFinished => "已完成，用时 {secs} 秒",
         L10nKey::NotifyAgentWaiting => "等待你的输入",
         L10nKey::NotifyTurnFinished => "本轮已完成",
+        L10nKey::AgentStatusWorking => "运行中",
+        L10nKey::AgentStatusWaiting => "需要输入",
+        L10nKey::AgentStatusDone => "已完成",
         L10nKey::TabTooltipMore => "更多",
         L10nKey::TabTooltipShowSidebar => "显示侧栏",
         L10nKey::TabTooltipHideSidebar => "隐藏侧栏",

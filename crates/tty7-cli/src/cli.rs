@@ -4,6 +4,8 @@ use clap::{ArgGroup, Args, Parser, Subcommand};
 #[command(
     name = "tty7",
     version,
+    arg_required_else_help = true,
+    subcommand_negates_reqs = true,
     about = "A terminal workbench, from the command line",
     long_about = "One name, three artifacts: this CLI, the tty7 GUI (tty7-app), and\n\
                   tty7-server.\n\n\
@@ -37,7 +39,8 @@ pub struct Cli {
 
     #[arg(
         value_name = "PATH",
-        help = "Launch or activate the GUI, opening a new tab at PATH if given"
+        required = true,
+        help = "Open a local directory in tty7-app"
     )]
     pub path: Option<std::path::PathBuf>,
 
@@ -59,11 +62,6 @@ pub enum Command {
     New {
         #[arg(value_name = "PATH")]
         path: Option<String>,
-        #[arg(
-            long,
-            help = "Also open a window on it, if a GUI is running on this machine"
-        )]
-        open: bool,
     },
 
     #[command(about = "Split a pane (= tty7 pane split)")]
@@ -601,75 +599,57 @@ mod tests {
     }
 
     #[test]
-    fn bare_tty7_is_the_gui_launcher() {
-        let cli = parse(&["tty7"]);
-        assert!(cli.command.is_none(), "no subcommand means launch the GUI");
-        assert!(cli.path.is_none());
-    }
-
-    #[test]
-    fn a_path_that_is_not_a_verb_still_launches_the_gui() {
-        let cli = parse(&["tty7", "C:\\Users\\me\\proj"]);
-        assert!(cli.command.is_none());
-        assert_eq!(
-            cli.path.as_deref(),
-            Some(std::path::Path::new("C:\\Users\\me\\proj"))
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn a_gui_path_preserves_native_windows_arguments() {
-        use std::ffi::OsString;
-        use std::os::windows::ffi::OsStringExt as _;
-
-        let native_path =
-            OsString::from_wide(&[b'C' as u16, b':' as u16, b'\\' as u16, 0xD800, b'x' as u16]);
-        let cli = Cli::try_parse_from([OsString::from("tty7"), native_path.clone()])
-            .expect("PathBuf arguments accept native Windows strings");
-
-        assert_eq!(cli.path, Some(std::path::PathBuf::from(native_path)));
+    fn a_path_opens_the_app_without_a_subcommand() {
+        for path in [".", "some folder", r"C:\projects\tty7"] {
+            let cli = parse(&["tty7", path]);
+            assert!(cli.command.is_none());
+            assert_eq!(cli.path.as_deref(), Some(std::path::Path::new(path)));
+        }
+        assert!(Cli::try_parse_from(["tty7"]).is_err());
     }
 
     #[test]
     fn every_top_level_verb_parses() {
-        assert!(matches!(parse(&["tty7", "ls"]).command, Some(Command::Ls)));
         assert!(matches!(
-            parse(&["tty7", "new"]).command,
-            Some(Command::New { path: None, .. })
+            parse(&["tty7", "ls"]).command.unwrap(),
+            Command::Ls
         ));
         assert!(matches!(
-            parse(&["tty7", "new", "C:\\proj"]).command,
-            Some(Command::New { path: Some(p), .. }) if p == "C:\\proj"
+            parse(&["tty7", "new"]).command.unwrap(),
+            Command::New { path: None }
         ));
         assert!(matches!(
-            parse(&["tty7", "agents"]).command,
-            Some(Command::Agents)
+            parse(&["tty7", "new", "C:\\proj"]).command.unwrap(),
+            Command::New { path: Some(p) } if p == "C:\\proj"
         ));
         assert!(matches!(
-            parse(&["tty7", "events"]).command,
-            Some(Command::Events)
+            parse(&["tty7", "agents"]).command.unwrap(),
+            Command::Agents
         ));
         assert!(matches!(
-            parse(&["tty7", "doctor"]).command,
-            Some(Command::Doctor)
+            parse(&["tty7", "events"]).command.unwrap(),
+            Command::Events
         ));
         assert!(matches!(
-            parse(&["tty7", "procs", "%3"]).command,
-            Some(Command::Procs { target: Some(t) }) if t == "%3"
+            parse(&["tty7", "doctor"]).command.unwrap(),
+            Command::Doctor
+        ));
+        assert!(matches!(
+            parse(&["tty7", "procs", "%3"]).command.unwrap(),
+            Command::Procs { target: Some(t) } if t == "%3"
         ));
     }
 
     #[test]
     fn run_takes_the_command_after_a_double_dash() {
         let cli = parse(&["tty7", "run", "--", "cargo", "test", "--release"]);
-        let Some(Command::Run(args)) = cli.command else {
+        let Command::Run(args) = cli.command.unwrap() else {
             panic!("run did not parse");
         };
         assert_eq!(args.cmd, vec!["cargo", "test", "--release"]);
 
         let cli = parse(&["tty7", "run", "--cwd", "C:\\proj", "--", "make"]);
-        let Some(Command::Run(args)) = cli.command else {
+        let Command::Run(args) = cli.command.unwrap() else {
             panic!("run did not parse");
         };
         assert_eq!(args.cwd.as_deref(), Some("C:\\proj"));
@@ -685,7 +665,7 @@ mod tests {
     #[test]
     fn split_requires_exactly_one_axis() {
         let cli = parse(&["tty7", "split", "--v"]);
-        let Some(Command::Split(args)) = cli.command else {
+        let Command::Split(args) = cli.command.unwrap() else {
             panic!("split did not parse");
         };
         assert!(args.vertical && !args.horizontal);
@@ -693,7 +673,7 @@ mod tests {
         assert_eq!(args.ratio, 0.5);
 
         let cli = parse(&["tty7", "pane", "split", "%42", "--h", "--ratio", "0.3"]);
-        let Some(Command::Pane(PaneCmd::Split(args))) = cli.command else {
+        let Command::Pane(PaneCmd::Split(args)) = cli.command.unwrap() else {
             panic!("pane split did not parse");
         };
         assert!(args.horizontal);
@@ -717,7 +697,7 @@ mod tests {
     #[test]
     fn send_takes_an_optional_address_then_text() {
         let cli = parse(&["tty7", "send", "%42", "make -j8", "--enter"]);
-        let Some(Command::Send(args)) = cli.command else {
+        let Command::Send(args) = cli.command.unwrap() else {
             panic!("send did not parse");
         };
         assert_eq!(args.first.as_deref(), Some("%42"));
@@ -725,7 +705,7 @@ mod tests {
         assert!(args.enter);
 
         let cli = parse(&["tty7", "send", "make -j8"]);
-        let Some(Command::Send(args)) = cli.command else {
+        let Command::Send(args) = cli.command.unwrap() else {
             panic!("send did not parse");
         };
         assert_eq!(args.first.as_deref(), Some("make -j8"));
@@ -737,7 +717,7 @@ mod tests {
     #[test]
     fn send_accepts_keys_with_or_without_text() {
         let cli = parse(&["tty7", "send", "%42", "--key", "C-c"]);
-        let Some(Command::Send(args)) = cli.command else {
+        let Command::Send(args) = cli.command.unwrap() else {
             panic!("send did not parse");
         };
         assert_eq!(args.first.as_deref(), Some("%42"));
@@ -748,7 +728,7 @@ mod tests {
         // A sequence keeps the order it was written in — that is the whole
         // point for a menu that has to be walked down and then confirmed.
         let cli = parse(&["tty7", "send", "--key", "down", "--key", "enter"]);
-        let Some(Command::Send(args)) = cli.command else {
+        let Command::Send(args) = cli.command.unwrap() else {
             panic!("send did not parse");
         };
         assert!(args.first.is_none(), "the pane comes from $TTY7_PANE");
@@ -764,82 +744,82 @@ mod tests {
     #[test]
     fn every_ws_verb_parses() {
         assert!(matches!(
-            parse(&["tty7", "ws", "ls"]).command,
-            Some(Command::Ws(WsCmd::Ls))
+            parse(&["tty7", "ws", "ls"]).command.unwrap(),
+            Command::Ws(WsCmd::Ls)
         ));
         assert!(matches!(
-            parse(&["tty7", "ws", "tree", "api"]).command,
-            Some(Command::Ws(WsCmd::Tree { ws: Some(w) })) if w == "api"
+            parse(&["tty7", "ws", "tree", "api"]).command.unwrap(),
+            Command::Ws(WsCmd::Tree { ws: Some(w) }) if w == "api"
         ));
         assert!(matches!(
-            parse(&["tty7", "ws", "new", "api"]).command,
-            Some(Command::Ws(WsCmd::New { name: Some(n) })) if n == "api"
+            parse(&["tty7", "ws", "new", "api"]).command.unwrap(),
+            Command::Ws(WsCmd::New { name: Some(n) }) if n == "api"
         ));
         assert!(matches!(
-            parse(&["tty7", "ws", "rename", "api", "web"]).command,
-            Some(Command::Ws(WsCmd::Rename { ws, name })) if ws == "api" && name == "web"
+            parse(&["tty7", "ws", "rename", "api", "web"]).command.unwrap(),
+            Command::Ws(WsCmd::Rename { ws, name }) if ws == "api" && name == "web"
         ));
         assert!(matches!(
-            parse(&["tty7", "ws", "stop", "api"]).command,
-            Some(Command::Ws(WsCmd::Stop { ws })) if ws == "api"
+            parse(&["tty7", "ws", "stop", "api"]).command.unwrap(),
+            Command::Ws(WsCmd::Stop { ws }) if ws == "api"
         ));
         assert!(matches!(
-            parse(&["tty7", "ws", "rm", "api"]).command,
-            Some(Command::Ws(WsCmd::Rm { ws })) if ws == "api"
+            parse(&["tty7", "ws", "rm", "api"]).command.unwrap(),
+            Command::Ws(WsCmd::Rm { ws }) if ws == "api"
         ));
     }
 
     #[test]
     fn every_tab_verb_parses() {
         assert!(matches!(
-            parse(&["tty7", "tab", "ls", "api"]).command,
-            Some(Command::Tab(TabCmd::Ls { ws: Some(w) })) if w == "api"
+            parse(&["tty7", "tab", "ls", "api"]).command.unwrap(),
+            Command::Tab(TabCmd::Ls { ws: Some(w) }) if w == "api"
         ));
         assert!(matches!(
-            parse(&["tty7", "tab", "new", "api", "--cwd", "C:\\proj"]).command,
-            Some(Command::Tab(TabCmd::New { ws: Some(w), cwd: Some(c), pane: None }))
+            parse(&["tty7", "tab", "new", "api", "--cwd", "C:\\proj"]).command.unwrap(),
+            Command::Tab(TabCmd::New { ws: Some(w), cwd: Some(c), pane: None })
                 if w == "api" && c == "C:\\proj"
         ));
         assert!(matches!(
-            parse(&["tty7", "tab", "new", "--pane", "%37"]).command,
-            Some(Command::Tab(TabCmd::New { ws: None, cwd: None, pane: Some(p) })) if p == "%37"
+            parse(&["tty7", "tab", "new", "--pane", "%37"]).command.unwrap(),
+            Command::Tab(TabCmd::New { ws: None, cwd: None, pane: Some(p) }) if p == "%37"
         ));
         assert!(matches!(
-            parse(&["tty7", "tab", "close", "@7"]).command,
-            Some(Command::Tab(TabCmd::Close { tab })) if tab == "@7"
+            parse(&["tty7", "tab", "close", "@7"]).command.unwrap(),
+            Command::Tab(TabCmd::Close { tab }) if tab == "@7"
         ));
         assert!(matches!(
-            parse(&["tty7", "tab", "rename", "@7", "build"]).command,
-            Some(Command::Tab(TabCmd::Rename { tab, name })) if tab == "@7" && name == "build"
+            parse(&["tty7", "tab", "rename", "@7", "build"]).command.unwrap(),
+            Command::Tab(TabCmd::Rename { tab, name }) if tab == "@7" && name == "build"
         ));
         assert!(matches!(
-            parse(&["tty7", "tab", "move", "@7", "0"]).command,
-            Some(Command::Tab(TabCmd::Move { tab, index: 0 })) if tab == "@7"
+            parse(&["tty7", "tab", "move", "@7", "0"]).command.unwrap(),
+            Command::Tab(TabCmd::Move { tab, index: 0 }) if tab == "@7"
         ));
     }
 
     #[test]
     fn every_pane_verb_parses() {
         assert!(matches!(
-            parse(&["tty7", "pane", "ls"]).command,
-            Some(Command::Pane(PaneCmd::Ls {
+            parse(&["tty7", "pane", "ls"]).command.unwrap(),
+            Command::Pane(PaneCmd::Ls {
                 ws: None,
                 all: false
-            }))
+            })
         ));
         assert!(matches!(
-            parse(&["tty7", "pane", "close", "%9"]).command,
-            Some(Command::Pane(PaneCmd::Close { targets, orphans: false })) if targets == ["%9"]
+            parse(&["tty7", "pane", "close", "%9"]).command.unwrap(),
+            Command::Pane(PaneCmd::Close { targets, orphans: false }) if targets == ["%9"]
         ));
         // Several at once, because a cleanup usually has more than one thing
         // to clean up — and the whole registry with `--orphans`.
         assert!(matches!(
-            parse(&["tty7", "pane", "close", "%9", "%10"]).command,
-            Some(Command::Pane(PaneCmd::Close { targets, .. })) if targets == ["%9", "%10"]
+            parse(&["tty7", "pane", "close", "%9", "%10"]).command.unwrap(),
+            Command::Pane(PaneCmd::Close { targets, .. }) if targets == ["%9", "%10"]
         ));
         assert!(matches!(
-            parse(&["tty7", "pane", "close", "--orphans"]).command,
-            Some(Command::Pane(PaneCmd::Close { targets, orphans: true })) if targets.is_empty()
+            parse(&["tty7", "pane", "close", "--orphans"]).command.unwrap(),
+            Command::Pane(PaneCmd::Close { targets, orphans: true }) if targets.is_empty()
         ));
         // Naming panes *and* asking for every orphan is a contradiction: which
         // set did the caller mean? Refuse rather than pick one.
@@ -850,20 +830,20 @@ mod tests {
     #[test]
     fn every_machine_and_server_verb_parses() {
         assert!(matches!(
-            parse(&["tty7", "machine", "ls"]).command,
-            Some(Command::Machine(MachineCmd::Ls))
+            parse(&["tty7", "machine", "ls"]).command.unwrap(),
+            Command::Machine(MachineCmd::Ls)
         ));
         assert!(matches!(
-            parse(&["tty7", "machine", "connect", "devbox"]).command,
-            Some(Command::Machine(MachineCmd::Connect { profile })) if profile == "devbox"
+            parse(&["tty7", "machine", "connect", "devbox"]).command.unwrap(),
+            Command::Machine(MachineCmd::Connect { profile }) if profile == "devbox"
         ));
         assert!(matches!(
-            parse(&["tty7", "machine", "disconnect", "devbox"]).command,
-            Some(Command::Machine(MachineCmd::Disconnect { machine })) if machine == "devbox"
+            parse(&["tty7", "machine", "disconnect", "devbox"]).command.unwrap(),
+            Command::Machine(MachineCmd::Disconnect { machine }) if machine == "devbox"
         ));
         assert!(matches!(
-            parse(&["tty7", "server", "logs"]).command,
-            Some(Command::Server(ServerCmd::Logs))
+            parse(&["tty7", "server", "logs"]).command.unwrap(),
+            Command::Server(ServerCmd::Logs)
         ));
         for verb in ["start", "stop", "restart"] {
             assert!(Cli::try_parse_from(["tty7", "server", verb]).is_err());
@@ -875,7 +855,7 @@ mod tests {
         let cli = parse(&["tty7", "-m", "devbox", "ls", "--json"]);
         assert_eq!(cli.machine.as_deref(), Some("devbox"));
         assert!(cli.json);
-        assert!(matches!(cli.command, Some(Command::Ls)));
+        assert!(matches!(cli.command.unwrap(), Command::Ls));
 
         let cli = parse(&["tty7", "ws", "ls", "-q", "-m", "devbox"]);
         assert!(cli.quiet);
@@ -883,7 +863,7 @@ mod tests {
 
         let cli = parse(&["tty7", "capture", "%3", "--scrollback", "--json"]);
         assert!(cli.json);
-        let Some(Command::Capture(args)) = cli.command else {
+        let Command::Capture(args) = cli.command.unwrap() else {
             panic!("capture did not parse");
         };
         assert!(args.scrollback);
@@ -895,14 +875,15 @@ mod tests {
     fn capture_plain_is_its_own_flag_and_composes_with_scrollback() {
         // The two answer different questions — how much to replay, and whether
         // to replay it through a grid — so neither implies or excludes the other.
-        let Some(Command::Capture(args)) = parse(&["tty7", "capture", "--plain"]).command else {
+        let Command::Capture(args) = parse(&["tty7", "capture", "--plain"]).command.unwrap() else {
             panic!("capture did not parse");
         };
         assert!(args.plain && !args.scrollback);
         assert!(args.target.is_none(), "the pane comes from $TTY7_PANE");
 
-        let Some(Command::Capture(args)) =
-            parse(&["tty7", "capture", "%3", "--plain", "--scrollback"]).command
+        let Command::Capture(args) = parse(&["tty7", "capture", "%3", "--plain", "--scrollback"])
+            .command
+            .unwrap()
         else {
             panic!("capture did not parse");
         };
@@ -911,13 +892,15 @@ mod tests {
 
     #[test]
     fn capture_tail_takes_a_count_and_refuses_zero() {
-        let Some(Command::Capture(args)) = parse(&["tty7", "capture", "%3", "--tail", "5"]).command
+        let Command::Capture(args) = parse(&["tty7", "capture", "%3", "--tail", "5"])
+            .command
+            .unwrap()
         else {
             panic!("capture did not parse");
         };
         assert_eq!(args.tail, Some(5));
 
-        let Some(Command::Capture(args)) = parse(&["tty7", "capture", "%3"]).command else {
+        let Command::Capture(args) = parse(&["tty7", "capture", "%3"]).command.unwrap() else {
             panic!("capture did not parse");
         };
         assert_eq!(args.tail, None, "the whole answer stays the default");
@@ -937,7 +920,7 @@ mod tests {
 
     #[test]
     fn exec_takes_an_address_then_the_command_after_the_separator() {
-        let Some(Command::Exec(args)) = parse(&[
+        let Command::Exec(args) = parse(&[
             "tty7",
             "exec",
             "%3",
@@ -948,7 +931,7 @@ mod tests {
             "--raw",
         ])
         .command
-        else {
+        .unwrap() else {
             panic!("exec did not parse");
         };
         assert_eq!(args.target.as_deref(), Some("%3"));
@@ -956,7 +939,7 @@ mod tests {
         assert!(!args.raw, "after `--` a flag belongs to the command");
         assert_eq!(args.cmd, ["make", "--raw"]);
 
-        let Some(Command::Exec(args)) = parse(&["tty7", "exec", "--", "ls"]).command else {
+        let Command::Exec(args) = parse(&["tty7", "exec", "--", "ls"]).command.unwrap() else {
             panic!("exec without an address did not parse");
         };
         assert_eq!(args.target, None, "the pane then comes from $TTY7_PANE");
@@ -967,8 +950,9 @@ mod tests {
 
     #[test]
     fn send_reads_its_text_from_one_place() {
-        let Some(Command::Send(args)) =
-            parse(&["tty7", "send", "%3", "--stdin", "--paste", "--enter"]).command
+        let Command::Send(args) = parse(&["tty7", "send", "%3", "--stdin", "--paste", "--enter"])
+            .command
+            .unwrap()
         else {
             panic!("send --stdin did not parse");
         };

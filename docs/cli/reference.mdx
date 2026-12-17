@@ -44,15 +44,10 @@ a stand-in.
 
 ## Top-level verbs
 
-### `tty7 [PATH]`
+### `tty7 <PATH>`
 
-No subcommand means the GUI. A running window is asked to come forward and open
-a tab at `PATH`; if none is registered, the app is launched instead.
-JSON: `{"path","delivered","launched"}` — `delivered` says an existing window
-took it, `launched` that a new process was started.
-
-Without `PATH` it just activates the app. `-m` is refused: this verb drives the
-GUI on *this* machine.
+Opens a local directory in tty7. Use `tty7 .` for the current directory.
+The desktop app reuses the running instance or starts one. JSON: `{"path": "...", "launched": true}`.
 
 ### `tty7 ls`
 
@@ -73,13 +68,10 @@ and stderr separately, and exits with its code. The command must come after `--`
 JSON: `{"exit","exit_code_known"}`, printed **after** the streamed stdout.
 The combined output is not valid JSON — read the last line.
 
-### `tty7 new [PATH] [--open]`
+### `tty7 new [PATH]`
 
-Creates a workspace plus its first tab and shell, at `PATH` if given. Prints the
-workspace id. JSON: `{"id","pane","opened"}`.
-
-`--open` also puts a window on it, if a GUI is running on this machine. Without
-it the workspace still appears in the switcher; it just waits to be opened.
+Creates a workspace and its first tab and shell, at `PATH` if given.
+The workspace appears in the GUI switcher. JSON: `{"workspace": …, "tab": …}`.
 
 ### `tty7 split [%PANE] (--v|--h) [--ratio R]`
 

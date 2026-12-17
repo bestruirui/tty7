@@ -38,7 +38,7 @@ class KeepAliveService : Service() {
       PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
     val notification = NotificationCompat.Builder(this, CHANNEL)
-      .setSmallIcon(R.drawable.ic_stat_connected)
+      .setSmallIcon(R.mipmap.ic_launcher)
       .setContentTitle("Connected to $host")
       .setContentText("Kept up while tty7 is in the background")
       .setContentIntent(open)

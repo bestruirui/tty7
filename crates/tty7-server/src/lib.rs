@@ -4,6 +4,7 @@ pub mod config;
 pub mod git;
 pub mod grpc;
 mod mobile_access;
+mod notifications;
 pub mod saved;
 pub mod shells;
 pub mod state;

@@ -416,7 +416,7 @@ impl Tab {
         self.data.id.as_ref().unwrap().parse().unwrap()
     }
 
-    fn focus_target(&self) -> Option<crate::ui::pane::PaneSlot> {
+    pub(super) fn focus_target(&self) -> Option<crate::ui::pane::PaneSlot> {
         match self.last_focused {
             Some(id) => self.pane.leaf_matching_or_first(|l| l.entity_id() == id),
             None => self.pane.first_leaf(),
@@ -513,8 +513,7 @@ impl Tab {
     /// "waiting 3m", counted from when the tab's longest-waiting agent began
     /// waiting on the user. `None` when no agent in it is waiting, or none of
     /// those that are came from a daemon that stamps the time.
-    /// `now_ms` is the same clock [`Tty7App::agent_rows`] reads, so the switcher
-    /// and the tray agree on the age.
+    /// Use the same clock as the tray so the two agree on the age.
     pub(crate) fn agent_waited(&self, now_ms: u64, cx: &App) -> Option<String> {
         use crate::ui::agent_display::AgentStatus;
         self.pane
@@ -955,7 +954,7 @@ pub(crate) fn window_controls_w(window: &Window) -> f32 {
 impl Tty7App {
     pub fn for_workspace_at(
         id: Option<WorkspaceId>,
-        mut initial_cwd: Option<std::path::PathBuf>,
+        initial_cwd: Option<std::path::PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -963,7 +962,6 @@ impl Tty7App {
             WorkspaceStore::claim(cx, Some(id))
         });
         let app = Self::new_view(workspace, window, cx);
-        let path = initial_cwd.take();
         cx.spawn_in(window, async move |this, cx| {
             let _ = this.update_in(cx, |app, window, cx| {
                 if let Some(state) = crate::ui::machine_mirror::MachineMirrors::machine(
@@ -977,7 +975,7 @@ impl Tty7App {
                         .to_string();
                     app.apply_server_state(&state, &target, window, cx);
                 }
-                if let Some(path) = path {
+                if let Some(path) = initial_cwd {
                     app.new_tab_at(path, window, cx);
                 }
             });
@@ -1204,9 +1202,6 @@ impl Tty7App {
             creating_terminal: false,
             creation_revision: None,
         };
-        if !cfg!(test) && crate::ui::windows::WindowRegistry::count(cx) == 0 {
-            crate::ui::tray::init(cx);
-        }
         app.refresh_shells(cx);
         cx.observe_window_bounds(window, |this, window, cx| {
             this.window_bounds = window_bounds_to_remember(window);
@@ -1480,179 +1475,58 @@ impl Tty7App {
         cx.notify();
     }
 
-    pub(crate) fn owns_leaf(&self, leaf_id: u64) -> bool {
-        self.tabs.iter().any(|t| {
-            t.pane
-                .leaves()
-                .iter()
-                .any(|l| l.entity_id().as_u64() == leaf_id)
-        })
-    }
-
-    pub(crate) fn agent_rows(&self, cx: &App) -> Vec<crate::ui::tray::AgentRow> {
-        use crate::ui::agent_display::AgentStatus;
-        let now_ms = crate::core::config::unix_now().saturating_mul(1000);
-        let mut agents = Vec::new();
-        for tab in &self.tabs {
-            for leaf in tab.pane.terminals() {
-                let view = leaf.read(cx);
-                let Some(session) = view.terminal.agent_session() else {
-                    continue;
-                };
-                let Some(time) = &session.status_since else {
-                    continue;
-                };
-                let agent = session.kind();
-                let status = session.status();
-                let since_ms = time.seconds as u64 * 1000 + time.nanos as u64 / 1_000_000;
-                let waited = (status == AgentStatus::Waiting)
-                    .then(|| crate::ui::home::waiting_for(now_ms.saturating_sub(since_ms) / 1000));
-                let detail = view
-                    .terminal
-                    .cwd()
-                    .and_then(|path| tty7_common::path::file_name(&path).map(str::to_owned))
-                    .unwrap_or_default();
-                agents.push(crate::ui::tray::AgentRow {
-                    leaf_id: leaf.entity_id().as_u64(),
-                    agent,
-                    status,
-                    detail,
-                    since_ms,
-                    unread: view.agent_result_unread,
-                    waited,
-                });
-            }
-        }
-        agents
-    }
-
-    /// Reveal the agent pane that has been waiting on the user longest, or
-    /// the next one after the focused pane on a repeated press
-    /// ([`crate::ui::tray::next_needing_attention`]). Every open window's
-    /// agents count, the same set the tray menu lists, and one in another
-    /// window is revealed there the way a tray pick would.
     pub(crate) fn focus_next_agent_needing_attention(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // In window order, so ties break the same way whichever window the
-        // press lands in. This window's own rows are read from `self`: its
-        // entity is mid-update and cannot be read through the registry.
-        let me = cx.entity_id();
-        let mut rows = Vec::new();
-        let mut seen_self = false;
-        for (_, weak) in crate::ui::windows::WindowRegistry::open_windows(cx) {
-            let Some(app) = weak.upgrade() else { continue };
-            if app.entity_id() == me {
-                seen_self = true;
-                rows.extend(self.agent_rows(cx));
-            } else {
-                rows.extend(app.read(cx).agent_rows(cx));
-            }
-        }
-        if !seen_self {
-            rows.extend(self.agent_rows(cx));
-        }
-        let current = self
-            .focused_leaf(window, cx)
-            .map(|leaf| leaf.entity_id().as_u64());
-        let Some(leaf_id) = crate::ui::tray::next_needing_attention(&rows, current) else {
+        let current = self.focused_leaf(window, cx).map(|leaf| {
+            let view = leaf.read(cx);
+            (view.host_id, view.pane_id)
+        });
+        let rows = crate::ui::tray::app_snapshot(cx).agents;
+        let Some((host, pane_id)) = crate::ui::tray::next_needing_attention(&rows, current) else {
             window.push_notification(t(L10nKey::AppNoAgentNeedsAttention), cx);
             return;
         };
-        let action = crate::ui::tray::TrayAction::RevealPane { leaf_id };
-        if self.owns_leaf(leaf_id) {
-            self.handle_tray_action(action, window, cx);
-        } else {
-            cx.defer(move |cx| crate::ui::tray::dispatch(action, cx));
-        }
+        cx.defer(move |cx| {
+            windows::open_terminal(cx, host, pane_id);
+        });
     }
 
-    pub(crate) fn handle_tray_action(
+    pub(crate) fn reveal_terminal(
         &mut self,
-        action: crate::ui::tray::TrayAction,
+        pane_id: uuid::Uuid,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use crate::ui::tray::TrayAction;
-        fn surface_window(window: &mut Window, cx: &mut App) {
-            cx.activate(true);
-            window.activate_window();
+        self.pending_tab = None;
+        let target = self.tabs.iter().enumerate().find_map(|(index, tab)| {
+            tab.pane
+                .leaves()
+                .into_iter()
+                .find(|leaf| leaf.pane_id(cx) == pane_id)
+                .map(|leaf| (index, leaf))
+        });
+        let Some((index, leaf)) = target else {
+            self.pending_pane = Some(pane_id);
+            return;
+        };
+        self.pending_pane = None;
+        self.activate(index, window, cx);
+        if self
+            .maximized
+            .as_ref()
+            .is_some_and(|zoom| zoom.entity_id() != leaf.entity_id())
+        {
+            self.maximized = None;
         }
-        match action {
-            TrayAction::ShowWindow => surface_window(window, cx),
-            TrayAction::RevealSession { pane_id } => {
-                let leaf = self
-                    .tabs
-                    .iter()
-                    .flat_map(|tab| tab.pane.leaves())
-                    .find(|leaf| leaf.pane_id(cx) == pane_id);
-                if let Some(leaf) = leaf {
-                    self.pending_pane = None;
-                    self.handle_tray_action(
-                        TrayAction::RevealPane {
-                            leaf_id: leaf.entity_id().as_u64(),
-                        },
-                        window,
-                        cx,
-                    );
-                } else {
-                    self.pending_pane = Some(pane_id);
-                    surface_window(window, cx);
-                }
-            }
-            TrayAction::RevealPane { leaf_id } => {
-                let tab_ix = self.tabs.iter().position(|t| {
-                    t.pane
-                        .leaves()
-                        .iter()
-                        .any(|l| l.entity_id().as_u64() == leaf_id)
-                });
-                if let Some(ix) = tab_ix {
-                    self.activate(ix, window, cx);
-                    if self
-                        .maximized
-                        .as_ref()
-                        .is_some_and(|m| m.entity_id().as_u64() != leaf_id)
-                    {
-                        self.maximized = None;
-                    }
-                    if let Some(leaf) = self.tabs[ix]
-                        .pane
-                        .leaves()
-                        .into_iter()
-                        .find(|l| l.entity_id().as_u64() == leaf_id)
-                    {
-                        self.tabs[ix].last_focused = Some(leaf.entity_id());
-                        self.focus_leaf(&leaf, window, cx);
-                    }
-                    cx.notify();
-                }
-                surface_window(window, cx);
-            }
-            TrayAction::SetNotifyMode(mode) => {
-                self.update_config(cx, |cfg| cfg.notify_on_command_finish = mode)
-            }
-            TrayAction::OpenSettings => {
-                surface_window(window, cx);
-                // Opens it, or brings its window forward — never shuts it.
-                if self.settings.is_none() || self.settings_window.is_some() {
-                    self.toggle_settings(window, cx);
-                }
-            }
-            TrayAction::CheckForUpdates => {
-                surface_window(window, cx);
-                self.check_for_updates_now(window, cx);
-            }
-            // One exit path with one meaning: quit the app and stop the server
-            // (after the confirmation that protects running shells). Closing
-            // the window is the keep-everything exit — it retires to the tray.
-            TrayAction::Quit => self.quit_stop_sessions(window, cx),
-        }
+        self.tabs[index].last_focused = Some(leaf.entity_id());
+        self.focus_leaf(&leaf, window, cx);
+        cx.notify();
     }
 
-    fn quit_stop_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn quit_stop_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.activate(true);
         window.activate_window();
         let answer = window.prompt(
@@ -2900,10 +2774,6 @@ impl Tty7App {
         cx.notify();
     }
 
-    pub(crate) fn set_notify_threshold(&mut self, secs: u64, cx: &mut Context<Self>) {
-        self.update_config(cx, |cfg| cfg.notify_threshold_secs = secs.clamp(1, 3600));
-    }
-
     pub(crate) fn set_restore_session(&mut self, on: bool, cx: &mut Context<Self>) {
         self.update_server_config(cx, move |config| config.restore_session = Some(on));
     }
@@ -3279,7 +3149,6 @@ impl Tty7App {
                             terminal,
                             pane_id,
                             workspace: pane_workspace,
-                            owner: Some(workspace),
                         },
                     ))
                 })
@@ -4447,7 +4316,7 @@ impl Tty7App {
     /// than over it. Asked for again while that window is up, it comes to the
     /// front — a second ⌘, is someone looking for the window, not asking to
     /// close it.
-    fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((handle, _)) = self.settings_window {
             if handle
                 .update(cx, |_, window, _| window.activate_window())
@@ -4695,9 +4564,9 @@ impl Tty7App {
         set_locale(code);
         self.persist_settings_config(cx);
         set_menus(cx);
-        // Explorer reads its menu wording from the registry, so it is the one
-        // surface a language change does not reach on its own. No-op unless
-        // the user installed the context menu, and off Windows entirely.
+        // Explorer reads its menu wording from the registry, so a language
+        // change must update the entries while the setting is enabled.
+        #[cfg(windows)]
         crate::core::explorer_context_menu::refresh_labels();
         self.refresh_locale_state(window, cx);
         crate::ui::windows::WindowRegistry::refresh_locale(cx, Some(self.workspace));
@@ -6431,7 +6300,6 @@ fn start_pane_attach(
                     terminal,
                     pane_id,
                     workspace: attach.workspace,
-                    owner: Some(attach.owner),
                 })
             })
             .await

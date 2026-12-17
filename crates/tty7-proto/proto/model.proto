@@ -226,6 +226,7 @@ message ServerSettings {
   optional bool restore_session = 8;
   optional bool restore_agent_sessions = 9;
   TerminalSettings terminal = 10;
+  optional uint64 notify_threshold_secs = 11;
 }
 
 message TerminalSettings {

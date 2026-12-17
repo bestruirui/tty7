@@ -101,96 +101,6 @@ fn open_path_from(
     None
 }
 
-/// `Some(true)` to register the Explorer verbs, `Some(false)` to remove them.
-fn explorer_menu_action_from(args: &[std::ffi::OsString]) -> Option<bool> {
-    args.iter().find_map(|arg| match arg.as_os_str() {
-        a if a == std::ffi::OsStr::new("--register-explorer-menu") => Some(true),
-        a if a == std::ffi::OsStr::new("--unregister-explorer-menu") => Some(false),
-        _ => None,
-    })
-}
-
-/// Offers an explicit launch request to an already running local GUI.
-///
-/// The dispatcher is injected so the startup decision can be tested without
-/// opening a real daemon connection. Only an explicit `Bool(true)` means the
-/// request reached a GUI; every other response keeps the current app alive so
-/// it can perform the normal first-window startup. A pathless request asks the
-/// GUI to surface itself — restore its most recent workspace, or activate the
-/// window it already has — which is what lets a second launch hand the tray
-/// its window back instead of opening a second process.
-///
-/// `daemon_gone` reports whether the recorded daemon process is known dead.
-/// The probe connects to that daemon's control listener, so a dead daemon
-/// guarantees the request cannot reach a GUI — and the connect would only pay
-/// the OS's refusal delay on a stale endpoint. The probe is skipped instead of run.
-fn forward_open_path_with(
-    open_path: Option<&std::path::Path>,
-    daemon_gone: impl FnOnce() -> bool,
-    dispatch: impl FnOnce(Option<String>) -> std::io::Result<bool>,
-) -> bool {
-    if daemon_gone() {
-        return false;
-    }
-
-    let wire_path = match open_path {
-        None => None,
-        Some(path) => {
-            let path = if path.is_absolute() {
-                path.to_path_buf()
-            } else {
-                match std::env::current_dir() {
-                    Ok(current_dir) => current_dir.join(path),
-                    Err(error) => {
-                        log::debug!("could not resolve the relative GUI open path: {error}");
-                        return false;
-                    }
-                }
-            };
-
-            // Keep the native PathBuf in this process. Returning false
-            // continues normal startup, which opens the path without crossing
-            // the protocol.
-            let Some(wire_path) = path.to_str().map(str::to_owned) else {
-                log::debug!("the explicit GUI open path is not valid UTF-8; opening it locally");
-                return false;
-            };
-            Some(wire_path)
-        }
-    };
-
-    match dispatch(wire_path) {
-        Ok(delivered) => delivered,
-        Err(error) => {
-            log::debug!("the early GuiOpen request was not delivered: {error}");
-            false
-        }
-    }
-}
-
-fn forward_open_path(open_path: Option<&std::path::Path>) -> bool {
-    forward_open_path_with(
-        open_path,
-        crate::core::launch::recorded_daemon_is_dead,
-        |path| {
-            crate::core::server::runtime().block_on(async move {
-                let mut client = tty7_client::Client::local()
-                    .await
-                    .map_err(std::io::Error::other)?;
-                client
-                    .rpc
-                    .open_window(tty7_client::v1::OpenWindowRequest {
-                        path,
-                        workspace_id: None,
-                    })
-                    .await
-                    .map(|response| response.into_inner().delivered)
-                    .map_err(std::io::Error::other)
-            })
-        },
-    )
-}
-
 #[cfg(unix)]
 fn merge_paths(primary: &str, secondary: &str) -> String {
     let mut seen = std::collections::HashSet::new();
@@ -352,7 +262,7 @@ fn handle_external_opens(urls: Vec<String>, cx: &mut App) {
             }
         };
         match request {
-            ExternalOpen::Folder(path) => crate::ui::windows::open_from_cli(cx, Some(path)),
+            ExternalOpen::Folder(path) => crate::ui::windows::open_external(cx, Some(path)),
             ExternalOpen::Runnable(path) => {
                 let Some(parent) = path.parent().map(std::path::Path::to_path_buf) else {
                     log::warn!(
@@ -379,38 +289,12 @@ fn handle_external_opens(urls: Vec<String>, cx: &mut App) {
 
 fn main() {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-    if let Err(error) = tty7_common::paths::prepare_config_dir() {
+    let directory = tty7_common::paths::prepare_config_dir().unwrap_or_else(|error| {
         eprintln!("tty7: could not prepare configuration directory: {error}");
         std::process::exit(1);
-    }
+    });
     tty7_common::crash::install("gui");
     tty7_common::logfile::install("gui");
-
-    // The Windows installer owns the Explorer context menu: a task checkbox
-    // runs these, and the uninstaller always runs the unregister half. Keeping
-    // the registry shape in `explorer_context_menu` rather than in the .iss
-    // means the installer and the running app can never disagree about it.
-    // Handled after the log file is open, because a GUI-subsystem process has
-    // no console to report a failure on and Inno does not surface exit codes:
-    // the log is the only place the reason can survive.
-    if let Some(register) = explorer_menu_action_from(&args) {
-        let result = if register {
-            // The verb labels are localized, and this process stops at the
-            // `return` below — it never reaches the `set_locale` on the GUI
-            // path. Without this read every install would write English
-            // entries, whatever language the user runs tty7 in.
-            let (config, _) = Config::load_with_outcome();
-            crate::ui::i18n::set_locale(&config.gui_language);
-            crate::core::explorer_context_menu::register()
-        } else {
-            crate::core::explorer_context_menu::unregister()
-        };
-        if let Err(error) = result {
-            log::error!("the Explorer context-menu update failed: {error}");
-            std::process::exit(1);
-        }
-        return;
-    }
 
     let toast_activated = cfg!(target_os = "windows")
         && args
@@ -421,9 +305,18 @@ fn main() {
         args.into_iter()
             .filter(|arg| arg != "--relaunch-after-update"),
     );
-    if !toast_activated && !relaunch_after_update && forward_open_path(open_path.as_deref()) {
-        return;
-    }
+    let requests = match crate::core::launch::gui_instance(
+        &directory,
+        open_path.as_deref(),
+        relaunch_after_update,
+    ) {
+        Ok(Some(requests)) => requests,
+        Ok(None) => return,
+        Err(error) => {
+            log::error!("failed to register GUI instance: {error}");
+            std::process::exit(1);
+        }
+    };
 
     // After the forward: a launch that only hands a path to the running
     // window has no use for the PATH, and running the user's rc costs time.
@@ -450,44 +343,25 @@ fn main() {
 
     // Register notification delivery and click activation for this executable.
     #[cfg(target_os = "windows")]
-    crate::terminal::init_notifications();
-
-    let client = crate::core::server::runtime()
-        .block_on(crate::core::launch::ensure_running())
-        .unwrap_or_else(|error| {
-            log::error!("failed to ensure daemon is running: {error}");
-            None
-        });
-    // A pathless launch that found a GUI already registered hands the request
-    // to it — the GUI may be sitting in the tray with no window — and exits.
-    // The forward above cannot do this: it runs before the daemon exists, and
-    // routing through a daemon that is not up yet would fail on every cold
-    // start. Here the daemon is known to be running, so the probe is cheap and
-    // a `Bool(true)` means a GUI actually received the request.
-    if let Some(mut client) = client
-        && !toast_activated
-        && open_path.is_none()
-        && crate::core::server::runtime().block_on(async {
-            client
-                .rpc
-                .open_window(tty7_client::v1::OpenWindowRequest {
-                    path: None,
-                    workspace_id: None,
-                })
-                .await
-                .is_ok_and(|response| response.into_inner().delivered)
-        })
-    {
-        return;
-    }
+    crate::core::notifications::init();
 
     let local_host = crate::core::server::runtime()
         .block_on(async {
-            let (client, info) = tty7_client::Client::open_local().await?;
-            crate::core::server::Host::subscribe(crate::core::server::HostId::LOCAL, client, info)
-                .await
+            let Some((client, info)) = crate::core::launch::ensure_running().await? else {
+                return Ok(None);
+            };
+            let host = crate::core::server::Host::subscribe(
+                crate::core::server::HostId::LOCAL,
+                client,
+                info,
+            )
+            .await?;
+            Ok::<_, anyhow::Error>(Some(host))
         })
-        .ok();
+        .unwrap_or_else(|error| {
+            log::error!("failed to connect to local server: {error}");
+            None
+        });
 
     // `Application`, not the in-loop `App`, owns the native delegate. Register
     // before `run` so macOS can deliver Finder and URL events from launch.
@@ -539,8 +413,19 @@ fn main() {
         #[cfg(target_os = "macos")]
         set_dock_icon_for_bare_binary();
         #[cfg(target_os = "macos")]
-        crate::terminal::init_notifications();
+        crate::core::notifications::init();
         crate::ui::i18n::set_locale(&gui_language);
+        #[cfg(windows)]
+        if !config_outcome.failed() {
+            let result = if config.explorer_context_menu {
+                crate::core::explorer_context_menu::register()
+            } else {
+                crate::core::explorer_context_menu::unregister()
+            };
+            if let Err(error) = result {
+                log::warn!("could not update the Explorer context menu: {error}");
+            }
+        }
         // The load above is reused rather than re-read: reading the same
         // file twice at launch would report the same failure twice.
         install_config(config, cx);
@@ -556,6 +441,13 @@ fn main() {
             crate::ui::host_registry::HostRegistry::insert(cx, host);
         }
         crate::ui::local_link::LocalLink::install(cx);
+        crate::ui::tray::init(cx);
+        cx.spawn(async move |cx| {
+            while let Ok(path) = requests.recv().await {
+                cx.update(|cx| crate::ui::windows::open_external(cx, path));
+            }
+        })
+        .detach();
 
         let views = crate::core::session::WorkspaceStore::all(cx);
         let local = crate::ui::machine_mirror::MachineMirrors::machine(
@@ -634,29 +526,9 @@ mod tests {
 
 #[cfg(test)]
 mod argument_tests {
-    use super::{explorer_menu_action_from, forward_open_path_with, open_path_from};
+    use super::open_path_from;
     use std::ffi::OsString;
     use std::path::PathBuf;
-
-    /// The installer passes exactly one of these; every other launch — above
-    /// all a plain `--open-path` from the very menu they register — must fall
-    /// through to normal startup instead of rewriting the registry and exiting.
-    #[test]
-    fn explorer_menu_flags_are_distinguished_and_otherwise_absent() {
-        assert_eq!(
-            explorer_menu_action_from(&[OsString::from("--register-explorer-menu")]),
-            Some(true)
-        );
-        assert_eq!(
-            explorer_menu_action_from(&[OsString::from("--unregister-explorer-menu")]),
-            Some(false)
-        );
-        assert_eq!(
-            explorer_menu_action_from(&[OsString::from("--open-path"), OsString::from("/work")]),
-            None
-        );
-        assert_eq!(explorer_menu_action_from(&[]), None);
-    }
 
     #[test]
     fn open_path_accepts_separate_and_equals_forms() {
@@ -684,118 +556,5 @@ mod argument_tests {
             open_path_from([equals_arg].into_iter()),
             Some(PathBuf::from(native_path))
         );
-    }
-
-    #[test]
-    fn a_pathless_forward_asks_the_gui_to_surface_and_exits_only_on_bool_true() {
-        let delivered = forward_open_path_with(
-            None,
-            || false,
-            |actual| {
-                assert_eq!(actual, None, "a pathless request carries no wire path");
-                Ok(true)
-            },
-        );
-        assert!(delivered, "a GUI accepted the surface request");
-
-        assert!(!forward_open_path_with(None, || false, |_| Ok(false)));
-        assert!(!forward_open_path_with(
-            None,
-            || false,
-            |_| {
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::ConnectionRefused,
-                    "daemon is not running",
-                ))
-            }
-        ));
-    }
-
-    #[test]
-    fn early_dispatch_is_skipped_when_the_recorded_daemon_is_dead() {
-        // A dead recorded daemon cannot be routing for a registered GUI, so the
-        // probe must not run — the connect would only wait out the OS's refusal
-        // delay on the stale control port before `ensure_running` clears it.
-        assert!(!forward_open_path_with(
-            None,
-            || true,
-            |_| -> std::io::Result<bool> {
-                panic!("the probe must not dispatch when the daemon is dead")
-            },
-        ));
-        assert!(!forward_open_path_with(
-            Some(std::path::Path::new("/work")),
-            || true,
-            |_| -> std::io::Result<bool> {
-                panic!("the probe must not dispatch when the daemon is dead")
-            },
-        ));
-    }
-
-    #[test]
-    fn early_dispatch_exits_only_after_a_gui_accepts_the_path() {
-        let path = std::env::current_dir().unwrap().join("folder with spaces");
-        let expected = path.to_str().unwrap().to_owned();
-        let delivered = forward_open_path_with(
-            Some(&path),
-            || false,
-            |actual| {
-                assert_eq!(actual, Some(expected));
-                Ok(true)
-            },
-        );
-
-        assert!(delivered);
-        assert!(!forward_open_path_with(
-            Some(&path),
-            || false,
-            |_| Ok(false)
-        ));
-        assert!(!forward_open_path_with(
-            Some(&path),
-            || false,
-            |_| {
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::ConnectionRefused,
-                    "daemon is not running",
-                ))
-            }
-        ));
-    }
-
-    #[test]
-    fn early_dispatch_resolves_relative_paths_before_cross_process_delivery() {
-        let relative = std::path::Path::new("workspace");
-        let expected = std::env::current_dir()
-            .unwrap()
-            .join(relative)
-            .to_str()
-            .unwrap()
-            .to_owned();
-
-        assert!(forward_open_path_with(
-            Some(relative),
-            || false,
-            |actual| {
-                assert_eq!(actual, Some(expected));
-                Ok(true)
-            }
-        ));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn early_dispatch_keeps_non_utf8_paths_in_the_current_process() {
-        use std::ffi::OsString;
-        use std::os::unix::ffi::OsStringExt as _;
-
-        let path = std::env::temp_dir().join(OsString::from_vec(b"tty7-\xff".to_vec()));
-        let delivered = forward_open_path_with(
-            Some(&path),
-            || false,
-            |_| panic!("a non-UTF-8 path must never be changed and sent over the string protocol"),
-        );
-
-        assert!(!delivered);
     }
 }

@@ -113,7 +113,6 @@ pub struct ShellParts {
     pub(crate) terminal: RemoteTerminal,
     pub(crate) pane_id: uuid::Uuid,
     pub(crate) workspace: Option<crate::terminal::PaneWorkspace>,
-    pub(crate) owner: Option<crate::core::session::WorkspaceId>,
 }
 
 /// What the reader was last shown of each pane's finished agent turn, kept for
@@ -130,6 +129,22 @@ struct AgentReadMarks(
 );
 
 impl gpui::Global for AgentReadMarks {}
+
+pub(crate) fn agent_result_unread(
+    cx: &App,
+    host: crate::core::server::HostId,
+    pane_id: uuid::Uuid,
+    session: &tty7_client::v1::AgentState,
+) -> bool {
+    cx.try_global::<AgentReadMarks>()
+        .and_then(|marks| marks.0.get(&(host, pane_id)))
+        .is_some_and(|mark| {
+            mark.unread
+                || mark.turns != session.completed_turns
+                || mark.session.0 != session.session_id
+                || mark.session.1.as_ref() != Some(&session.launch_argv)
+        })
+}
 
 #[derive(Clone)]
 struct AgentReadMark {
@@ -188,7 +203,6 @@ pub struct TerminalView {
     pub(crate) host_id: crate::ui::host_ops::HostId,
     pub(crate) workspace: Option<crate::terminal::PaneWorkspace>,
     pub pane_id: uuid::Uuid,
-    owner_workspace: Option<crate::core::session::WorkspaceId>,
     /// The verified remote staging directory for pasted images, once one has
     /// been prepared for this pane. `None` means "not prepared yet", never
     /// "preparation failed"; failures leave it unset so the next paste retries.
@@ -307,12 +321,6 @@ pub struct TerminalView {
     agent_detection_armed: bool,
     last_agent_status: Option<crate::ui::agent_display::AgentStatus>,
     last_agent_session: (Option<String>, Option<Vec<String>>),
-    agent_turn_started: Option<std::time::Instant>,
-    /// The "finished" notification for a turn that just reached `Done`,
-    /// waiting out [`AGENT_DONE_SETTLE`]. Dropped — and so never sent — when
-    /// the status moves on first.
-    pending_finish_notice: Option<Task<()>>,
-    agent_was_rich: bool,
     pub(crate) agent_result_unread: bool,
     keep_unread_on_focus: bool,
     /// Whether this view has seen its pane's agent status move at all. The
@@ -446,11 +454,6 @@ enum CmdKey {
 /// wait for it is still what the reader is doing.
 const TITLE_SETTLE: std::time::Duration = std::time::Duration::from_millis(400);
 
-/// How long a turn has to stay finished before it is announced. Long enough
-/// for a queued message or a `Stop` hook to start the next turn, short enough
-/// that the notification still reads as the moment the agent stopped.
-const AGENT_DONE_SETTLE: std::time::Duration = std::time::Duration::from_millis(1500);
-
 /// What a pane does with a title the program just set — see
 /// `TerminalView::set_title_when_settled`.
 #[derive(Debug, PartialEq, Eq)]
@@ -483,106 +486,6 @@ fn settle_title(showing: &str, waiting: bool, incoming: &str) -> TitleSettle {
 pub enum PaneBusy {
     Agent(&'static str),
     Command(uuid::Uuid),
-}
-
-/// Join whatever context a pane has into a notification title, most specific
-/// part first: an agent name if one is running, otherwise the machine the pane
-/// lives on, then the workspace it belongs to. Kept to two segments — Windows
-/// toast titles are a single line and ellipsize anything longer.
-fn compose_notification_title(
-    lead: Option<String>,
-    host: Option<String>,
-    workspace: Option<String>,
-) -> String {
-    match (lead.or(host), workspace) {
-        (Some(lead), Some(workspace)) => format!("{lead} · {workspace}"),
-        (Some(only), None) | (None, Some(only)) => only,
-        (None, None) => "tty7".to_string(),
-    }
-}
-
-impl TerminalView {
-    fn notify_command_finished(
-        &self,
-        label: &str,
-        elapsed: std::time::Duration,
-        cx: &mut Context<Self>,
-    ) {
-        let secs = elapsed.as_secs().to_string();
-        let command = label.trim();
-        let body = if command.is_empty() {
-            t_fmt(L10nKey::NotifyCommandFinished, &[("secs", &secs)])
-        } else {
-            t_fmt(
-                L10nKey::NotifyCommandFinishedWithCommand,
-                &[("command", command), ("secs", &secs)],
-            )
-        };
-        self.notify_pane(None, &body, cx);
-    }
-
-    fn notify_agent_finished(
-        &self,
-        agent: crate::ui::agent_display::CLIAgent,
-        elapsed: std::time::Duration,
-        cx: &mut Context<Self>,
-    ) {
-        let secs = elapsed.as_secs().to_string();
-        let body = t_fmt(L10nKey::NotifyAgentFinished, &[("secs", &secs)]);
-        self.notify_pane(Some(agent.display_name()), &body, cx);
-    }
-
-    /// Notify about this pane and carry its daemon UUID back on activation.
-    fn notify_pane(&self, lead: Option<&str>, body: &str, cx: &mut Context<Self>) {
-        let title = self.notification_title(lead, cx);
-        super::notifications::notify_desktop_for_pane(Some(&title), body, self.pane_id);
-    }
-
-    /// Desktop notifications the program wrote (OSC 9, 99, 777), such as
-    /// Claude Code's with its Notifications setting on `ghostty`, `kitty` or
-    /// `iterm2`. The agent's Waiting mark on the tab is the daemon's doing.
-    ///
-    /// `Unfocused` holds a note back only while the reader is looking at this
-    /// very pane. A pane whose agent reports through tty7's hooks already gets
-    /// its Waiting and Done notices from `poll_agent_status` whenever
-    /// `hooks_notify`, so the program's own copy would be a duplicate there.
-    ///
-    /// At most a few per pane every few seconds reach the desktop (pane output
-    /// is untrusted), with one note saying the rest were not shown.
-    fn show_program_notes(&self, hooks_notify: bool, window: &Window, cx: &mut Context<Self>) {
-        let notes = self.terminal.take_osc_notes();
-        let watched = window.is_window_active() && self.focus_handle.is_focused(window);
-        let hooked = self
-            .terminal
-            .agent_session()
-            .is_some_and(|state| state.hook_reported);
-        if !cx
-            .global::<Config>()
-            .notify_on_command_finish
-            .allows(watched)
-            || hooked && hooks_notify
-        {
-            return;
-        }
-        for notification in notes {
-            super::notifications::notify_desktop_for_pane(
-                notification.title.as_deref(),
-                notification.body.as_deref().unwrap(),
-                self.pane_id,
-            );
-        }
-    }
-
-    fn notification_title(&self, lead: Option<&str>, cx: &App) -> String {
-        let host = self
-            .workspace
-            .as_ref()
-            .map(|w| crate::ui::remote_connect::target_label(cx, &w.target));
-        let workspace = self
-            .owner_workspace
-            .and_then(|id| crate::ui::machine_mirror::display_name_for(cx, id));
-        compose_notification_title(lead.map(str::to_string), host, workspace)
-    }
 }
 
 /// Ring the platform's alert sound, reporting whether one was actually made —
@@ -757,7 +660,6 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut view = Self::with_terminal(parts.terminal, parts.pane_id, window, cx);
-        view.owner_workspace = parts.owner;
         view.set_workspace(parts.workspace);
         view
     }
@@ -921,7 +823,6 @@ impl TerminalView {
             workspace: None,
             pane_id,
             terminal_events,
-            owner_workspace: None,
             remote_clipboard_write_in_flight: None,
             remote_clipboard_write_generation: 0,
             focus_handle,
@@ -976,9 +877,6 @@ impl TerminalView {
             agent_detection_armed,
             last_agent_status: None,
             last_agent_session: (None, None),
-            agent_turn_started: None,
-            pending_finish_notice: None,
-            agent_was_rich: false,
             agent_result_unread: false,
             keep_unread_on_focus: false,
             agent_status_seen: false,
@@ -2035,13 +1933,6 @@ impl TerminalView {
     }
 
     fn poll_foreground(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let notify_allowed = cx
-            .global::<Config>()
-            .notify_on_command_finish
-            .allows(window.is_window_active());
-        // Ahead of the exit check: what a program said just before its shell
-        // exited is still shown.
-        self.show_program_notes(notify_allowed, window, cx);
         let at_prompt = self.terminal.at_prompt();
 
         if at_prompt != self.last_at_prompt {
@@ -2049,31 +1940,9 @@ impl TerminalView {
             cx.notify();
         }
 
-        for finished in self.terminal.take_command_finished() {
-            if notify_allowed {
-                let elapsed = std::time::Duration::from_millis(
-                    finished
-                        .elapsed
-                        .as_ref()
-                        .map(|duration| {
-                            duration.seconds as u64 * 1000 + duration.nanos as u64 / 1_000_000
-                        })
-                        .unwrap_or(0),
-                );
-                match finished.agent.map(|agent| agent.try_into().unwrap()) {
-                    Some(_) if self.agent_was_rich => {}
-                    Some(agent) => self.notify_agent_finished(agent, elapsed, cx),
-                    None if elapsed.as_secs() >= cx.global::<Config>().notify_threshold_secs => {
-                        self.notify_command_finished(&finished.command, elapsed, cx);
-                    }
-                    None => {}
-                }
-            }
-        }
-
         self.poll_agent_detection(at_prompt, cx);
 
-        self.poll_agent_status(notify_allowed, window, cx);
+        self.poll_agent_status(window, cx);
     }
 
     fn poll_agent_detection(&mut self, at_prompt: bool, cx: &mut Context<Self>) {
@@ -2091,12 +1960,7 @@ impl TerminalView {
         }
     }
 
-    fn poll_agent_status(
-        &mut self,
-        notify_allowed: bool,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    fn poll_agent_status(&mut self, window: &Window, cx: &mut Context<Self>) {
         use crate::ui::agent_display::AgentStatus;
 
         // Attaching to a pane the daemon kept alive — the app restarting onto
@@ -2127,13 +1991,6 @@ impl TerminalView {
         };
 
         let session = self.terminal.agent_session();
-        if session.as_ref().is_some_and(|s| s.hook_reported) {
-            self.agent_was_rich = true;
-        }
-        if self.terminal.foreground_agent().is_none() && session.is_none() {
-            self.agent_was_rich = false;
-        }
-
         let identity = (
             session.as_ref().and_then(|s| s.session_id.clone()),
             session.as_ref().map(|s| s.launch_argv.clone()),
@@ -2151,11 +2008,10 @@ impl TerminalView {
             self.record_agent_read_mark(turns, cx);
         }
         if status == self.last_agent_status {
-            return false;
+            return;
         }
         let prev = std::mem::replace(&mut self.last_agent_status, status);
         let first_sight = !std::mem::replace(&mut self.agent_status_seen, true);
-        self.pending_finish_notice = None;
 
         // A view built over a pane that already holds a finished turn sees
         // `Done` arrive from nothing, the same as a turn finishing now. If the
@@ -2179,10 +2035,8 @@ impl TerminalView {
             self.keep_unread_on_focus = false;
             self.record_agent_read_mark(turns, cx);
             cx.notify();
-            return false;
+            return;
         }
-
-        let turn_finished = status == Some(AgentStatus::Done) && prev != Some(AgentStatus::Done);
 
         match status {
             Some(AgentStatus::Done) if prev != Some(AgentStatus::Done) => {
@@ -2203,56 +2057,7 @@ impl TerminalView {
         }
         self.record_agent_read_mark(turns, cx);
 
-        let rich = session.as_ref().is_some_and(|s| s.hook_reported);
-        let agent_name = self
-            .terminal
-            .foreground_agent()
-            .map(|a| a.display_name())
-            .unwrap_or("Agent");
-        match status {
-            Some(AgentStatus::Working) => {
-                self.agent_turn_started = Some(std::time::Instant::now());
-            }
-            Some(AgentStatus::Waiting) if rich && notify_allowed => {
-                let body = session
-                    .as_ref()
-                    .and_then(|s| s.message.clone())
-                    .unwrap_or_else(|| t(L10nKey::NotifyAgentWaiting).to_string());
-                self.notify_pane(Some(agent_name), &body, cx);
-            }
-            Some(AgentStatus::Done)
-                if rich
-                    && notify_allowed
-                    && matches!(
-                        prev,
-                        Some(AgentStatus::Working) | Some(AgentStatus::Waiting)
-                    ) =>
-            {
-                let body = match self.agent_turn_started.take() {
-                    Some(start) => {
-                        let secs = start.elapsed().as_secs().to_string();
-                        t_fmt(L10nKey::NotifyAgentFinished, &[("secs", &secs)])
-                    }
-                    None => t(L10nKey::NotifyTurnFinished).to_string(),
-                };
-                // Held back briefly: a turn that ends only for the next one to
-                // start at once — a message queued while the agent worked, a
-                // `Stop` hook sending it back to work — is not finished, and
-                // announcing it would be a notification about nothing.
-                let agent_name = agent_name.to_string();
-                self.pending_finish_notice = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(AGENT_DONE_SETTLE).await;
-                    this.update(cx, |view, cx| {
-                        view.pending_finish_notice = None;
-                        view.notify_pane(Some(&agent_name), &body, cx);
-                    })
-                    .ok();
-                }));
-            }
-            _ => {}
-        }
         cx.notify();
-        turn_finished
     }
 
     pub(crate) fn on_alt_screen(&self) -> bool {
@@ -3440,9 +3245,7 @@ fn drag_scroll_step(overshoot: f32) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        LoopbackPlan, PortRoute, clipboard_paths, compose_notification_title, loopback_plan,
-    };
+    use super::{LoopbackPlan, PortRoute, clipboard_paths, loopback_plan};
     use super::{SCROLL_ANIM_FRAME, scroll_anim_step};
     use super::{TitleSettle, settle_title, stages_clipboard_image};
     use super::{drag_scroll_step, fallback_chain, smooth_scroll_step};
@@ -3507,27 +3310,6 @@ mod tests {
             TitleSettle::QueueAndWait,
             "a different title still lands"
         );
-    }
-
-    #[test]
-    fn a_notification_title_keeps_at_most_two_segments() {
-        let ws = || Some("tty7".to_string());
-        assert_eq!(
-            compose_notification_title(None, Some("build-box".into()), ws()),
-            "build-box · tty7"
-        );
-        // An agent takes the machine's place rather than adding a third part.
-        assert_eq!(
-            compose_notification_title(Some("Claude".into()), Some("build-box".into()), ws()),
-            "Claude · tty7"
-        );
-        // A local pane has no machine label; a nameless workspace has no name.
-        assert_eq!(compose_notification_title(None, None, ws()), "tty7");
-        assert_eq!(
-            compose_notification_title(Some("Claude".into()), None, None),
-            "Claude"
-        );
-        assert_eq!(compose_notification_title(None, None, None), "tty7");
     }
 
     fn ws(target: RemoteTarget, with_spec: bool) -> PaneWorkspace {

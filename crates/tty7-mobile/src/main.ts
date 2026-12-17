@@ -12,7 +12,7 @@ import { impactFeedback, selectionFeedback } from "@tauri-apps/plugin-haptics";
 import * as api from "./api";
 import { TerminalMode } from "./proto/service";
 import { AgentKind, AgentStatus, CursorShape, LinkPath, type TerminalSettings } from "./proto/model";
-import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
+import { onAction } from "@tauri-apps/plugin-notification";
 import type {
   AgentState as AgentView,
   Host,
@@ -1202,7 +1202,7 @@ const SLOW_CONNECT_MS = 10_000;
  * network changed — are back well within it. */
 const QUIET_MS = 3_000;
 
-function hostScreen(host: Host, direction: "push" | "pop" = "pop") {
+function hostScreen(host: Host, direction: "push" | "pop" = "pop", revealPane?: string) {
   remember("last.host", host.id);
   go(direction, () => {
     connectedTo = host.name;
@@ -1415,6 +1415,20 @@ function hostScreen(host: Host, direction: "push" | "pop" = "pop") {
               lastTree = msg.state;
               trees.set(host.id, lastTree);
               seen.set(host.id, { link: seen.get(host.id)?.link ?? null, tabs: lastTree.tabs.length });
+              if (revealPane) {
+                const target = revealPane;
+                revealPane = undefined;
+                const pane = lastTree.panes.find((item) => item.id === target);
+                const tab = lastTree.tabs.find((item) => layoutPanes(item.layout!).includes(target));
+                const ws = tab && lastTree.workspaces.find((item) => item.tabIds.includes(tab.id!));
+                if (pane && tab && ws) {
+                  const { name } = paneTitle(lastTree, tab, pane);
+                  const ref = tabRef(lastTree, ws, tab, name);
+                  queueMicrotask(() => {
+                    if (alive) terminalScreen(host, pane, name, ref);
+                  });
+                }
+              }
               draw();
               break;
             case "link":
@@ -1507,12 +1521,6 @@ function paneTitle(tree: Tree, tab: TabView, pane: PaneView) {
 
 function statusClass(status: AgentStatus | undefined): string {
   return status?.replace("AGENT_STATUS_", "").toLowerCase() ?? "";
-}
-
-async function notifyTerminal(notification: { title?: string; body?: string }) {
-  let allowed = await isPermissionGranted();
-  if (!allowed) allowed = await requestPermission() === "granted";
-  if (allowed) sendNotification({ title: notification.title ?? "tty7", body: notification.body ?? "" });
 }
 
 /** A cell of a terminal: its row in the whole buffer, scrollback included, and its column. */
@@ -3845,8 +3853,6 @@ function terminalScreen(
             } else if (event.prompt) {
               atPrompt = !!event.prompt.atPrompt;
               runSoon();
-            } else if (event.notification) {
-              void notifyTerminal(event.notification).catch((error) => showBanner(errorText(error)));
             } else if (event.exited) {
               ended = true;
               live = false;
@@ -4065,6 +4071,21 @@ function terminalScreen(
 }
 
 if (prefs.lock) lock();
+
+async function revealNotification(target: string) {
+  const [hostId, paneId] = target.slice("tty7pane:".length).split("/");
+  const host = (await api.hosts()).find((item) => item.id === hostId);
+  if (host && paneId) hostScreen(host, "push", paneId);
+}
+
+if (android) {
+  void listen<string>("notification-tap", ({ payload }) => revealNotification(payload));
+} else {
+  void onAction(({ actionId, notification }) => {
+    const target = notification?.actionTypeId;
+    if (actionId === "tap" && target?.startsWith("tty7pane:")) void revealNotification(target);
+  });
+}
 
 // A pairing code opened as a link — the desktop's QR code, read by the
 // phone's camera — goes straight to pairing. The link is taken once, from

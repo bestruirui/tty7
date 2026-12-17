@@ -55,14 +55,9 @@ a real 1 from a stand-in.
 
 ## Top-level verbs
 
-### `tty7 [PATH]`
-No subcommand means the GUI. A running window is asked to come forward and open
-a tab at `PATH`; if none is registered, the app is launched instead. Without
-`PATH` it just activates the app. `-m` is refused — this verb drives the GUI on
-*this* machine. JSON: `{"path","delivered","launched"}`.
-
-A word in this position that does not name a path is treated as a mistyped verb
-and refused, rather than silently opening a window.
+### `tty7 <PATH>`
+Opens a local directory in tty7. Use `tty7 .` for the current directory.
+The desktop app reuses the running instance or starts one. JSON: `{"path": "...", "launched": true}`.
 
 ### `tty7 ls`
 Same as `ws ls`. Table: `WORKSPACE NAME TABS PANES ATTACHED`.
@@ -121,13 +116,9 @@ A line the shell rejects outright (a syntax error) exits 1 with
 JSON: `{"pane","command","exit","exit_code_known","timed_out","pane_exited","output","bytes","elapsed_ms"}`
 — `output` is the printed form, `bytes` the raw length.
 
-### `tty7 new [PATH] [--open]`
-Creates a workspace plus its first tab and shell, at `PATH` if given. Prints
-the workspace id. JSON: `{"id","pane","opened"}`.
-
-`--open` also puts a window on it, if a GUI is running on this machine — say
-so when you make a workspace for someone to look at. Without it the workspace
-is still listed in the GUI's switcher; it just waits there to be opened.
+### `tty7 new [PATH]`
+Creates a workspace and its first tab and shell, at `PATH` if given.
+The workspace appears in the GUI switcher. JSON: `{"workspace": …, "tab": …}`.
 
 ### `tty7 split [%PANE] (--v|--h) [--ratio R]`
 Alias of `pane split`. Splits `%PANE` (default `$TTY7_PANE`), spawning a shell

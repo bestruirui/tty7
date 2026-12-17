@@ -100,12 +100,6 @@ pub fn endpoint_path() -> io::Result<std::path::PathBuf> {
         .ok_or_else(|| io::Error::other("server configuration directory is unavailable"))
 }
 
-pub fn recorded_pid() -> Option<u32> {
-    tty7_common::config::read_json::<tty7_common::config::ServerRuntime>(&endpoint_path().ok()?)
-        .ok()??
-        .pid
-}
-
 pub fn forwarded_servers() -> io::Result<Vec<tty7_common::config::ForwardedServer>> {
     let path = tty7_common::paths::config_path("connections.json")
         .ok_or_else(|| io::Error::other("user directory is unavailable"))?;

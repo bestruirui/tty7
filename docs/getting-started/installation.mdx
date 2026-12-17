@@ -39,17 +39,9 @@ AppImage bundles its own X11/Wayland/font libraries.
     `arm64` one is native. Installing either over the other upgrades the same
     install.
 
-    The installer offers one optional setup task, off by default: **Add "Open in
-    tty7" to the folder context menu**. It writes shell verbs under `HKCU`, so
-    only your own Windows account is affected, and the uninstaller always takes
-    them back out.
-
-    A portable install can add or remove the same entries itself:
-
-    ```powershell
-    tty7-app.exe --register-explorer-menu
-    tty7-app.exe --unregister-explorer-menu
-    ```
+    tty7's Settings page on Windows has a switch for the Explorer context
+    menu. It adds or removes both **Open with tty7** and **Open here with tty7** for
+    your Windows account. The uninstaller removes both entries.
 
     The ZIP and installer both store configuration and state in
     `%USERPROFILE%\.tty7`. Development mode uses its dev subdirectory.

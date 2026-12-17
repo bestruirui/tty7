@@ -14,6 +14,7 @@ use tty7_proto::v1::{
 };
 
 use super::osc::Osc;
+use crate::notifications::PaneNotices;
 
 pub(crate) fn set_cwd(pane: &mut Pane, path: &str) {
     let windows = cfg!(windows);
@@ -48,6 +49,7 @@ pub struct Live {
     pub pane: Pane,
     pub size: TerminalSize,
     pub osc: Osc,
+    pub(crate) notices: PaneNotices,
     pub screen: super::screen::Screen,
     viewers: Vec<(Viewer, TerminalSize)>,
     desktop_size: TerminalSize,
@@ -284,6 +286,7 @@ impl Terminal {
                         desktop_size: size,
                         size,
                         osc: Osc::default(),
+                        notices: PaneNotices::default(),
                         screen,
                         viewers: Vec::new(),
                         generation: 0,

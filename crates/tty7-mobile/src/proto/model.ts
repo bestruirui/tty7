@@ -264,6 +264,7 @@ export interface ServerSettings {
   restoreSession?: boolean | undefined;
   restoreAgentSessions?: boolean | undefined;
   terminal?: TerminalSettings | undefined;
+  notifyThresholdSecs?: string | undefined;
 }
 
 export interface ServerSettings_EnvEntry {

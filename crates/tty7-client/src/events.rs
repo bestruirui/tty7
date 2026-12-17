@@ -1,34 +1,44 @@
-use tty7_proto::v1::{State, StateEvent, WatchStateRequest, state_change, state_event};
+use tty7_proto::v1::{
+    PaneNotification, ServerEvent, State, WatchEventsRequest, server_event, state_change,
+};
+
+pub enum Update {
+    State,
+    Notification(PaneNotification),
+}
 
 pub struct Subscription {
     pub state: State,
-    stream: tonic::Streaming<StateEvent>,
+    stream: tonic::Streaming<ServerEvent>,
 }
 
 impl Subscription {
     pub async fn open(client: &mut crate::connection::Client) -> Result<Self, tonic::Status> {
         let mut stream = client
             .rpc
-            .watch_state(WatchStateRequest {})
+            .watch_events(WatchEventsRequest {})
             .await?
             .into_inner();
-        let first = stream.message().await?.ok_or_else(|| {
-            tonic::Status::unavailable("state subscription ended before its snapshot")
-        })?;
-        let state_event::Event::Snapshot(state) = first.event.unwrap() else {
-            unreachable!("WatchState starts with a snapshot");
+        let first = stream
+            .message()
+            .await?
+            .ok_or_else(|| tonic::Status::unavailable("event stream ended before its snapshot"))?;
+        let Some(server_event::Event::Snapshot(state)) = first.event else {
+            return Err(tonic::Status::data_loss("expected initial state snapshot"));
         };
         Ok(Self { state, stream })
     }
 
-    pub async fn next(&mut self) -> Result<(), tonic::Status> {
+    pub async fn next(&mut self) -> Result<Update, tonic::Status> {
         let event = self
             .stream
             .message()
             .await?
-            .ok_or_else(|| tonic::Status::unavailable("state subscription ended"))?;
-        let state_event::Event::Changes(batch) = event.event.unwrap() else {
-            unreachable!("WatchState sends one initial snapshot");
+            .ok_or_else(|| tonic::Status::unavailable("event stream ended"))?;
+        let batch = match event.event {
+            Some(server_event::Event::Changes(batch)) => batch,
+            Some(server_event::Event::Notification(note)) => return Ok(Update::Notification(note)),
+            _ => return Err(tonic::Status::data_loss("unexpected event after snapshot")),
         };
         for update in batch.changes {
             match update.change.unwrap() {
@@ -55,7 +65,7 @@ impl Subscription {
             }
         }
         self.state.revision = batch.revision;
-        Ok(())
+        Ok(Update::State)
     }
 }
 

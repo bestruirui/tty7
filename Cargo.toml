@@ -6,7 +6,7 @@ default-members = ["crates/tty7-app", "crates/tty7-server", "crates/tty7-cli"]
 [workspace.package]
 edition = "2024"
 # All platforms share the release version.
-version = "26.12.14"
+version = "26.12.17"
 
 [workspace.dependencies]
 gpui-kit = "=0.12.0"
@@ -40,8 +40,8 @@ gpui-pre-macros = { opt-level = 3 }
 # throughput there; single codegen unit for the same reason.
 [profile.release]
 lto = "fat"
-strip = true
-
+strip = false
+debug = 1
 
 [profile.release.package.tty7-mobile]
 strip = true

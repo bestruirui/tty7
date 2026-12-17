@@ -278,8 +278,8 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::ThemeDuplicateFailed => "Не удалось создать копию темы",
         L10nKey::ThemeSaveFailed => "Не удалось сохранить тему",
         L10nKey::OpenInFileManagerFailed => "Не удалось открыть {path}",
-        L10nKey::ExplorerMenuOpenIn => "Открыть в tty7",
-        L10nKey::ExplorerMenuOpenHere => "Открыть tty7 здесь",
+        L10nKey::ExplorerMenuOpenIn => "Открыть с помощью tty7",
+        L10nKey::ExplorerMenuOpenHere => "Открыть здесь с помощью tty7",
         L10nKey::SettingsDuplicateToEdit => "Создать копию",
         L10nKey::SettingsHosts => "Хосты",
         L10nKey::SettingsNothingMatches => "Нет совпадений для {query}.",
@@ -472,6 +472,13 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsShowTrayIconDesc => {
             "Уведомляет, когда агент ждёт ввода, и переходит к его панели."
         }
+        L10nKey::SettingsExplorerContextMenu => "Контекстное меню Проводника",
+        L10nKey::SettingsExplorerContextMenuDesc => {
+            "Добавить или убрать команды tty7 в Проводнике."
+        }
+        L10nKey::SettingsExplorerContextMenuFailed => {
+            "Не удалось обновить контекстное меню Проводника."
+        }
         L10nKey::SettingsTabs => "Вкладки",
         L10nKey::SettingsNewTabPosition => "Место новой вкладки",
         L10nKey::SettingsNewTabPositionDesc => "Куда вставлять новую вкладку.",
@@ -486,20 +493,28 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsSidebarGroupingDesc => {
             "Группировать незакреплённые вкладки по репозиторию Git."
         }
-        L10nKey::SettingsNotifications => "Уведомления",
         L10nKey::SettingsWindow => "Запуск и восстановление",
-        L10nKey::SettingsNotifyOnCommandFinish => "Уведомлять о завершении команды",
+        L10nKey::SettingsNotifications => "Уведомления",
+        L10nKey::NotifyNever => "Никогда",
+        L10nKey::NotifyUnfocused => "Когда панель не в фокусе",
+        L10nKey::NotifyAlways => "Всегда",
+        L10nKey::SettingsNotifyOnAgent => "Уведомления агента",
+        L10nKey::SettingsNotifyOnAgentDesc => {
+            "Показывать уведомление на этом устройстве, когда агент ждёт ввода или завершает задачу."
+        }
+        L10nKey::SettingsNotifyOnCommandFinish => "Уведомления о командах",
         L10nKey::SettingsNotifyOnCommandFinishDesc => {
-            "Уведомлять о завершении долгой команды на переднем плане."
+            "Показывать уведомление на этом устройстве, когда команда завершается."
         }
-        L10nKey::SettingsNotifyThreshold => "Минимальное время команды",
+        L10nKey::SettingsNotifyThreshold => "Минимальная длительность команды",
         L10nKey::SettingsNotifyThresholdDesc => {
-            "Уведомлять, только если команда работала не меньше указанного времени."
+            "Сервер уведомляет все подключённые устройства о завершении команд, которые выполнялись не меньше указанного времени."
         }
-        L10nKey::NotifyModeNever => "Никогда",
-        L10nKey::NotifyModeUnfocused => "Когда окно неактивно",
-        L10nKey::NotifyModeAlways => "Всегда",
-        L10nKey::ProgramNotesDropped => "Другие уведомления этой панели не показаны",
+        L10nKey::SettingsSearchNotifyOnAgentKeywords => {
+            "агент ожидание ввод завершение уведомление"
+        }
+        L10nKey::SettingsSearchNotifyOnCommandFinishKeywords => "команда завершение уведомление",
+        L10nKey::SettingsSearchNotifyThresholdKeywords => "длительность порог секунды",
         L10nKey::SettingsStartupNormal => "Обычное",
         L10nKey::SettingsStartupMaximized => "Развёрнутое",
         L10nKey::SettingsStartupFullscreen => "На весь экран",
@@ -747,12 +762,6 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsSearchConfirmCloseKeywords => {
             "подтверждение закрытие вкладка панель запрос предупреждение занят работает всегда никогда confirm close closing tab pane ask prompt warn busy running idle always never"
         }
-        L10nKey::SettingsSearchNotifyOnCommandFinishKeywords => {
-            "уведомление завершение рабочий стол баннер долгая команда notification alert done osc desktop banner long command"
-        }
-        L10nKey::SettingsSearchNotifyThresholdKeywords => {
-            "уведомление секунды длительность долгая команда задержка notification alert seconds duration long command delay"
-        }
         L10nKey::SettingsSearchOhMyPiKeywords => {
             "агент интеграция расширение установка agent integration extension install omp oh my pi"
         }
@@ -812,6 +821,9 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         }
         L10nKey::SettingsSearchShowTrayIconKeywords => {
             "трей меню состояние агент внимание системный значок tray menu bar status item agent attention system icon"
+        }
+        L10nKey::SettingsSearchExplorerContextMenuKeywords => {
+            "проводник файловый менеджер контекстное меню папка каталог explorer file manager folder right click"
         }
         L10nKey::SettingsSearchSidebarGroupingKeywords => {
             "вкладки группы автоматически репозиторий хост закрепить разгруппировать заголовок боковая панель папка tabs group grouping auto repo repository git ssh host pinned pin ungrouped header sidebar flat folder"
@@ -975,16 +987,15 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::AppMenuRestartServer => "Перезапустить сервер tty7…",
         L10nKey::WindowUntitled => "Без имени",
         L10nKey::TrayShowTty7 => "Показать tty7",
-        L10nKey::TrayNotifications => "Уведомления",
         L10nKey::TrayAgentNeedsInput => "ждёт ввода",
-        L10nKey::AgentStatusWorking => "Работает",
-        L10nKey::AgentStatusWaiting => "Ждёт ввода",
-        L10nKey::AgentStatusDone => "Готово",
         L10nKey::NotifyCommandFinished => "Команда завершилась за {secs} с",
         L10nKey::NotifyCommandFinishedWithCommand => "{command}: завершено за {secs} с",
         L10nKey::NotifyAgentFinished => "Завершено за {secs} с",
         L10nKey::NotifyAgentWaiting => "Ждёт ответа",
         L10nKey::NotifyTurnFinished => "Ответ завершён",
+        L10nKey::AgentStatusWorking => "Работает",
+        L10nKey::AgentStatusWaiting => "Ждёт ввода",
+        L10nKey::AgentStatusDone => "Готово",
         L10nKey::TabTooltipMore => "Ещё",
         L10nKey::TabTooltipShowSidebar => "Показать боковую панель",
         L10nKey::TabTooltipHideSidebar => "Скрыть боковую панель",

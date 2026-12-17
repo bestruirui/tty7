@@ -271,8 +271,8 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::ThemeDuplicateFailed => "Could not duplicate the theme",
         L10nKey::ThemeSaveFailed => "Could not save the theme",
         L10nKey::OpenInFileManagerFailed => "Could not open {path}",
-        L10nKey::ExplorerMenuOpenIn => "Open in tty7",
-        L10nKey::ExplorerMenuOpenHere => "Open tty7 here",
+        L10nKey::ExplorerMenuOpenIn => "Open with tty7",
+        L10nKey::ExplorerMenuOpenHere => "Open here with tty7",
         L10nKey::SettingsDuplicateToEdit => "Duplicate to edit",
         L10nKey::SettingsHosts => "Hosts",
         L10nKey::SettingsNothingMatches => "Nothing matches {query}.",
@@ -442,6 +442,11 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         }
         L10nKey::SettingsShowTrayIcon => "Show tray icon",
         L10nKey::SettingsShowTrayIconDesc => "Alerts when an agent needs input; jumps to its pane.",
+        L10nKey::SettingsExplorerContextMenu => "Windows Explorer context menu",
+        L10nKey::SettingsExplorerContextMenuDesc => {
+            "Add or remove tty7 actions from File Explorer."
+        }
+        L10nKey::SettingsExplorerContextMenuFailed => "Could not update the Explorer context menu.",
         L10nKey::SettingsTabs => "Tabs",
         L10nKey::SettingsNewTabPosition => "New tab position",
         L10nKey::SettingsNewTabPositionDesc => "Where a freshly opened tab is inserted.",
@@ -454,20 +459,28 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::ConfirmCloseAlways => "Always",
         L10nKey::SettingsSidebarGrouping => "Auto grouping",
         L10nKey::SettingsSidebarGroupingDesc => "Group unpinned tabs by git repository.",
+        L10nKey::SettingsWindow => "Startup & restore",
         L10nKey::SettingsNotifications => "Notifications",
-        L10nKey::SettingsNotifyOnCommandFinish => "Notify on command finish",
+        L10nKey::NotifyNever => "Never",
+        L10nKey::NotifyUnfocused => "When unfocused",
+        L10nKey::NotifyAlways => "Always",
+        L10nKey::SettingsNotifyOnAgent => "Agent notifications",
+        L10nKey::SettingsNotifyOnAgentDesc => {
+            "Show a notification on this device when an agent waits for input or finishes a task."
+        }
+        L10nKey::SettingsNotifyOnCommandFinish => "Command notifications",
         L10nKey::SettingsNotifyOnCommandFinishDesc => {
-            "Alert when a long foreground command finishes."
+            "Show a notification on this device when a command finishes."
         }
         L10nKey::SettingsNotifyThreshold => "Minimum command duration",
         L10nKey::SettingsNotifyThresholdDesc => {
-            "Notify only when a command runs for at least this long."
+            "The server notifies all connected devices when a command finishes after running for at least this long."
         }
-        L10nKey::SettingsWindow => "Startup & restore",
-        L10nKey::NotifyModeNever => "Never",
-        L10nKey::NotifyModeUnfocused => "When unfocused",
-        L10nKey::NotifyModeAlways => "Always",
-        L10nKey::ProgramNotesDropped => "More notifications from this pane weren't shown",
+        L10nKey::SettingsSearchNotifyOnAgentKeywords => {
+            "agent waiting input finished notification alert"
+        }
+        L10nKey::SettingsSearchNotifyOnCommandFinishKeywords => "command finish notification alert",
+        L10nKey::SettingsSearchNotifyThresholdKeywords => "duration threshold seconds",
         L10nKey::SettingsStartupNormal => "Normal",
         L10nKey::SettingsStartupMaximized => "Maximized",
         L10nKey::SettingsStartupFullscreen => "Fullscreen",
@@ -672,12 +685,6 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsSearchConfirmCloseKeywords => {
             "confirm close closing tab pane ask prompt warn busy running idle always never"
         }
-        L10nKey::SettingsSearchNotifyOnCommandFinishKeywords => {
-            "notification alert done osc desktop banner long command"
-        }
-        L10nKey::SettingsSearchNotifyThresholdKeywords => {
-            "notification alert seconds duration long command delay"
-        }
         L10nKey::SettingsSearchOpacityKeywords => {
             "transparency translucent see through window alpha"
         }
@@ -734,6 +741,9 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsSearchScrollbackKeywords => "history buffer lines scroll",
         L10nKey::SettingsSearchShowTrayIconKeywords => {
             "tray menu bar status item agent attention system icon"
+        }
+        L10nKey::SettingsSearchExplorerContextMenuKeywords => {
+            "explorer file manager context menu folder directory right click shell"
         }
         L10nKey::SettingsSearchSidebarGroupingKeywords => {
             "tabs group grouping auto repo repository git ssh host pinned pin ungrouped header sidebar flat folder"
@@ -1209,16 +1219,15 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::AppMenuRestartServer => "Restart tty7 server…",
         L10nKey::WindowUntitled => "Untitled",
         L10nKey::TrayShowTty7 => "Show tty7",
-        L10nKey::TrayNotifications => "Notifications",
         L10nKey::TrayAgentNeedsInput => "needs input",
-        L10nKey::AgentStatusWorking => "Working",
-        L10nKey::AgentStatusWaiting => "Needs input",
-        L10nKey::AgentStatusDone => "Done",
         L10nKey::NotifyCommandFinished => "Command finished after {secs}s",
         L10nKey::NotifyCommandFinishedWithCommand => "{command} — finished after {secs}s",
         L10nKey::NotifyAgentFinished => "Finished after {secs}s",
         L10nKey::NotifyAgentWaiting => "Waiting for your input",
         L10nKey::NotifyTurnFinished => "Turn finished",
+        L10nKey::AgentStatusWorking => "Working",
+        L10nKey::AgentStatusWaiting => "Needs input",
+        L10nKey::AgentStatusDone => "Done",
         L10nKey::TabTooltipMore => "More",
         L10nKey::TabTooltipShowSidebar => "Show Sidebar",
         L10nKey::TabTooltipHideSidebar => "Hide Sidebar",

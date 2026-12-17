@@ -8,7 +8,6 @@ pub struct LocalLink {
     connecting: bool,
     installed: bool,
     retry_at: Option<std::time::Instant>,
-    requests: Option<tokio::task::JoinHandle<()>>,
 }
 impl Global for LocalLink {}
 
@@ -83,48 +82,6 @@ impl LocalLink {
             });
         })
         .detach();
-    }
-
-    pub(crate) fn on_connected(cx: &mut App, host: &Host) {
-        crate::core::launch::remember_local_version(host.info.version.clone());
-        if let Some(task) = cx.default_global::<Self>().requests.take() {
-            task.abort();
-        }
-        let mut client = (*host.client).clone();
-        let (events, mut requests) = tokio::sync::mpsc::unbounded_channel();
-        let task = crate::core::server::runtime().spawn(async move {
-            match client
-                .rpc
-                .watch_window_requests(tty7_client::v1::WatchWindowRequestsRequest {})
-                .await
-            {
-                Ok(response) => {
-                    let mut stream = response.into_inner();
-                    while let Ok(Some(request)) = stream.message().await {
-                        if events.send(request).is_err() {
-                            break;
-                        }
-                    }
-                }
-                Err(error) => log::warn!("window subscription failed: {error}"),
-            }
-        });
-        cx.spawn(async move |cx| {
-            while let Some(request) = requests.recv().await {
-                cx.update(|cx| {
-                    if let Some(workspace) = request.workspace_id {
-                        crate::ui::windows::open_named_workspace_from_cli(
-                            cx,
-                            workspace.parse().unwrap(),
-                        );
-                    } else {
-                        crate::ui::windows::open_from_cli(cx, request.path.map(Into::into));
-                    }
-                });
-            }
-        })
-        .detach();
-        cx.default_global::<Self>().requests = Some(task);
     }
 
     pub(crate) fn status_of(

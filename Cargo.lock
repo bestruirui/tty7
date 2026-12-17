@@ -6036,7 +6036,7 @@ dependencies = [
  "tokio",
  "tower-service",
  "tracing",
- "windows-registry 0.6.1",
+ "windows-registry 0.4.0",
 ]
 
 [[package]]
@@ -13378,7 +13378,7 @@ dependencies = [
 
 [[package]]
 name = "tty7-app"
-version = "26.12.14"
+version = "26.12.17"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -13422,18 +13422,20 @@ dependencies = [
  "tty7-common",
  "tty7-ghostty",
  "tty7-server",
+ "uds_windows",
  "unicode-segmentation",
  "url",
  "uuid",
  "windows 0.58.0",
  "windows-core 0.58.0",
+ "windows-registry 0.6.1",
  "windows-sys 0.61.2",
  "winresource",
 ]
 
 [[package]]
 name = "tty7-cli"
-version = "26.12.14"
+version = "26.12.17"
 dependencies = [
  "anyhow",
  "clap",
@@ -13453,7 +13455,7 @@ dependencies = [
 
 [[package]]
 name = "tty7-client"
-version = "26.12.14"
+version = "26.12.17"
 dependencies = [
  "base64 0.22.1",
  "serde_json",
@@ -13468,7 +13470,7 @@ dependencies = [
 
 [[package]]
 name = "tty7-common"
-version = "26.12.14"
+version = "26.12.17"
 dependencies = [
  "anyhow",
  "libc",
@@ -13491,7 +13493,7 @@ dependencies = [
 
 [[package]]
 name = "tty7-ghostty"
-version = "26.12.14"
+version = "26.12.17"
 dependencies = [
  "bindgen",
  "flate2",
@@ -13504,7 +13506,7 @@ dependencies = [
 
 [[package]]
 name = "tty7-mobile"
-version = "26.12.14"
+version = "26.12.17"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -13529,7 +13531,7 @@ dependencies = [
 
 [[package]]
 name = "tty7-proto"
-version = "26.12.14"
+version = "26.12.17"
 dependencies = [
  "pbjson",
  "pbjson-build",
@@ -13544,7 +13546,7 @@ dependencies = [
 
 [[package]]
 name = "tty7-server"
-version = "26.12.14"
+version = "26.12.17"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -13576,7 +13578,7 @@ dependencies = [
 
 [[package]]
 name = "tty7-transport"
-version = "26.12.14"
+version = "26.12.17"
 dependencies = [
  "anyhow",
  "hyper-util",

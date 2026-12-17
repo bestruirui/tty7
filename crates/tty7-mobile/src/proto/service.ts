@@ -290,21 +290,36 @@ export interface RevokeDeviceRequest {
   deviceId?: string | undefined;
 }
 
-export interface OpenWindowRequest {
-  path?: string | undefined;
-  workspaceId?: string | undefined;
+export interface WatchEventsRequest {
 }
 
-export interface OpenWindowResponse {
-  delivered?: boolean | undefined;
+export interface PaneNotification {
+  paneId?: string | undefined;
+  agent?: AgentKind | undefined;
+  workspaceName?: string | undefined;
+  raw?: TerminalNotification | undefined;
+  agentWaiting?: AgentWaiting | undefined;
+  agentFinished?: AgentFinished | undefined;
+  commandFinished?: CommandFinished | undefined;
 }
 
-export interface WatchStateRequest {
+export interface AgentWaiting {
+  message?: string | undefined;
 }
 
-export interface StateEvent {
+export interface AgentFinished {
+  elapsedSeconds?: string | undefined;
+}
+
+export interface CommandFinished {
+  command?: string | undefined;
+  elapsedSeconds?: string | undefined;
+}
+
+export interface ServerEvent {
   snapshot?: State | undefined;
   changes?: StateChanges | undefined;
+  notification?: PaneNotification | undefined;
 }
 
 export interface StateChanges {
@@ -321,9 +336,6 @@ export interface StateChange {
   removedPaneId?: string | undefined;
   settings?: ServerSettings | undefined;
   access?: RemoteAccessState | undefined;
-}
-
-export interface WatchWindowRequestsRequest {
 }
 
 export interface TerminalInput {
@@ -355,7 +367,6 @@ export interface TerminalEvent {
   clipboardWrite?: ClipboardWrite | undefined;
   prompt?: PromptState | undefined;
   commandFinished?: CommandResult | undefined;
-  notification?: TerminalNotification | undefined;
   shellMark?: ShellMark | undefined;
   exited?: TerminalExit | undefined;
   control?: TerminalControl | undefined;

@@ -60,12 +60,6 @@ RestartApplications=no
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-; Writing shell verbs is an install-time decision, the way VS Code and Git for
-; Windows treat theirs — not a runtime preference, so tty7 has no setting for
-; it. Off by default: the registry is user-visible system state. The keys land
-; under HKCU even for an all-users install, so this only ever affects whoever
-; ran the installer. Inno restores the previous choice when upgrading.
-Name: "explorermenu"; Description: "Add ""Open in tty7"" to the folder context menu"; GroupDescription: "Shell integration:"; Flags: unchecked
 
 [Files]
 Source: "{#StageDir}\tty7-app.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -93,27 +87,12 @@ Name: "{autoprograms}\tty7"; Filename: "{app}\tty7-app.exe"
 Name: "{autodesktop}\tty7"; Filename: "{app}\tty7-app.exe"; Tasks: desktopicon
 
 [Run]
-; The registry shape lives in core::explorer_context_menu, not here: the app
-; reads those same keys to decide whether an existing registration still points
-; at this install, and two hand-kept copies of the layout would drift. Runs
-; before the launch entry below so a first start already sees the final state.
-; skipifsilent because a silent run *is* the elevated in-place update (#504):
-; launching the app there would run it elevated, and under over-the-shoulder
-; elevation the menu would land in the administrator's hive, not the user's.
-; Skipping loses nothing: an upgrade keeps the install path, so the HKCU keys
-; a ticked first install wrote still point at the right executable.
-Filename: "{app}\tty7-app.exe"; Parameters: "--register-explorer-menu"; Tasks: explorermenu; Flags: runhidden waituntilterminated skipifsilent
 Filename: "{app}\tty7-app.exe"; Description: "{cm:LaunchProgram,tty7}"; Flags: nowait postinstall skipifsilent
 Filename: "{app}\tty7-app.exe"; Parameters: "--relaunch-after-update"; Flags: nowait runasoriginaluser; Check: RestartAfterUpdate
 
 [UninstallRun]
 ; Stop the server before removing the installed executable.
 Filename: "{app}\tty7-server.exe"; Parameters: "--stop"; Flags: runhidden waituntilterminated; RunOnceId: "StopDaemon"
-; Unconditional, and deliberately not gated on the task: an install that had the
-; menu registered and was later upgraded without the box ticked still holds the
-; keys, and verbs pointing at a deleted exe are worse than a no-op. Removing keys
-; that were never written succeeds silently.
-Filename: "{app}\tty7-app.exe"; Parameters: "--unregister-explorer-menu"; Flags: runhidden waituntilterminated; RunOnceId: "UnregisterExplorerMenu"
 
 [Code]
 function RestartAfterUpdate: Boolean;
@@ -191,14 +170,7 @@ begin
     RegWriteStringValue(HKEY_CURRENT_USER, 'Environment', 'Path', Rebuilt);
 end;
 
-(* Remove the optional Explorer verbs if this user enabled them in Settings.
-
-  The application owns only the final `tty7` subkeys. Deleting those trees
-  removes their command children without touching another application's verb
-  or a shared `shell` parent. Missing keys are the normal default and make both
-  calls harmless no-ops. This cleanup is uninstall-only: upgrades keep the
-  user's explicit registration, and the next app launch reports "Needs update"
-  if an install path ever changes. *)
+(* Remove the Explorer verbs managed by the application's Settings page. *)
 procedure RemoveExplorerContextMenu();
 begin
   RegDeleteKeyIncludingSubkeys(

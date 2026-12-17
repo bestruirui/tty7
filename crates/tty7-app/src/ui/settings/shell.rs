@@ -851,6 +851,7 @@ impl Tty7App {
                 SettingsSection::General => self.render_settings_general(cx),
                 SettingsSection::Appearance => self.render_settings_appearance(cx),
                 SettingsSection::Terminal => self.render_settings_terminal(cx),
+                SettingsSection::Notifications => self.render_settings_notifications(cx),
                 SettingsSection::KeyboardMouse => self.render_settings_input(cx),
                 SettingsSection::Ssh => self.render_settings_ssh(cx),
                 SettingsSection::Mobile => self.render_settings_mobile(cx),
@@ -1426,6 +1427,9 @@ impl Tty7App {
                 }
                 SettingsSection::Terminal => {
                     self.render_settings_terminal(cx);
+                }
+                SettingsSection::Notifications => {
+                    self.render_settings_notifications(cx);
                 }
                 SettingsSection::KeyboardMouse => {
                     self.render_settings_input(cx);

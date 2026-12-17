@@ -1,6 +1,7 @@
 use std::sync::{Arc, RwLock};
 
 use tty7_client::Client;
+use tty7_client::events::{Subscription, Update};
 use tty7_client::v1::{ServerInfo, State};
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct HostId(pub u64);
@@ -32,7 +33,7 @@ pub struct Host {
     pub client: Arc<Client>,
     pub info: ServerInfo,
     pub state: Arc<RwLock<Arc<State>>>,
-    pub updates: smol::channel::Receiver<Result<(), String>>,
+    pub updates: smol::channel::Receiver<Result<Update, String>>,
     inventory: tokio::sync::Mutex<
         Option<(
             std::time::Instant,
@@ -49,22 +50,19 @@ impl Host {
         mut client: Client,
         info: ServerInfo,
     ) -> Result<Arc<Self>, tonic::Status> {
-        let mut subscription = tty7_client::state::Subscription::open(&mut client).await?;
+        let mut subscription = Subscription::open(&mut client).await?;
         let state = Arc::new(RwLock::new(Arc::new(subscription.state.clone())));
         let shared = state.clone();
-        let (changed, updates) = smol::channel::bounded(1);
+        let (changed, updates) = smol::channel::bounded(32);
         let task = tokio::spawn(async move {
             loop {
-                match subscription.next().await {
-                    Ok(_) => {
-                        *shared.write().unwrap() = Arc::new(subscription.state.clone());
-                        // The shared state includes every batch; one pending notification is enough.
-                        let _ = changed.try_send(Ok(()));
-                    }
-                    Err(error) => {
-                        let _ = changed.send(Err(error.to_string())).await;
-                        return;
-                    }
+                let update = subscription.next().await.map_err(|error| error.to_string());
+                if matches!(update, Ok(Update::State)) {
+                    *shared.write().unwrap() = Arc::new(subscription.state.clone());
+                }
+                let ended = update.is_err();
+                if changed.send(update).await.is_err() || ended {
+                    return;
                 }
             }
         });

@@ -96,7 +96,6 @@ pub struct Config {
     /// either way.
     #[serde(default = "default_true")]
     pub sidebar_auto_grouping: bool,
-    pub notify_on_command_finish: NotifyMode,
     pub check_for_updates: bool,
     /// Whether a found update is fetched and verified before the user asks for
     /// it. On by default: it turns "spend five minutes downloading" into "press
@@ -119,12 +118,13 @@ pub struct Config {
     /// CLI output stays English so agent/script integrations are stable.
     #[serde(default = "default_gui_language")]
     pub gui_language: String,
-    #[serde(default = "default_notify_threshold_secs")]
-    pub notify_threshold_secs: u64,
     /// When closing a tab or a pane asks first — see [`ConfirmClose`].
     pub confirm_close: ConfirmClose,
     #[serde(default = "default_true")]
     pub show_tray_icon: bool,
+    pub explorer_context_menu: bool,
+    pub notify_on_agent: NotifyMode,
+    pub notify_on_command_finish: NotifyMode,
     pub bell: BellMode,
 
     pub macos_option_as_alt: bool,
@@ -263,27 +263,6 @@ pub enum WindowBackdrop {
     Off,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum NotifyMode {
-    Never,
-    #[default]
-    Unfocused,
-    Always,
-}
-
-impl NotifyMode {
-    /// Whether a notification goes out, given whether the reader is already
-    /// watching what it is about.
-    pub fn allows(self, watched: bool) -> bool {
-        match self {
-            NotifyMode::Never => false,
-            NotifyMode::Unfocused => !watched,
-            NotifyMode::Always => true,
-        }
-    }
-}
-
 /// The modifier that makes the mouse wheel resize the font.
 ///
 /// `Platform` is ⌘ on macOS and Ctrl elsewhere, stored rather than the
@@ -329,6 +308,15 @@ pub enum ConfirmClose {
     Never,
     #[default]
     WhenBusy,
+    Always,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NotifyMode {
+    Never,
+    #[default]
+    Unfocused,
     Always,
 }
 
@@ -414,14 +402,15 @@ impl Default for Config {
             right_panel_visible: false,
             right_panel_width: default_right_panel_width(),
             sidebar_auto_grouping: true,
-            notify_on_command_finish: NotifyMode::Unfocused,
             check_for_updates: true,
             auto_download_updates: true,
             install_cli_on_path: true,
             gui_language: default_gui_language(),
-            notify_threshold_secs: default_notify_threshold_secs(),
             confirm_close: ConfirmClose::WhenBusy,
             show_tray_icon: true,
+            explorer_context_menu: false,
+            notify_on_agent: NotifyMode::default(),
+            notify_on_command_finish: NotifyMode::default(),
             bell: BellMode::Visual,
             macos_option_as_alt: false,
             mouse_hide_while_typing: true,
@@ -582,7 +571,6 @@ impl Config {
             self.mouse_scroll_multiplier = Config::default().mouse_scroll_multiplier;
         }
         self.mouse_scroll_multiplier = self.mouse_scroll_multiplier.clamp(0.1, 10.0);
-        self.notify_threshold_secs = self.notify_threshold_secs.clamp(1, 3600);
         self.window_opacity = self
             .window_opacity
             .filter(|o| o.is_finite())
@@ -668,10 +656,6 @@ fn default_word_separators() -> String {
     ",│`|:\"' ()[]{}<>\t".to_string()
 }
 
-fn default_notify_threshold_secs() -> u64 {
-    10
-}
-
 fn default_prefix() -> String {
     "ctrl-b".to_string()
 }
@@ -736,15 +720,6 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn notify_mode_holds_back_only_what_is_watched_under_unfocused() {
-        for watched in [false, true] {
-            assert!(!NotifyMode::Never.allows(watched));
-            assert!(NotifyMode::Always.allows(watched));
-            assert_eq!(NotifyMode::Unfocused.allows(watched), !watched);
-        }
-    }
 
     #[test]
     fn profile_usage_score_ranks_frequency_and_recency() {
@@ -1095,12 +1070,8 @@ mod tests {
     fn behavior_enums_require_known_values() {
         assert!(serde_json::from_str::<Config>(r#"{"new_tab_position": "middle"}"#).is_err());
 
-        let cfg: Config = serde_json::from_str(
-            r#"{"new_tab_position": "end", "notify_on_command_finish": "always"}"#,
-        )
-        .unwrap();
+        let cfg: Config = serde_json::from_str(r#"{"new_tab_position": "end"}"#).unwrap();
         assert_eq!(cfg.new_tab_position, NewTabPosition::End);
-        assert_eq!(cfg.notify_on_command_finish, NotifyMode::Always);
     }
 
     #[test]
@@ -1160,12 +1131,10 @@ mod tests {
     fn terminal_preferences_default_and_parse() {
         let cfg = Config::default();
         assert!(cfg.mouse_reporting);
-        assert_eq!(cfg.notify_threshold_secs, 10);
         assert_eq!(cfg.bell, BellMode::Visual);
 
         let cfg: Config = serde_json::from_str(r#"{"font_size": 15.0}"#).unwrap();
         assert!(cfg.mouse_reporting);
-        assert_eq!(cfg.notify_threshold_secs, 10);
         assert_eq!(cfg.bell, BellMode::Visual);
 
         let cfg: Config =
@@ -1200,21 +1169,6 @@ mod tests {
             serde_json::to_string(&MouseZoomModifier::None).unwrap(),
             "\"none\""
         );
-    }
-
-    #[test]
-    fn sanitize_clamps_notify_threshold_into_band() {
-        let clamp = |n: u64| {
-            let mut cfg = Config {
-                notify_threshold_secs: n,
-                ..Config::default()
-            };
-            cfg.sanitize();
-            cfg.notify_threshold_secs
-        };
-        assert_eq!(clamp(0), 1);
-        assert_eq!(clamp(10), 10);
-        assert_eq!(clamp(100_000), 3600);
     }
 
     #[test]
@@ -1354,7 +1308,6 @@ mod tests {
             let cfg = cx.global_mut::<Config>();
             cfg.font_size = 18.0;
             cfg.ssh_warn_on_close = true;
-            cfg.notify_threshold_secs = 73;
             cfg.ssh_profiles = vec![profile.clone()];
         });
         app.quit();
@@ -1362,7 +1315,6 @@ mod tests {
         let (loaded, _) = Config::load_with_outcome();
         assert_eq!(loaded.font_size, 18.0);
         assert!(loaded.ssh_warn_on_close);
-        assert_eq!(loaded.notify_threshold_secs, 73);
         assert_eq!(loaded.ssh_profiles, vec![profile]);
     }
 

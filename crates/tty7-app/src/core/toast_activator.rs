@@ -103,7 +103,7 @@ impl INotificationActivationCallback_Impl for Activator_Impl {
             // for the duration of the call.
             unsafe { invoked_args.to_string() }.unwrap_or_default()
         };
-        crate::terminal::toast_activated(&launch);
+        super::notifications::toast_activated(&launch);
         Ok(())
     }
 }

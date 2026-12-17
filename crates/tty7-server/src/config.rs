@@ -103,6 +103,8 @@ pub async fn validate(config: &mut tty7_proto::v1::ServerSettings) -> Result<(),
     if config.restore_session.is_none() || config.restore_agent_sessions.is_none() {
         return Err(Status::invalid_argument("restore settings are required"));
     }
+    let threshold = config.notify_threshold_secs.get_or_insert(10);
+    *threshold = (*threshold).clamp(1, 3600);
     for shell in config.shell.iter_mut() {
         let program = shell
             .program

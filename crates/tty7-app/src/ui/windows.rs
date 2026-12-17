@@ -4,7 +4,8 @@ use gpui::{
 };
 
 use crate::core::config::{Config, StartupMode};
-use crate::core::session::{WorkspaceId, WorkspaceStore};
+use crate::core::server::HostId;
+use crate::core::session::{RemoteRef, WorkspaceId, WorkspaceStore};
 use crate::ui::app::Tty7App;
 use crate::ui::i18n::{L10nKey, t, t_fmt, t_plural};
 use crate::ui::theme::set_menus;
@@ -105,6 +106,21 @@ impl WindowRegistry {
             .and_then(|w| w.app.upgrade())
     }
 
+    pub(crate) fn focused_terminal(cx: &mut App) -> Option<(HostId, uuid::Uuid)> {
+        cx.active_window()?
+            .update(cx, |_, window, cx| {
+                if !window.is_window_active() {
+                    return None;
+                }
+                let app = Self::app_in(cx, window)?;
+                let app = app.read(cx);
+                let slot = app.tabs.get(app.active)?.pane.focused_leaf(window, cx)?;
+                let view = slot.terminal()?.read(cx);
+                Some((view.host_id, view.pane_id))
+            })
+            .ok()?
+    }
+
     pub fn app_for(cx: &mut App, workspace: WorkspaceId) -> Option<WeakEntity<Tty7App>> {
         Self::sweep(cx);
         cx.global::<Self>()
@@ -178,6 +194,85 @@ impl WindowRegistry {
     }
 }
 
+pub(super) fn surface_window(window: &mut Window, cx: &mut App) {
+    cx.activate(true);
+    window.activate_window();
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, HWND_TOP, IsIconic, SW_RESTORE, SWP_NOMOVE, SWP_NOSIZE,
+            SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindow,
+        };
+        if let Ok(RawWindowHandle::Win32(handle)) =
+            HasWindowHandle::window_handle(window).map(|handle| handle.as_raw())
+        {
+            let hwnd = handle.hwnd.get() as _;
+            // SAFETY: GPUI keeps the window alive throughout this call.
+            unsafe {
+                if IsIconic(hwnd) != 0 {
+                    ShowWindow(hwnd, SW_RESTORE);
+                }
+                if GetForegroundWindow() != hwnd {
+                    SetWindowPos(
+                        hwnd,
+                        HWND_TOP,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                    );
+                    SetForegroundWindow(hwnd);
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn open_terminal(cx: &mut App, host: HostId, pane_id: uuid::Uuid) -> bool {
+    let Some(state) = crate::ui::machine_mirror::MachineMirrors::machine(cx, host) else {
+        return false;
+    };
+    let Some(workspace) = state.workspace_for_pane(&pane_id.to_string()) else {
+        reopen(cx);
+        return true;
+    };
+    let workspace = workspace
+        .id
+        .as_ref()
+        .unwrap()
+        .parse::<WorkspaceId>()
+        .unwrap();
+    let workspace = if host.is_local() {
+        workspace
+    } else {
+        let target = WorkspaceStore::all(cx)
+            .views
+            .iter()
+            .filter_map(|view| view.host.as_ref())
+            .find(|remote| remote.target.host_id() == host)
+            .map(|remote| remote.target.clone());
+        let Some(target) = target else { return false };
+        WorkspaceStore::claim_remote(cx, RemoteRef::new(target, workspace))
+    };
+    if WindowRegistry::window_for(cx, workspace).is_none() {
+        open_at(cx, Some(workspace), None);
+    }
+    let Some(handle) = WindowRegistry::window_for(cx, workspace) else {
+        return false;
+    };
+    let Some(app) = WindowRegistry::app_for(cx, workspace) else {
+        return false;
+    };
+    handle
+        .update(cx, |_, window, cx| {
+            surface_window(window, cx);
+            app.update(cx, |app, cx| app.reveal_terminal(pane_id, window, cx))
+        })
+        .is_ok_and(|result| result.is_ok())
+}
+
 /// Reveals `workspace` and activates one of its tabs. The window may already be
 /// open, may belong to this process but be behind, or may not exist yet — the
 /// caller does not care which. The tab is named by id rather than position
@@ -191,7 +286,7 @@ pub fn open_at_tab(cx: &mut App, workspace: WorkspaceId, tab: uuid::Uuid) {
         return;
     };
     let _ = handle.update(cx, |_, window, cx| {
-        window.activate_window();
+        surface_window(window, cx);
         let _ = app.update(cx, |this, cx| {
             // A window opened just now may still be hydrating its tabs, so the
             // request parks until the tab arrives rather than probing once.
@@ -301,28 +396,14 @@ pub fn open_at_ready(
     .detach();
 }
 
-/// A named workspace is the one that gets the window: the CLI made it, knows
-/// its id, and no other window would do. Everything else is `tty7 [PATH]`,
-/// where the CLI has no opinion and this process picks.
-pub fn open_named_workspace_from_cli(cx: &mut App, workspace: WorkspaceId) {
-    cx.activate(true);
-    open_at(cx, Some(workspace), None);
-    if let Some(handle) = WindowRegistry::window_for(cx, workspace) {
-        let _ = handle.update(cx, |_, window, _| window.activate_window());
-    }
-}
-
-pub fn open_from_cli(cx: &mut App, path: Option<std::path::PathBuf>) {
-    // Only the GUI process knows which of its windows was focused most recently.
-    // The daemon deliberately routes to a process, then leaves window selection
-    // to this registry.
+pub fn open_external(cx: &mut App, path: Option<std::path::PathBuf>) {
     let workspace = if path.is_some() {
         WindowRegistry::most_recent_local(cx)
     } else {
         WindowRegistry::most_recent(cx)
     };
     let Some(workspace) = workspace else {
-        open_missing_cli_window_with(cx, path, open_at);
+        open_missing_window_with(cx, path, open_at);
         return;
     };
     let Some(handle) = WindowRegistry::window_for(cx, workspace) else {
@@ -332,18 +413,17 @@ pub fn open_from_cli(cx: &mut App, path: Option<std::path::PathBuf>) {
         return;
     };
 
-    cx.activate(true);
     let _ = handle.update(cx, move |_, window, cx| {
         if let Some(path) = path {
             app.update(cx, |app, cx| app.new_tab_at(path, window, cx));
         }
-        window.activate_window();
+        surface_window(window, cx);
     });
 }
 
 /// Runs a local command in a new tab of the most recently active local
 /// workspace, restoring or creating one if every open window is remote or
-/// absent. Takes the same route as [`open_from_cli`], for the same reason: a
+/// absent. Takes the same route as [`open_external`], for the same reason: a
 /// window whose layout is still being pulled has to be opened into by the
 /// pull, not underneath it.
 pub fn run_local_command(cx: &mut App, cwd: std::path::PathBuf, command: String) {
@@ -363,8 +443,7 @@ fn activate(cx: &mut App, workspace: WorkspaceId) {
     let Some(handle) = WindowRegistry::window_for(cx, workspace) else {
         return;
     };
-    cx.activate(true);
-    let _ = handle.update(cx, |_, window, _| window.activate_window());
+    let _ = handle.update(cx, |_, window, cx| surface_window(window, cx));
 }
 
 fn run_local_command_in(
@@ -395,7 +474,7 @@ pub type RestoreTarget = (WorkspaceId, usize);
 ///
 /// A launch that carries a directory restores the last layout exactly like a
 /// pathless one does, and the directory becomes another tab in it. The two used
-/// to disagree: "Open in tty7" from Explorer, or `tty7 <PATH>`, skipped the
+/// to disagree: "Open with tty7" from Explorer, or `tty7 .`, skipped the
 /// restore outright whenever no window was already up, so a folder opened that
 /// way came back as one blank terminal with the previous tabs nowhere — still
 /// live on the machine, but reachable only through the switcher.
@@ -452,11 +531,11 @@ pub fn announce_detached_at_launch(cx: &mut App, restored: Option<RestoreTarget>
     });
 }
 
-/// Opens a window after CLI routing reaches a GUI process with no live windows.
+/// Opens a window when a running GUI has no live windows.
 ///
 /// Both shapes of request follow the same restoration policy as normal startup;
 /// see [`restore_target`] for the one way a path narrows it.
-fn open_missing_cli_window_with(
+fn open_missing_window_with(
     cx: &mut App,
     path: Option<std::path::PathBuf>,
     open: impl FnOnce(&mut App, Option<WorkspaceId>, Option<std::path::PathBuf>),
@@ -486,7 +565,7 @@ fn reopen_with(
 ) {
     match WindowRegistry::most_recent(cx) {
         Some(workspace) => activate(cx, workspace),
-        None => open_missing_cli_window_with(cx, None, open),
+        None => open_missing_window_with(cx, None, open),
     }
 }
 
@@ -898,7 +977,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_pathless_cli_request_restores_a_workspace_when_no_window_is_open(
+    fn a_pathless_request_restores_a_workspace_when_no_window_is_open(
         cx: &mut gpui::TestAppContext,
     ) {
         let view = WindowView::default();
@@ -913,7 +992,7 @@ mod tests {
                     active: Some(restored),
                 },
             );
-            open_missing_cli_window_with(cx, None, |_, workspace, path| {
+            open_missing_window_with(cx, None, |_, workspace, path| {
                 opened = Some((workspace, path));
             });
         });
@@ -922,14 +1001,12 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_pathless_cli_request_creates_a_default_window_without_history(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn a_pathless_request_creates_a_default_window_without_history(cx: &mut gpui::TestAppContext) {
         let mut opened = None;
 
         cx.update(|cx| {
             WorkspaceStore::install_for_test(cx, WindowViews::default());
-            open_missing_cli_window_with(cx, None, |_, workspace, path| {
+            open_missing_window_with(cx, None, |_, workspace, path| {
                 opened = Some((workspace, path));
             });
         });
@@ -1001,7 +1078,7 @@ mod tests {
     fn a_request_carrying_a_path_restores_the_layout_and_brings_the_path_along(
         cx: &mut gpui::TestAppContext,
     ) {
-        // The Explorer "Open in tty7" case with no window up: the folder is
+        // The Explorer "Open with tty7" case with no window up: the folder is
         // wanted *and* so are the tabs that were there, which used to be
         // dropped on the floor by every launch that named a directory.
         let view = WindowView::default();
@@ -1017,7 +1094,7 @@ mod tests {
                     active: Some(restored),
                 },
             );
-            open_missing_cli_window_with(cx, Some(path.clone()), |_, workspace, path| {
+            open_missing_window_with(cx, Some(path.clone()), |_, workspace, path| {
                 opened = Some((workspace, path));
             });
         });
@@ -1047,7 +1124,7 @@ mod tests {
                     active: Some(remote_id),
                 },
             );
-            open_missing_cli_window_with(cx, Some(path.clone()), |_, workspace, path| {
+            open_missing_window_with(cx, Some(path.clone()), |_, workspace, path| {
                 opened = Some((workspace, path));
             });
         });

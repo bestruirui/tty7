@@ -10,6 +10,7 @@ use tonic::{Request, Response, Status};
 use tty7_proto::v1::tty7_service_server::Tty7Service;
 use tty7_proto::v1::*;
 
+use crate::notifications::Publisher;
 use crate::state::{Store, required_id, validate_groups};
 use crate::terminal::pane::{SizeAction, Terminal, Viewer, set_cwd, validate_size};
 
@@ -20,7 +21,6 @@ pub struct Service {
     pub auth: Arc<crate::auth::Auth>,
     pub terminals: Arc<Mutex<HashMap<String, Arc<Terminal>>>>,
     pub shutdown: watch::Sender<bool>,
-    pub windows: Arc<Mutex<Vec<mpsc::Sender<Result<OpenWindowRequest, Status>>>>>,
     mobile_access: Arc<crate::mobile_access::MobileAccess>,
 }
 
@@ -536,9 +536,15 @@ impl Service {
                 {
                     match event.event.unwrap() {
                         terminal_event::Event::Output(bytes) => {
-                            let config = service.store.snapshot().await.settings.unwrap();
+                            let state = service.store.snapshot().await;
+                            let config = state.settings.as_ref().unwrap();
+                            let publisher = Publisher {
+                                channel: &service.store.events,
+                                state: &state,
+                                pane_id: &terminal.id,
+                            };
                             let mut aliases = crate::agent::launch_aliases(&config.agent_launch);
-                            aliases.extend(config.agent_commands);
+                            aliases.extend(config.agent_commands.clone());
                             let parsed = (|| -> Result<_, Status> {
                                 use tty7_ghostty::*;
                                 let mut live = terminal.live.lock().unwrap();
@@ -592,22 +598,45 @@ impl Service {
                                         &mut live.screen.effects.lock().unwrap().prompts,
                                     );
                                     for (kind, command, exit) in prompts {
-                                        let crate::terminal::pane::Live { pane, osc, .. } =
-                                            &mut *live;
+                                        let crate::terminal::pane::Live {
+                                            pane, osc, notices, ..
+                                        } = &mut *live;
+                                        let hook_reported =
+                                            pane.agent.as_ref().is_some_and(|a| a.hook_reported);
+                                        if kind == GHOSTTY_SEMANTIC_PROMPT_OUTPUT_START {
+                                            notices.command_started();
+                                        }
                                         refresh_git |= kind == GHOSTTY_SEMANTIC_PROMPT_COMMAND_END;
                                         for event in
                                             osc.semantic(pane, kind, command, exit, &aliases)
                                         {
+                                            if let Some(terminal_event::Event::CommandFinished(
+                                                result,
+                                            )) = &event.event
+                                            {
+                                                notices.command_finished(
+                                                    &publisher,
+                                                    result,
+                                                    hook_reported,
+                                                );
+                                            }
                                             let _ = terminal.events.send(event);
                                         }
                                     }
                                     let unknown = std::mem::take(
                                         &mut live.screen.effects.lock().unwrap().unknown,
                                     );
+                                    let mut notes = std::mem::take(
+                                        &mut live.screen.effects.lock().unwrap().notifications,
+                                    );
                                     for unknown in unknown {
-                                        for event in live.osc.unknown(&unknown) {
+                                        for event in live.osc.unknown(&unknown, &mut notes) {
                                             let _ = terminal.events.send(event);
                                         }
+                                    }
+                                    let agent = live.pane.agent.as_ref().and_then(|a| a.kind);
+                                    for note in notes {
+                                        live.notices.program(&publisher, agent, note);
                                     }
                                     for event in std::mem::take(
                                         &mut live.screen.effects.lock().unwrap().events,
@@ -710,10 +739,9 @@ impl Service {
 
 #[tonic::async_trait]
 impl Tty7Service for Service {
-    type WatchStateStream = ReceiverStream<Result<StateEvent, Status>>;
+    type WatchEventsStream = ReceiverStream<Result<ServerEvent, Status>>;
     type ListShellsStream =
         std::pin::Pin<Box<dyn tokio_stream::Stream<Item = Result<ShellInfo, Status>> + Send>>;
-    type WatchWindowRequestsStream = ReceiverStream<Result<OpenWindowRequest, Status>>;
     type TerminalStream = ReceiverStream<Result<TerminalEvent, Status>>;
     type ExecuteCommandStream = ReceiverStream<Result<ExecuteCommandResponse, Status>>;
     type RunCommandStream = ReceiverStream<Result<RunCommandResponse, Status>>;
@@ -1460,7 +1488,7 @@ impl Tty7Service for Service {
         let command = request
             .command
             .ok_or_else(|| Status::invalid_argument("command is required"))?;
-        let mut events = {
+        let (mut events, pane) = {
             let mut live = terminal.live.lock().unwrap();
             if !live.osc.prompt.active || live.pane.busy != Some(false) {
                 return Err(Status::failed_precondition(
@@ -1468,8 +1496,14 @@ impl Tty7Service for Service {
                 ));
             }
             live.pane.busy = Some(true);
-            terminal.events.subscribe()
+            (terminal.events.subscribe(), live.pane.clone())
         };
+        self.store
+            .edit(false, move |data| {
+                data.update_pane(pane, false);
+                Ok(())
+            })
+            .await?;
         terminal.write(format!("{command}\r").into_bytes()).await?;
         let (sender, receiver) = mpsc::channel(32);
         let size = terminal.live.lock().unwrap().size.clone();
@@ -2027,32 +2061,30 @@ impl Tty7Service for Service {
         Ok(Response::new(pbjson_types::Empty {}))
     }
 
-    async fn watch_state(
+    async fn watch_events(
         &self,
-        _: Request<WatchStateRequest>,
-    ) -> Result<Response<Self::WatchStateStream>, Status> {
-        let (snapshot, mut changes) = self.store.subscribe().await;
+        _: Request<WatchEventsRequest>,
+    ) -> Result<Response<Self::WatchEventsStream>, Status> {
+        let (snapshot, mut events) = self.store.subscribe().await;
         let (sender, receiver) = mpsc::channel(32);
         sender
-            .send(Ok(StateEvent {
-                event: Some(state_event::Event::Snapshot(snapshot)),
+            .send(Ok(ServerEvent {
+                event: Some(server_event::Event::Snapshot(snapshot)),
             }))
             .await
             .unwrap();
         let mut shutdown = self.shutdown.subscribe();
         tokio::spawn(async move {
             loop {
-                let batch = tokio::select! {
+                let event = tokio::select! {
                     _ = sender.closed() => return,
                     _ = shutdown.changed() => return,
-                    batch = changes.recv() => batch,
+                    event = events.recv() => event,
                 };
-                match batch {
-                    Ok(batch) => {
+                match event {
+                    Ok(event) => {
                         if sender
-                            .send(Ok(StateEvent {
-                                event: Some(state_event::Event::Changes(batch)),
-                            }))
+                            .send(Ok(ServerEvent { event: Some(event) }))
                             .await
                             .is_err()
                         {
@@ -2062,7 +2094,7 @@ impl Tty7Service for Service {
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         let _ = sender
                             .send(Err(Status::resource_exhausted(
-                                "state subscriber fell behind",
+                                "event subscriber fell behind",
                             )))
                             .await;
                         return;
@@ -2334,6 +2366,7 @@ impl Tty7Service for Service {
                 .ok_or_else(|| Status::invalid_argument("invalid agent kind"))?;
         }
         let terminal = self.terminal(&id)?;
+        let state = self.store.snapshot().await;
         let pane = {
             let mut live = terminal.live.lock().unwrap();
             if live.closed {
@@ -2349,8 +2382,16 @@ impl Tty7Service for Service {
                     ));
                 }
             }
-            let agent = live.pane.agent.get_or_insert_with(AgentState::default);
+            let crate::terminal::pane::Live { pane, notices, .. } = &mut *live;
+            let agent = pane.agent.get_or_insert_with(AgentState::default);
+            let previous = agent.status();
             agent.apply_event(&request);
+            let publisher = Publisher {
+                channel: &self.store.events,
+                state: &state,
+                pane_id: &id,
+            };
+            notices.agent_changed(&publisher, previous, agent);
             if let Some(cwd) = request.cwd {
                 set_cwd(&mut live.pane, &cwd);
             }
@@ -2375,39 +2416,6 @@ impl Tty7Service for Service {
             .await
             .map_err(|error| Status::internal(error.to_string()))?;
         Ok(Response::new(result))
-    }
-
-    async fn watch_window_requests(
-        &self,
-        _: Request<WatchWindowRequestsRequest>,
-    ) -> Result<Response<Self::WatchWindowRequestsStream>, Status> {
-        let (sender, receiver) = mpsc::channel(32);
-        let mut windows = self.windows.lock().unwrap();
-        windows.retain(|sender| !sender.is_closed());
-        windows.push(sender);
-        Ok(Response::new(ReceiverStream::new(receiver)))
-    }
-
-    async fn open_window(
-        &self,
-        request: Request<OpenWindowRequest>,
-    ) -> Result<Response<OpenWindowResponse>, Status> {
-        let mut request = request.into_inner();
-        request.workspace_id = request
-            .workspace_id
-            .take()
-            .map(|id| required_id(Some(id)))
-            .transpose()?;
-        let target = {
-            let mut windows = self.windows.lock().unwrap();
-            windows.retain(|sender| !sender.is_closed());
-            windows.last().cloned()
-        };
-        let delivered = match target {
-            Some(target) => target.send(Ok(request)).await.is_ok(),
-            None => false,
-        };
-        Ok(Response::new(OpenWindowResponse { delivered }))
     }
 }
 
@@ -2538,7 +2546,6 @@ pub async fn serve() -> anyhow::Result<()> {
             !restore && saved_path.exists(),
         ),
         terminals: Default::default(),
-        windows: Default::default(),
         shutdown: watch::channel(false).0,
         mobile_access: crate::mobile_access::MobileAccess::new(),
     };
@@ -2596,7 +2603,6 @@ pub async fn serve() -> anyhow::Result<()> {
                     .subscribe()
                     .wait_for(|stopping| *stopping)
                     .await;
-                service.windows.lock().unwrap().clear();
             })
             .await?;
         service.mobile_access.stop().await;

@@ -1,4 +1,4 @@
-//! The pages that are rows and nothing else: General, the text and window
+//! The pages that are rows and nothing else: General, Notifications, the text and window
 //! halves of Appearance, Terminal, Keyboard & Mouse, and About.
 
 use std::rc::Rc;
@@ -8,6 +8,27 @@ use super::shell::{MenuEntry, SearchOption};
 use super::*;
 
 impl Tty7App {
+    #[cfg(windows)]
+    pub(super) fn update_explorer_context_menu(
+        &mut self,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let result = if enabled {
+            crate::core::explorer_context_menu::register()
+        } else {
+            crate::core::explorer_context_menu::unregister()
+        };
+        match result {
+            Ok(()) => self.update_config(cx, |cfg| cfg.explorer_context_menu = enabled),
+            Err(error) => {
+                log::warn!("could not update the Explorer context menu: {error}");
+                window.push_notification(t(L10nKey::SettingsExplorerContextMenuFailed), cx);
+            }
+        }
+    }
+
     pub(crate) fn render_settings_general(&self, cx: &mut Context<Self>) -> AnyElement {
         let cfg = cx.global::<Config>();
         let current_lang = crate::ui::i18n::language_or_default(&cfg.gui_language);
@@ -79,19 +100,13 @@ impl Tty7App {
             .is_some_and(|config| config.restore_session.unwrap());
         let remember_window_size = cfg.remember_window_size;
         let show_tray_icon = cfg.show_tray_icon;
-        let notify_idx = match cfg.notify_on_command_finish {
-            NotifyMode::Never => 0,
-            NotifyMode::Unfocused => 1,
-            NotifyMode::Always => 2,
-        };
-        // Exact-match highlight with a "Custom (Ns)" fallback: a hand-set 20s
-        // used to light up "30s" (#550).
-        let (threshold_sel, threshold_custom) = preset_choice(
-            &NOTIFY_THRESHOLD_BUCKETS,
-            cfg.notify_threshold_secs,
-            |secs| format!("{secs}s"),
+        #[cfg(windows)]
+        let explorer_context_menu = self.settings_switch(
+            "wt-explorer-context-menu",
+            cfg.explorer_context_menu,
+            cx,
+            |this, on, window, cx| this.update_explorer_context_menu(on, window, cx),
         );
-
         let startup = self.settings_choice(
             "wt-startup",
             &[
@@ -125,95 +140,128 @@ impl Tty7App {
         let tray = self.settings_switch("wt-tray-icon", show_tray_icon, cx, |this, on, _, cx| {
             this.update_config(cx, |cfg| cfg.show_tray_icon = on)
         });
-        let notify = self.settings_choice(
-            "wt-notify",
-            &[
-                t(L10nKey::NotifyModeNever),
-                t(L10nKey::NotifyModeUnfocused),
-                t(L10nKey::NotifyModeAlways),
-            ],
-            notify_idx,
-            cx,
-            |this, ix, _w, cx| {
-                let mode = match ix {
-                    0 => NotifyMode::Never,
-                    1 => NotifyMode::Unfocused,
-                    _ => NotifyMode::Always,
-                };
-                this.update_config(cx, |cfg| cfg.notify_on_command_finish = mode);
-            },
-        );
-        let threshold = self.settings_choice_full(
-            "wt-notify-threshold",
-            &NOTIFY_THRESHOLD_LABELS,
-            threshold_sel,
-            threshold_custom,
-            cx,
-            |this, ix, _w, cx| {
-                let secs = NOTIFY_THRESHOLD_BUCKETS
-                    .get(ix)
-                    .copied()
-                    .unwrap_or(Config::default().notify_threshold_secs);
-                this.set_notify_threshold(secs, cx);
-            },
-        );
-
+        let startup_rows = vec![
+            self.settings_row(
+                t(L10nKey::SettingsStartupWindow),
+                t(L10nKey::SettingsStartupWindowDesc),
+                startup,
+                cx,
+            )
+            .into_any_element(),
+            self.settings_row(
+                t(L10nKey::SettingsRememberWindowSize),
+                t(L10nKey::SettingsRememberWindowSizeDesc),
+                remember,
+                cx,
+            )
+            .into_any_element(),
+            self.settings_row(
+                t(L10nKey::SettingsRestoreLastLayout),
+                t(L10nKey::SettingsRestoreLastLayoutDesc),
+                restore,
+                cx,
+            )
+            .into_any_element(),
+            self.settings_row(
+                t(L10nKey::SettingsShowTrayIcon),
+                t(L10nKey::SettingsShowTrayIconDesc),
+                tray,
+                cx,
+            )
+            .into_any_element(),
+            #[cfg(windows)]
+            self.settings_row(
+                t(L10nKey::SettingsExplorerContextMenu),
+                t(L10nKey::SettingsExplorerContextMenuDesc),
+                explorer_context_menu,
+                cx,
+            )
+            .into_any_element(),
+        ];
         Self::settings_page([
             self.settings_group(None, None, first, cx),
             self.settings_group(
                 Some(t(L10nKey::SettingsStartupRestore)),
                 None,
-                [
-                    self.settings_row(
-                        t(L10nKey::SettingsStartupWindow),
-                        t(L10nKey::SettingsStartupWindowDesc),
-                        startup,
-                        cx,
-                    ),
-                    self.settings_row(
-                        t(L10nKey::SettingsRememberWindowSize),
-                        t(L10nKey::SettingsRememberWindowSizeDesc),
-                        remember,
-                        cx,
-                    ),
-                    self.settings_row(
-                        t(L10nKey::SettingsRestoreLastLayout),
-                        t(L10nKey::SettingsRestoreLastLayoutDesc),
-                        restore,
-                        cx,
-                    ),
-                    self.settings_row(
-                        t(L10nKey::SettingsShowTrayIcon),
-                        t(L10nKey::SettingsShowTrayIconDesc),
-                        tray,
-                        cx,
-                    ),
-                ]
-                .map(IntoElement::into_any_element),
+                startup_rows,
                 cx,
             ),
             self.render_tabs_group(cx),
-            self.settings_group(
-                Some(t(L10nKey::SettingsNotifications)),
-                None,
-                [
-                    self.settings_row(
-                        t(L10nKey::SettingsNotifyOnCommandFinish),
-                        t(L10nKey::SettingsNotifyOnCommandFinishDesc),
-                        notify,
-                        cx,
-                    ),
-                    self.settings_row(
-                        t(L10nKey::SettingsNotifyThreshold),
-                        t(L10nKey::SettingsNotifyThresholdDesc),
-                        threshold,
-                        cx,
-                    ),
-                ]
-                .map(IntoElement::into_any_element),
-                cx,
-            ),
         ])
+    }
+
+    pub(crate) fn render_settings_notifications(&self, cx: &mut Context<Self>) -> AnyElement {
+        use crate::core::config::NotifyMode;
+
+        let modes = [NotifyMode::Never, NotifyMode::Unfocused, NotifyMode::Always];
+        let labels = [
+            t(L10nKey::NotifyNever),
+            t(L10nKey::NotifyUnfocused),
+            t(L10nKey::NotifyAlways),
+        ];
+        let agent = self.settings_choice(
+            "wt-notify-agent",
+            &labels,
+            cx.global::<Config>().notify_on_agent as usize,
+            cx,
+            move |this, ix, _, cx| this.update_config(cx, |cfg| cfg.notify_on_agent = modes[ix]),
+        );
+        let command = self.settings_choice(
+            "wt-notify-command",
+            &labels,
+            cx.global::<Config>().notify_on_command_finish as usize,
+            cx,
+            move |this, ix, _, cx| {
+                this.update_config(cx, |cfg| cfg.notify_on_command_finish = modes[ix])
+            },
+        );
+        let (selected, custom) = preset_choice(
+            &NOTIFY_THRESHOLD_BUCKETS,
+            self.server_config
+                .as_ref()
+                .map_or(10, |s| s.notify_threshold_secs.unwrap()),
+            |secs| format!("{secs}s"),
+        );
+        let threshold = self.settings_choice_full(
+            "wt-notify-threshold",
+            &NOTIFY_THRESHOLD_LABELS,
+            selected,
+            custom,
+            cx,
+            |this, ix, _, cx| {
+                if let Some(&secs) = NOTIFY_THRESHOLD_BUCKETS.get(ix) {
+                    this.update_server_config(cx, move |config| {
+                        config.notify_threshold_secs = Some(secs)
+                    });
+                }
+            },
+        );
+        Self::settings_page([self.settings_group(
+            None,
+            None,
+            [
+                self.settings_row(
+                    t(L10nKey::SettingsNotifyOnAgent),
+                    t(L10nKey::SettingsNotifyOnAgentDesc),
+                    agent,
+                    cx,
+                ),
+                self.settings_row(
+                    t(L10nKey::SettingsNotifyOnCommandFinish),
+                    t(L10nKey::SettingsNotifyOnCommandFinishDesc),
+                    command,
+                    cx,
+                ),
+                self.settings_row(
+                    t(L10nKey::SettingsNotifyThreshold),
+                    t(L10nKey::SettingsNotifyThresholdDesc),
+                    threshold,
+                    cx,
+                ),
+            ]
+            .map(IntoElement::into_any_element),
+            cx,
+        )])
     }
 
     /// A font menu over every installed family. `default_label` names the

@@ -182,6 +182,7 @@ pub struct Screen {
 pub struct Effects {
     pub replies: Vec<u8>,
     pub events: Vec<TerminalEvent>,
+    pub notifications: Vec<TerminalNotification>,
     pub prompts: Vec<(GhosttySemanticPromptKind, String, Option<i32>)>,
     pub unknown: Vec<Vec<u8>>,
     pub clipboard: bool,
@@ -394,12 +395,14 @@ impl Callbacks for ScreenCallbacks {
     }
 
     fn notification(&mut self, event: &GhosttyTerminalDesktopNotification) {
-        self.0.lock().unwrap().events.push(TerminalEvent {
-            event: Some(terminal_event::Event::Notification(TerminalNotification {
+        self.0
+            .lock()
+            .unwrap()
+            .notifications
+            .push(TerminalNotification {
                 title: (event.title.len > 0).then(|| text(event.title)),
-                body: Some(text(event.body)),
-            })),
-        });
+                body: (event.body.len > 0).then(|| text(event.body)),
+            });
     }
 
     fn color_scheme(&mut self) -> Option<GhosttyColorScheme> {

@@ -1,4 +1,5 @@
 mod link;
+mod notifications;
 
 // The Rust half of the tty7 mobile app.
 //
@@ -21,7 +22,7 @@ use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{Manager, State};
 use tokio::sync::{Mutex, OnceCell, mpsc};
 use tty7_client::v1::{
-    StateEvent, TerminalCreated, TerminalEvent, TerminalInput, TerminalOpen, terminal_event,
+    TerminalCreated, TerminalEvent, TerminalInput, TerminalOpen, terminal_event,
 };
 use tty7_transport::iroh::{self, Address, Endpoint, Peer, SecretKey};
 
@@ -30,12 +31,13 @@ use tty7_transport::iroh::{self, Address, Endpoint, Peer, SecretKey};
 const LINK_REPORT: Duration = Duration::from_secs(2);
 
 struct AppState {
+    app: tauri::AppHandle,
     dir: PathBuf,
     hosts: std::sync::Mutex<Vec<Host>>,
     endpoint: OnceCell<Endpoint>,
     sessions: Mutex<HashMap<String, Session>>,
     connecting: Mutex<HashMap<String, Arc<Mutex<()>>>>,
-    /// Cancellation handles for each host state stream.
+    /// Cancellation handles for WebView listeners.
     controls: Mutex<HashMap<u32, (String, tokio::sync::oneshot::Sender<()>)>>,
     next_watch: AtomicU32,
     panes: Mutex<HashMap<u32, mpsc::UnboundedSender<TerminalInput>>>,
@@ -117,7 +119,7 @@ impl AppState {
         let host = self.host(host_id)?;
         let endpoint = self.endpoint().await.map_err(err)?;
         cache_after_dial(
-            Session::connect(endpoint, &host),
+            Session::connect(endpoint, &host, self.app.clone()),
             host_id,
             &self.hosts,
             &self.sessions,
@@ -271,7 +273,7 @@ async fn alive(state: State<'_, Arc<AppState>>, host_id: String) -> CmdResult<bo
     let Some(session) = state.sessions.lock().await.get(&host_id).cloned() else {
         return Ok(false);
     };
-    if session.answers(ALIVE_WAIT).await {
+    if !session.is_closed() && session.answers(ALIVE_WAIT).await {
         return Ok(true);
     }
     session.close();
@@ -288,7 +290,7 @@ async fn alive(state: State<'_, Arc<AppState>>, host_id: String) -> CmdResult<bo
 #[serde(tag = "type", rename_all = "snake_case")]
 enum TreeMsg {
     State {
-        event: StateEvent,
+        state: tty7_client::v1::State,
     },
     Link {
         link: LinkInfo,
@@ -308,14 +310,8 @@ async fn watch(
     on_event: Channel<TreeMsg>,
 ) -> CmdResult<u32> {
     let session = state.session(&host_id).await?;
-    let mut events = session
-        .client
-        .rpc
-        .clone()
-        .watch_state(tty7_client::v1::WatchStateRequest {})
-        .await
-        .map_err(err)?
-        .into_inner();
+    let mut updates = session.state.clone();
+    updates.mark_changed();
     let (sender, mut stopped) = tokio::sync::oneshot::channel();
     let id = state.next_watch.fetch_add(1, Ordering::Relaxed);
     state.controls.lock().await.insert(id, (host_id, sender));
@@ -326,19 +322,21 @@ async fn watch(
         'stream: loop {
             tokio::select! {
                 _ = &mut stopped => break,
-                event = events.message() => {
-                    let (msg, last) = match event {
-                        Ok(Some(event)) => (TreeMsg::State { event }, false),
-                        Err(error) => {
-                            (TreeMsg::Closed { message: Some(err(error)) }, true)
-                        }
-                        Ok(None) => (TreeMsg::Closed { message: None }, true),
-                    };
-                    if on_event.send(msg).is_err() {
+                changed = updates.changed() => {
+                    if changed.is_err() {
+                        let _ = on_event.send(TreeMsg::Closed { message: None });
                         break 'stream;
                     }
-                    if last {
-                        break 'stream;
+                    match updates.borrow_and_update().clone() {
+                        Ok(state) => {
+                            if on_event.send(TreeMsg::State { state }).is_err() {
+                                break 'stream;
+                            }
+                        }
+                        Err(message) => {
+                            let _ = on_event.send(TreeMsg::Closed { message: Some(message) });
+                            break 'stream;
+                        }
                     }
                 }
                 _ = link.tick() => {
@@ -353,8 +351,7 @@ async fn watch(
     Ok(id)
 }
 
-/// Ends a watch: dropping its sender finishes the stream, the backend stops
-/// sending, and the reading task ends with it.
+/// Detach the page without closing the host's event stream.
 #[tauri::command]
 async fn unwatch(state: State<'_, Arc<AppState>>, watch: u32) -> CmdResult<()> {
     state.controls.lock().await.remove(&watch);
@@ -649,6 +646,7 @@ pub fn run() {
                 }
             }
             app.manage(Arc::new(AppState {
+                app: app.handle().clone(),
                 dir,
                 hosts: std::sync::Mutex::new(hosts),
                 endpoint: OnceCell::new(),
@@ -708,6 +706,10 @@ static OPENED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 #[cfg(any(target_os = "ios", target_os = "android"))]
 fn opened(app: &tauri::AppHandle, urls: Vec<tauri::Url>) {
     use tauri::Emitter as _;
+    if let Some(target) = urls.iter().find(|url| url.scheme() == "tty7pane") {
+        let _ = app.emit("notification-tap", target.as_str());
+        return;
+    }
     let Some(link) = urls
         .into_iter()
         .map(String::from)

@@ -281,7 +281,7 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::ThemeSaveFailed => "テーマを保存できませんでした",
         L10nKey::OpenInFileManagerFailed => "{path} を開けませんでした",
         L10nKey::ExplorerMenuOpenIn => "tty7 で開く",
-        L10nKey::ExplorerMenuOpenHere => "ここで tty7 を開く",
+        L10nKey::ExplorerMenuOpenHere => "ここを tty7 で開く",
         L10nKey::SettingsDuplicateToEdit => "複製して編集",
         L10nKey::SettingsHosts => "ホスト",
         L10nKey::SettingsNothingMatches => "「{query}」に一致する項目がありません",
@@ -451,6 +451,13 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         }
         L10nKey::SettingsShowTrayIcon => "システムトレイアイコンを表示",
         L10nKey::SettingsShowTrayIconDesc => "エージェントの入力待ちを通知",
+        L10nKey::SettingsExplorerContextMenu => "エクスプローラーのコンテキストメニュー",
+        L10nKey::SettingsExplorerContextMenuDesc => {
+            "エクスプローラーに tty7 のメニュー項目を追加・削除します。"
+        }
+        L10nKey::SettingsExplorerContextMenuFailed => {
+            "エクスプローラーのコンテキストメニューを更新できませんでした。"
+        }
         L10nKey::SettingsTabs => "タブ",
         L10nKey::SettingsNewTabPosition => "新規タブの表示位置",
         L10nKey::SettingsConfirmClose => "閉じる前に確認",
@@ -465,18 +472,26 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsSidebarGroupingDesc => {
             "固定していないタブを git リポジトリごとにまとめます"
         }
-        L10nKey::SettingsNotifications => "通知",
-        L10nKey::SettingsNotifyOnCommandFinish => "コマンド終了時に通知",
-        L10nKey::SettingsNotifyOnCommandFinishDesc => "長いコマンドの完了をデスクトップに通知",
-        L10nKey::SettingsNotifyThreshold => "コマンド実行時間の下限",
-        L10nKey::SettingsNotifyThresholdDesc => {
-            "この時間以上実行されたコマンドの完了を通知します。"
-        }
         L10nKey::SettingsWindow => "起動と復元",
-        L10nKey::NotifyModeNever => "通知しない",
-        L10nKey::NotifyModeUnfocused => "非フォーカス時のみ",
-        L10nKey::NotifyModeAlways => "常に通知",
-        L10nKey::ProgramNotesDropped => "このペインのほかの通知は表示されませんでした",
+        L10nKey::SettingsNotifications => "通知",
+        L10nKey::NotifyNever => "通知しない",
+        L10nKey::NotifyUnfocused => "フォーカスがないとき",
+        L10nKey::NotifyAlways => "常に通知",
+        L10nKey::SettingsNotifyOnAgent => "エージェントの通知",
+        L10nKey::SettingsNotifyOnAgentDesc => {
+            "エージェントが入力を待っているときやタスクを完了したときに、この端末で通知します。"
+        }
+        L10nKey::SettingsNotifyOnCommandFinish => "コマンドの通知",
+        L10nKey::SettingsNotifyOnCommandFinishDesc => {
+            "コマンドが終了したときに、この端末で通知します。"
+        }
+        L10nKey::SettingsNotifyThreshold => "コマンドの最小実行時間",
+        L10nKey::SettingsNotifyThresholdDesc => {
+            "指定した時間以上実行されたコマンドが終了すると、サーバーが接続中のすべての端末に通知します。"
+        }
+        L10nKey::SettingsSearchNotifyOnAgentKeywords => "エージェント 入力待ち 完了 通知",
+        L10nKey::SettingsSearchNotifyOnCommandFinishKeywords => "コマンド 終了 通知",
+        L10nKey::SettingsSearchNotifyThresholdKeywords => "時間 しきい値 秒",
         L10nKey::SettingsStartupNormal => "通常サイズ",
         L10nKey::SettingsStartupMaximized => "最大化",
         L10nKey::SettingsStartupFullscreen => "全画面",
@@ -711,12 +726,6 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsSearchConfirmCloseKeywords => {
             "閉じる 確認 タブ ペイン 実行中 アイドル 常に しない confirm close tab pane ask prompt busy idle always never"
         }
-        L10nKey::SettingsSearchNotifyOnCommandFinishKeywords => {
-            "通知 アラート 完了 osc デスクトップ バナー 長い コマンド notify on command finish notification alert desktop"
-        }
-        L10nKey::SettingsSearchNotifyThresholdKeywords => {
-            "通知 アラート 秒 時間 長い コマンド 遅延 notify threshold notification alert seconds duration delay"
-        }
         L10nKey::SettingsSearchOpacityKeywords => {
             "透明度 半透明 透ける ウィンドウ alpha opacity transparency translucent window"
         }
@@ -791,6 +800,9 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         }
         L10nKey::SettingsSearchShowTrayIconKeywords => {
             "トレイ メニューバー ステータス アイコン エージェント 通知 システム tray icon menu bar status system attention"
+        }
+        L10nKey::SettingsSearchExplorerContextMenuKeywords => {
+            "エクスプローラー ファイルマネージャー コンテキストメニュー フォルダー 右クリック explorer file manager folder right click"
         }
         L10nKey::SettingsSearchSidebarGroupingKeywords => {
             "タブ グループ 自動 リポジトリ git ssh ホスト 固定 未分類 サイドバー sidebar auto grouping tabs repo repository pinned pin host ungrouped"
@@ -1267,16 +1279,15 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::AppMenuRestartServer => "tty7 server を再起動…",
         L10nKey::WindowUntitled => "無題",
         L10nKey::TrayShowTty7 => "tty7 を表示",
-        L10nKey::TrayNotifications => "通知",
         L10nKey::TrayAgentNeedsInput => "入力が必要",
-        L10nKey::AgentStatusWorking => "実行中",
-        L10nKey::AgentStatusWaiting => "入力が必要",
-        L10nKey::AgentStatusDone => "完了",
         L10nKey::NotifyCommandFinished => "コマンドが {secs} 秒で完了しました",
         L10nKey::NotifyCommandFinishedWithCommand => "{command} — {secs} 秒で完了しました",
         L10nKey::NotifyAgentFinished => "{secs} 秒で完了しました",
         L10nKey::NotifyAgentWaiting => "入力を待っています",
         L10nKey::NotifyTurnFinished => "ターンが完了しました",
+        L10nKey::AgentStatusWorking => "実行中",
+        L10nKey::AgentStatusWaiting => "入力が必要",
+        L10nKey::AgentStatusDone => "完了",
         L10nKey::TabTooltipMore => "その他",
         L10nKey::TabTooltipShowSidebar => "サイドバーを表示",
         L10nKey::TabTooltipHideSidebar => "サイドバーを非表示",

@@ -18,6 +18,20 @@ pub use tty7::v1;
 
 pub const API_VERSION: u32 = 1;
 
+impl v1::State {
+    pub fn workspace_for_pane(&self, pane_id: &str) -> Option<&v1::Workspace> {
+        let tab = self.tabs.iter().find(|tab| {
+            tab.layout
+                .as_ref()
+                .is_some_and(|layout| layout.pane_ids().contains(&pane_id))
+        })?;
+        let tab_id = tab.id.as_ref()?;
+        self.workspaces
+            .iter()
+            .find(|ws| ws.tab_ids.contains(tab_id))
+    }
+}
+
 impl v1::PaneLayout {
     pub fn pane_ids(&self) -> Vec<&str> {
         let mut ids = Vec::new();

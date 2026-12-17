@@ -2,7 +2,6 @@ mod address;
 mod backend;
 mod cli;
 mod commands;
-mod gui;
 mod keys;
 mod output;
 mod screen;
