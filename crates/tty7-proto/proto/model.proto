@@ -73,8 +73,8 @@ message TabGroup {
 
 message AutoGroupKey {
   oneof source {
-    string repo = 2;
-    string cwd = 3;
+    string repo = 1;
+    string cwd = 2;
   }
 }
 
@@ -124,9 +124,9 @@ message ProcessInfo {
 
 message ListeningPort {
   optional uint32 port = 1;
-  optional uint32 pid = 2;
-  optional string name = 3;
-  optional string addr = 4;
+  optional string addr = 2;
+  optional uint32 pid = 3;
+  optional string name = 4;
 }
 
 message PortScanStatus {
@@ -272,18 +272,18 @@ message PairedDevice {
 message PairingInfo {
   optional string host_id = 1;
   optional string host_name = 2;
-  optional string relay = 3;
-  repeated string addrs = 4;
-  optional string secret = 5;
-  optional string machine = 6;
+  optional string machine = 3;
+  optional string relay = 4;
+  repeated string addrs = 5;
+  optional string secret = 6;
 }
 
 message PairedHost {
   optional string id = 1;
   optional string name = 2;
-  optional string relay = 3;
-  repeated string addrs = 4;
-  optional string machine = 5;
+  optional string machine = 3;
+  optional string relay = 4;
+  repeated string addrs = 5;
   google.protobuf.Timestamp paired_at = 6;
 }
 
