@@ -420,7 +420,8 @@ impl Terminal {
         let mut len = 0;
         let result =
             unsafe { ghostty_grid_ref_hyperlink_uri(&reference, ptr::null_mut(), 0, &mut len) };
-        if result == GHOSTTY_NO_VALUE {
+        // Ghostty reports an unlinked cell as SUCCESS with zero bytes.
+        if result == GHOSTTY_NO_VALUE || (result == GHOSTTY_SUCCESS && len == 0) {
             return Ok(None);
         }
         if result != GHOSTTY_OUT_OF_SPACE {
