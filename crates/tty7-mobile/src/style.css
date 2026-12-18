@@ -69,7 +69,6 @@
   /* A filled control's red: the system's own. */
   --danger-fill: #ff3b30;
   --warn-ink: #b7791f;
-  --ok-ink: #248a3d;
   --term: var(--cell);
   --bar: rgb(252 252 251 / 0.82);
   /* Floating controls: a hairline ring and a soft drop. */
@@ -78,8 +77,6 @@
 
   /* Running and connected. */
   --live: #34c759;
-  /* The desktop's status dots (cli_agent.rs `dot_rgb`), fixed across themes. */
-  --working: #3b82f6;
   --waiting: #f59e0b;
   --done: #22c55e;
 
@@ -126,7 +123,6 @@
   --danger: #f07878;
   --danger-fill: #ff453a;
   --warn-ink: #e0a345;
-  --ok-ink: #5fd07a;
   --bar: rgb(30 30 32 / 0.82);
   --lift: 0 0 0 0.5px rgb(255 255 255 / 0.08), 0 8px 24px -8px rgb(0 0 0 / 0.6);
   --shadow: 0 0 0 0.5px rgb(255 255 255 / 0.08), 0 18px 44px -12px rgb(0 0 0 / 0.7);
@@ -626,39 +622,36 @@ code {
   color: var(--ink-3);
 }
 
-.status-word {
-  font-weight: 600;
-}
-
-.status-word.working {
-  color: var(--ink-soft);
-}
-
-.status-word.waiting {
-  color: var(--warn-ink);
-}
-
-.status-word.done {
-  color: var(--ok-ink);
-}
-
-/* On the right of a pane's row: running, or waiting on you (hollow, so it
-   differs in shape and not only in hue). */
-.status-dot {
+.status-ring {
+  position: relative;
+  display: grid;
+  place-items: center;
   flex: none;
-  width: 7px;
-  height: 7px;
+  width: 24px;
+  height: 24px;
+  color: var(--ink);
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.status-ring::before {
+  content: "";
+  position: absolute;
+  inset: 1px;
   border-radius: 50%;
+  background: conic-gradient(var(--accent) var(--progress, 0%), var(--ink-3) 0);
+  mask: radial-gradient(closest-side, transparent 77%, black 80%);
 }
 
-.status-dot.working {
-  background: var(--live);
+.status-ring.spinning::before {
+  --progress: 30%;
+  animation: progress-ring 900ms linear infinite;
 }
 
-.status-dot.waiting {
-  width: 9px;
-  height: 9px;
-  box-shadow: inset 0 0 0 2px var(--waiting);
+@keyframes progress-ring {
+  to {
+    transform: rotate(1turn);
+  }
 }
 
 /* Machine tiles and pane avatars: no background disc or circular clip. */
@@ -2445,7 +2438,6 @@ html[data-nav="pop"]::view-transition-new(root) {
   height: 14px;
 }
 
-/* Another agent is waiting: a dot on the way back to the list. */
 .term-back {
   position: relative;
 }
@@ -2458,7 +2450,7 @@ html[data-nav="pop"]::view-transition-new(root) {
   width: 9px;
   height: 9px;
   border-radius: 50%;
-  background: var(--waiting);
+  border: 2px solid var(--waiting);
   box-shadow: 0 0 0 2px var(--canvas);
 }
 

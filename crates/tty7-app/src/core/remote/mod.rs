@@ -662,18 +662,6 @@ fn moved_aside(binary: &str) -> String {
     format!("{dir}/.{name}.{}{MOVED_ASIDE_SUFFIX}", &id[..12])
 }
 
-/// `script` as a command line any login shell hands to `sh`.
-///
-/// What `exec` sends over SSH is parsed by the user's login shell before
-/// anything runs, and that shell need not be a POSIX one: on a machine whose
-/// shell is fish, `out=…`, `if …; then` and `$(…)` are each a syntax error,
-/// the command dies on its first line, and the caller is left waiting on a
-/// daemon nobody started. Every script past a single plain command goes out
-/// through this.
-pub(crate) fn under_sh(script: &str) -> String {
-    format!("sh -c {}", quote_literal(script, Quoting::PosixOrFish))
-}
-
 pub fn server_endpoint(
     conn: &Arc<SshConnection>,
     home: &str,

@@ -81,12 +81,22 @@ message AutoGroupKey {
 message Pane {
   optional string id = 1;
   optional string cwd = 2;
-  ShellInfo shell = 3;
-  optional string terminal_title = 4;
-  optional bool busy = 5;
-  GitState git = 7;
-  AgentState agent = 8;
-  optional string display_cwd = 9;
+  optional string display_cwd = 3;
+  ShellInfo shell = 4;
+  optional string terminal_title = 5;
+  GitState git = 6;
+  PaneStatus status = 7;
+}
+
+message PaneStatus {
+  optional bool running = 1;
+  PaneRing ring = 2;
+  uint32 unread_count = 3;
+  repeated ProgramStatus programs = 4;
+}
+
+message PaneRing {
+  optional uint32 percent = 1;
 }
 
 message TerminalSize {
@@ -143,76 +153,22 @@ message GitLineChanges {
   uint32 removed = 2;
 }
 
-message AgentState {
-  optional AgentKind kind = 1;
-  optional AgentStatus status = 2;
-  optional string message = 3;
-  optional string session_id = 4;
-  repeated string launch_argv = 5;
-  bool hook_reported = 6;
-  uint64 tool_completions = 7;
-  uint64 completed_turns = 8;
-  google.protobuf.Timestamp status_since = 10;
+message ProgramStatus {
+  string id = 1;
+  optional string app = 2;
+  ProgramState state = 3;
+  optional string kind = 4;
+  optional string title = 5;
+  optional string message = 6;
 }
 
-enum AgentKind {
-  AGENT_KIND_UNSPECIFIED = 0;
-  AGENT_KIND_CLAUDE = 1; // Claude Code。
-  AGENT_KIND_CODEX = 2; // Codex。
-  AGENT_KIND_AIDER = 3; // Aider。
-  AGENT_KIND_AMP = 4; // Amp。
-  AGENT_KIND_OPEN_CODE = 5; // OpenCode。
-  AGENT_KIND_COPILOT = 6; // GitHub Copilot CLI。
-  AGENT_KIND_CURSOR = 7; // Cursor agent。
-  AGENT_KIND_GOOSE = 8; // Goose。
-  AGENT_KIND_DROID = 9; // Droid。
-  AGENT_KIND_PI = 10; // Pi。
-  AGENT_KIND_AUGGIE = 11; // Auggie。
-  AGENT_KIND_HERMES = 12; // Hermes。
-  AGENT_KIND_VIBE = 13; // Vibe。
-  AGENT_KIND_ANTIGRAVITY = 14; // Antigravity。
-  AGENT_KIND_GROK = 15; // Grok。
-  AGENT_KIND_QWEN = 16; // Qwen Code。
-  AGENT_KIND_OH_MY_PI = 17; // Oh My Pi。
-  AGENT_KIND_KIMI = 18; // Kimi CLI。
-  AGENT_KIND_TRAE_CODE = 19; // Trae Code。
-  AGENT_KIND_QODER_CLI = 20; // Qoder CLI。
-  AGENT_KIND_CRUSH = 21; // Crush。
-  AGENT_KIND_CODE_BUDDY = 22; // CodeBuddy。
-  AGENT_KIND_QODER_CLI_CN = 23;
-}
-
-enum AgentStatus {
-  AGENT_STATUS_UNSPECIFIED = 0;
-  AGENT_STATUS_IDLE = 1;
-  AGENT_STATUS_WORKING = 2;
-  AGENT_STATUS_WAITING = 3;
-  AGENT_STATUS_DONE = 4;
-}
-
-message AgentHook {
-  optional AgentKind agent = 1;
-  optional HookStatus status = 2;
-  optional string target = 3;
-}
-
-enum HookStatus {
-  HOOK_STATUS_UNSPECIFIED = 0;
-  HOOK_STATUS_NOT_INSTALLED = 1;
-  HOOK_STATUS_INSTALLED = 2;
-  HOOK_STATUS_OUTDATED = 3;
-}
-
-enum AgentEventKind {
-  AGENT_EVENT_KIND_UNSPECIFIED = 0;
-  AGENT_EVENT_KIND_SESSION_START = 1;
-  AGENT_EVENT_KIND_PROMPT_SUBMIT = 2;
-  AGENT_EVENT_KIND_PERMISSION_REQUEST = 3;
-  AGENT_EVENT_KIND_QUESTION_ASKED = 4;
-  AGENT_EVENT_KIND_TOOL_COMPLETE = 5;
-  AGENT_EVENT_KIND_NOTIFICATION = 6;
-  AGENT_EVENT_KIND_STOP = 7;
-  AGENT_EVENT_KIND_SESSION_END = 8;
+enum ProgramState {
+  PROGRAM_STATE_UNSPECIFIED = 0;
+  PROGRAM_STATE_IDLE = 1;
+  PROGRAM_STATE_WORKING = 2;
+  PROGRAM_STATE_WAITING = 3;
+  PROGRAM_STATE_DONE = 4;
+  PROGRAM_STATE_ERROR = 5;
 }
 
 message ServerSettings {
@@ -220,13 +176,10 @@ message ServerSettings {
   repeated CustomShell custom_shells = 2;
   WorkingDirectory working_directory = 3;
   map<string, string> env = 4;
-  map<string, string> agent_commands = 5;
-  map<string, string> agent_launch = 6;
-  optional string http_proxy = 7;
-  optional bool restore_session = 8;
-  optional bool restore_agent_sessions = 9;
-  TerminalSettings terminal = 10;
-  optional uint64 notify_threshold_secs = 11;
+  optional string http_proxy = 5;
+  optional bool restore_session = 6;
+  TerminalSettings terminal = 7;
+  optional uint64 notify_threshold_secs = 8;
 }
 
 message TerminalSettings {
@@ -356,7 +309,6 @@ message CommandResult {
   string command = 1;
   google.protobuf.Duration elapsed = 2;
   optional int32 exit_code = 3;
-  optional AgentKind agent = 4;
 }
 
 message TerminalNotification {

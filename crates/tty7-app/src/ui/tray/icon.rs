@@ -1,4 +1,4 @@
-use crate::ui::agent_display::{StatusDisplay as _, rasterize_agent_svg};
+use crate::ui::assets::{program_icon_path, rasterize_program_svg};
 use resvg::tiny_skia;
 use resvg::usvg;
 
@@ -42,50 +42,10 @@ pub(super) fn render(attention: bool) -> Option<RgbaImage> {
     Some(to_rgba(&pixmap))
 }
 
-pub(super) fn agent_avatar(
-    agent: crate::ui::agent_display::CLIAgent,
-    status: crate::ui::agent_display::AgentStatus,
-) -> Option<tiny_skia::Pixmap> {
+pub(super) fn program_avatar(app: &str) -> Option<tiny_skia::Pixmap> {
     const SIZE: u32 = 32;
     const TRAY_CURRENT_COLOR: u32 = 0x787880;
-    let s = SIZE as f32;
-    let mut pixmap = rasterize_agent_svg(agent, SIZE, TRAY_CURRENT_COLOR)?;
-
-    if let Some(rgb) = status.dot_rgb() {
-        let mut paint = tiny_skia::Paint {
-            anti_alias: true,
-            ..Default::default()
-        };
-        let (cx, cy, r) = (s * 0.80, s * 0.80, s * 0.17);
-        let circle = |radius: f32| {
-            let mut pb = tiny_skia::PathBuilder::new();
-            pb.push_circle(cx, cy, radius);
-            pb.finish()
-        };
-        if let Some(ring) = circle(r * 1.45) {
-            paint.blend_mode = tiny_skia::BlendMode::Clear;
-            pixmap.fill_path(
-                &ring,
-                &paint,
-                tiny_skia::FillRule::Winding,
-                tiny_skia::Transform::identity(),
-                None,
-            );
-        }
-        if let Some(dot) = circle(r) {
-            paint.blend_mode = tiny_skia::BlendMode::SourceOver;
-            paint.set_color_rgba8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 0xFF);
-            pixmap.fill_path(
-                &dot,
-                &paint,
-                tiny_skia::FillRule::Winding,
-                tiny_skia::Transform::identity(),
-                None,
-            );
-        }
-    }
-
-    Some(pixmap)
+    rasterize_program_svg(&program_icon_path(app), SIZE, TRAY_CURRENT_COLOR)
 }
 
 fn fit_center(tree: &usvg::Tree, size: u32) -> tiny_skia::Transform {
@@ -135,13 +95,16 @@ fn badge(pixmap: &mut tiny_skia::Pixmap) {
             None,
         );
     }
-    if let Some(dot) = circle(r) {
+    if let Some(ring) = circle(r) {
         paint.blend_mode = tiny_skia::BlendMode::SourceOver;
         paint.set_color_rgba8(AMBER.0, AMBER.1, AMBER.2, 0xFF);
-        pixmap.fill_path(
-            &dot,
+        pixmap.stroke_path(
+            &ring,
             &paint,
-            tiny_skia::FillRule::Winding,
+            &tiny_skia::Stroke {
+                width: 2.5,
+                ..Default::default()
+            },
             tiny_skia::Transform::identity(),
             None,
         );
@@ -162,7 +125,6 @@ pub(super) fn render_argb(attention: bool) -> Option<(Vec<u8>, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::agent_display::{AgentStatus, CLIAgent};
 
     #[test]
     fn to_rgba_demultiplies() {
@@ -208,17 +170,19 @@ mod tests {
     }
 
     #[test]
-    fn agent_avatar_renders_brand_and_fallback() {
-        for agent in CLIAgent::ALL {
-            let idle = agent_avatar(agent, AgentStatus::Idle).unwrap();
-            let waiting = agent_avatar(agent, AgentStatus::Waiting).unwrap();
-            assert_eq!((idle.width(), idle.height()), (32, 32));
+    fn program_avatar_renders_brand_and_fallback() {
+        for app in crate::ui::assets::PROGRAM_ICONS
+            .iter()
+            .map(|icon| icon.app)
+            .chain(["", "unlisted"])
+        {
+            let avatar = program_avatar(app).unwrap();
+            assert_eq!((avatar.width(), avatar.height()), (32, 32));
             assert!(
-                idle.pixels().iter().any(|p| p.alpha() > 0),
+                avatar.pixels().iter().any(|p| p.alpha() > 0),
                 "{} rendered fully transparent",
-                agent.display_name()
+                app
             );
-            assert_ne!(idle.data(), waiting.data());
         }
     }
 

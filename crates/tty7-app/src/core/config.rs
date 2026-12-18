@@ -123,7 +123,7 @@ pub struct Config {
     #[serde(default = "default_true")]
     pub show_tray_icon: bool,
     pub explorer_context_menu: bool,
-    pub notify_on_agent: NotifyMode,
+    pub notify_on_program: NotifyMode,
     pub notify_on_command_finish: NotifyMode,
     pub bell: BellMode,
 
@@ -172,12 +172,6 @@ pub struct Config {
     pub ssh_warn_on_close: bool,
     #[serde(default)]
     pub shell_frecency: HashMap<String, ProfileUsage>,
-
-    /// How often and how recently each agent (by slug) was launched or seen
-    /// running — what orders the quick-launch commands and picks the agent
-    /// "New Agent Tab" opens.
-    #[serde(default)]
-    pub agent_frecency: HashMap<String, ProfileUsage>,
 
     /// This instance is the stand-in for a file that could not be read or
     /// parsed: `load` kept a copy aside and handed back defaults. Never
@@ -409,7 +403,7 @@ impl Default for Config {
             confirm_close: ConfirmClose::WhenBusy,
             show_tray_icon: true,
             explorer_context_menu: false,
-            notify_on_agent: NotifyMode::default(),
+            notify_on_program: NotifyMode::default(),
             notify_on_command_finish: NotifyMode::default(),
             bell: BellMode::Visual,
             macos_option_as_alt: false,
@@ -430,7 +424,6 @@ impl Default for Config {
             verify_host_keys: true,
             ssh_warn_on_close: false,
             shell_frecency: HashMap::new(),
-            agent_frecency: HashMap::new(),
             quarantined: false,
             windows: Vec::new(),
             default_window: None,

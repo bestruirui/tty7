@@ -1,14 +1,7 @@
 //! Terminal title display helpers.
 
-/// The marks a coding agent writes in front of the title it sets while it
-/// works, and which of them to take back off.
-///
-/// Agents animate in the terminal title and do not agree on an alphabet:
-/// Claude Code cycles the quadrant circles and rests on an asterisk, others
-/// step through the braille frames, some write nothing. Rendered as they
-/// arrive, a column of tabs carries a mark in front of some rows and not
-/// others, in three vocabularies, while the row already says what the agent is
-/// doing — in one, with its status dot.
+/// Ignore known spinner frames when comparing terminal titles. The tab's
+/// progress ring shows activity independently of the title.
 ///
 /// **A known alphabet, not a shape.** The obvious rule — a leading character
 /// that is non-ASCII and above some code point, followed by a space — matches

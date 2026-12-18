@@ -16,14 +16,6 @@ pub struct SavedPane {
     pub id: String,
     pub cwd: Option<String>,
     pub shell: Option<ShellInfo>,
-    pub agent: Option<SavedAgent>,
-}
-
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
-pub struct SavedAgent {
-    pub kind: String,
-    pub session_id: Option<String>,
-    pub launch_argv: Vec<String>,
 }
 
 impl SavedState {

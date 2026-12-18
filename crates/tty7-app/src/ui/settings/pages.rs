@@ -180,6 +180,7 @@ impl Tty7App {
         ];
         Self::settings_page([
             self.settings_group(None, None, first, cx),
+            self.render_command_line_rows(cx),
             self.settings_group(
                 Some(t(L10nKey::SettingsStartupRestore)),
                 None,
@@ -188,6 +189,26 @@ impl Tty7App {
             ),
             self.render_tabs_group(cx),
         ])
+    }
+
+    pub(crate) fn render_command_line_rows(&self, cx: &mut Context<Self>) -> AnyElement {
+        let on = cx.global::<Config>().install_cli_on_path;
+        let control = self.settings_switch("install-cli-on-path", on, cx, |this, on, _, cx| {
+            this.update_config(cx, |cfg| cfg.install_cli_on_path = on)
+        });
+        self.settings_group(
+            Some(t(L10nKey::SettingsCommandLine)),
+            None,
+            [self
+                .settings_row(
+                    t(L10nKey::SettingsInstallCliOnPath),
+                    t(L10nKey::SettingsCommandLineDesc),
+                    control,
+                    cx,
+                )
+                .into_any_element()],
+            cx,
+        )
     }
 
     pub(crate) fn render_settings_notifications(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -199,12 +220,12 @@ impl Tty7App {
             t(L10nKey::NotifyUnfocused),
             t(L10nKey::NotifyAlways),
         ];
-        let agent = self.settings_choice(
-            "wt-notify-agent",
+        let program = self.settings_choice(
+            "wt-notify-program",
             &labels,
-            cx.global::<Config>().notify_on_agent as usize,
+            cx.global::<Config>().notify_on_program as usize,
             cx,
-            move |this, ix, _, cx| this.update_config(cx, |cfg| cfg.notify_on_agent = modes[ix]),
+            move |this, ix, _, cx| this.update_config(cx, |cfg| cfg.notify_on_program = modes[ix]),
         );
         let command = self.settings_choice(
             "wt-notify-command",
@@ -241,9 +262,9 @@ impl Tty7App {
             None,
             [
                 self.settings_row(
-                    t(L10nKey::SettingsNotifyOnAgent),
-                    t(L10nKey::SettingsNotifyOnAgentDesc),
-                    agent,
+                    t(L10nKey::SettingsNotifyOnProgram),
+                    t(L10nKey::SettingsNotifyOnProgramDesc),
+                    program,
                     cx,
                 ),
                 self.settings_row(

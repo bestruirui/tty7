@@ -5,11 +5,11 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, broadcast};
 use tonic::Status;
 use tty7_proto::v1::{
-    AgentKind, AutoGroupKey, Pane, PaneLayout, State, StateChange, StateChanges, Tab, Workspace,
+    AutoGroupKey, Pane, PaneLayout, State, StateChange, StateChanges, Tab, Workspace,
     WorkspaceGroups, auto_group_key, pane_layout, server_event, state_change,
 };
 
-use crate::saved::{SavedAgent, SavedPane, SavedState};
+use crate::saved::{SavedPane, SavedState};
 
 #[derive(Clone)]
 pub struct Data {
@@ -369,13 +369,6 @@ impl Data {
                 id: pane.id.clone().unwrap(),
                 cwd: pane.cwd.clone(),
                 shell: pane.shell.clone(),
-                agent: pane.agent.as_ref().and_then(|agent| {
-                    agent.kind.map(|kind| SavedAgent {
-                        kind: AgentKind::try_from(kind).unwrap().as_str_name().to_owned(),
-                        session_id: agent.session_id.clone(),
-                        launch_argv: agent.launch_argv.clone(),
-                    })
-                }),
             };
             match self
                 .saved_panes

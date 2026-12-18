@@ -7,8 +7,7 @@ import type * as model from "./proto/model";
 export type Host = PairedHost & Required<Pick<PairedHost, "id" | "name" | "addrs" | "machine" | "pairedAt">>;
 export type LinkInfo = LinkState;
 
-export type { AgentState, Pane, Tab, PaneLayout, AutoGroupKey } from "./proto/model";
-export { AgentKind, AgentStatus } from "./proto/model";
+export type { ProgramStatus, Pane, Tab, PaneLayout, AutoGroupKey } from "./proto/model";
 import type { TerminalEvent, TerminalOpen, TerminalCreated } from "./proto/service";
 
 export type Workspace = Omit<model.Workspace, "groups"> & Required<Pick<model.Workspace, "tabIds">> & {
@@ -40,6 +39,9 @@ function readState(state: model.State): State {
   }
   state.tabs ??= [];
   state.panes ??= [];
+  for (const pane of state.panes) {
+    for (const program of pane.status?.programs ?? []) program.id ??= "";
+  }
   state.revision ??= "0";
   return state as State;
 }

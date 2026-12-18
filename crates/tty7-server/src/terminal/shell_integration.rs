@@ -47,11 +47,9 @@ if [[ -o interactive ]] && [[ -z "$TTY7_SHELL_INTEGRATION" ]]; then
 
   # preexec runs after the user hits Enter, before the command runs: mark the
   # start of command output (C). We track an "active" flag so the very first
-  # prompt (no command yet) doesn't emit a bogus D. The C mark carries the
-  # submitted line ($1), truncated (detection only reads the front) and with
-  # the bytes that would break OSC framing or the daemon's percent-decode
-  # escaped (% ESC BEL CR NL) — the coding-agent detection input on Windows,
-  # where ConPTY has no process table to poll (see core::cli_agent).
+  # prompt (no command yet) doesn't emit a bogus D. C carries the submitted
+  # line for exec output capture and command-finished notifications, truncated
+  # and escaped so it stays inside the OSC payload.
   __tty7_preexec() {
     __tty7_cmd_active=1
     local cmd=$1
@@ -111,10 +109,10 @@ if status is-interactive; and test -z "$TTY7_SHELL_INTEGRATION"
     printf '\e]7;file://%s%s\a' (hostname) (string replace --all '%' '%25' -- $PWD)
   end
 
-  # The C mark carries the submitted line, truncated and with the bytes that
-  # would break OSC framing or the daemon's percent-decode escaped (% ESC BEL
-  # CR NL) — the Windows agent-detection input (see core::cli_agent). fish
-  # command substitution splits output on newlines, so a multi-line command
+  # The C mark carries the submitted line for exec output capture and command
+  # notifications, truncated and with bytes that would break OSC framing or
+  # the daemon's percent-decode escaped (% ESC BEL CR NL). fish command
+  # substitution splits output on newlines, so a multi-line command
   # arrives as a list; the final `string join` re-joins it with the escaped
   # newline. `%` must be escaped first (the other escapes introduce `%`).
   function __tty7_preexec --on-event fish_preexec
@@ -211,9 +209,8 @@ if [[ $- == *i* ]] && [[ -z "$TTY7_SHELL_INTEGRATION" ]]; then
     return $ret
   }
 
-  # The C mark carries the submitted line ($1, from bash-preexec), truncated
-  # and escaped the same way as the zsh path — the Windows agent-detection
-  # input (git-bash; see core::cli_agent).
+  # C carries the submitted line for exec output capture and command-finished
+  # notifications, truncated and escaped the same way as the zsh path.
   __tty7_preexec() {
     __tty7_cmd_active=1
     local cmd=${1:0:512}
@@ -466,12 +463,10 @@ if (-not $env:TTY7_SHELL_INTEGRATION) {
       $line = & $global:__Tty7OrigReadLine
       if (-not [string]::IsNullOrWhiteSpace($line)) {
         $global:__Tty7CmdActive = $true
-        # Carry the submitted line on the C mark (tty7 extension): the daemon
-        # detects coding agents from it on Windows, where ConPTY exposes no
-        # foreground process group to read an argv from. Truncated (detection
-        # only reads the front) and percent-encoded so the payload can't carry
-        # a raw `;`, ESC or BEL into the OSC framing. The cut can split a
-        # surrogate pair, and a lone high surrogate makes EscapeDataString
+        # Carry the submitted line for exec output capture and completion
+        # notifications. Truncate and percent-encode it to keep it inside the
+        # OSC payload. The cut can split a surrogate pair, and a lone high
+        # surrogate makes EscapeDataString
         # throw on .NET Framework (PS 5.1) — inside this wrapper that would
         # swallow the submitted line, so drop it and keep the whole mark
         # best-effort: a plain `C` still flips the prompt state.

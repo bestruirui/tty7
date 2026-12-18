@@ -118,7 +118,6 @@ libc = "0.2"
 # PATH comes back mangled. 0.61 is already in the tree (tray-icon pulls it), so
 # this pins no new code.
 [target.'cfg(windows)'.dependencies]
-sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
 raw-window-handle = "0.6"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
@@ -191,7 +190,6 @@ ksni = { version = "0.3.6", default-features = false, features = ["blocking", "a
 # App/Window harness the view/event tests run on. Dev-only: the feature merges
 # into test builds and never reaches a release binary.
 [dev-dependencies]
-tty7-server = { path = "../tty7-server", default-features = false }
 gpui-kit = { workspace = true, features = ["test-support"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 

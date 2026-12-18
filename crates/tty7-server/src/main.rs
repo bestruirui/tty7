@@ -10,8 +10,7 @@ use tty7_proto::v1::{
 const USAGE: &str = "Usage:
     tty7-server --daemon
     tty7-server --stop
-    tty7-server --version
-    tty7-server agent-hook <agent> <event>";
+    tty7-server --version";
 
 fn main() -> ExitCode {
     let daemon = std::env::var_os("TTY7_DAEMON_CHILD").is_some();
@@ -31,11 +30,6 @@ fn main() -> ExitCode {
         .unwrap();
     let result: anyhow::Result<()> = runtime.block_on(async {
         match args.as_slice() {
-            ["agent-hook", agent, event] => {
-                tty7_server::agent::hooks::run_agent_hook(agent, event).await;
-                return Ok(());
-            }
-            ["agent-hook"] => return Ok(()),
             ["--daemon"] | ["--stop"] => {}
             _ => anyhow::bail!("{USAGE}"),
         }

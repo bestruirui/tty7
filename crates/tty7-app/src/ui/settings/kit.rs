@@ -628,18 +628,6 @@ pub(crate) fn menu_row(id: impl Into<ElementId>, highlighted: bool, tk: &Tk) -> 
         .hover(move |s| s.bg(tk.k06))
 }
 
-pub(crate) fn menu_heading(label: impl Into<SharedString>, tk: &Tk) -> Div {
-    div()
-        .h(px(24.))
-        .px(px(8.))
-        .flex()
-        .items_center()
-        .text_size(fs(11.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(tk.k45)
-        .child(label.into())
-}
-
 /// Where a trigger's popover hangs: under the trigger, its right edge on the
 /// trigger's (or its left on the trigger's), painted over the rest of the page
 /// and pushed back inside the window when it would run off it.

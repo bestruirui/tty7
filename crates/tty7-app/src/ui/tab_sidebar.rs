@@ -1,4 +1,3 @@
-use crate::ui::agent_display::StatusDisplay as _;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::{Input, InputEvent};
 use gpui::component::kbd::Kbd;
@@ -9,9 +8,9 @@ use gpui::component::tooltip::Tooltip;
 use gpui::component::{ActiveTheme as _, Icon, IconName, Side, Sizable as _, h_flex, v_flex};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Axis, Bounds, Context, Div, ExternalPaths,
-    FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, SharedString,
-    Stateful, Window, canvas, deferred, div, ease_out_quint, linear_color_stop, linear_gradient,
-    prelude::*, px,
+    FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels,
+    SharedString, Stateful, Window, canvas, deferred, div, ease_out_quint, linear_color_stop,
+    linear_gradient, prelude::*, px,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -20,15 +19,13 @@ use unicode_segmentation::UnicodeSegmentation as _;
 use std::path::{Path, PathBuf};
 
 use crate::core::actions::{
-    CloseActiveTab, CloseOtherTabs, CloseTabsBelow, CopyAgentSessionId, CopyWorkingDirectory,
-    MarkTabUnread, RenameTab, SelectWorkspace1, SelectWorkspace2, SelectWorkspace3,
-    SelectWorkspace4, SelectWorkspace5, SelectWorkspace6, SelectWorkspace7, SelectWorkspace8,
-    SelectWorkspace9, SplitDown, SplitRight,
+    CloseActiveTab, CloseOtherTabs, CloseTabsBelow, CopyWorkingDirectory, RenameTab,
+    SelectWorkspace1, SelectWorkspace2, SelectWorkspace3, SelectWorkspace4, SelectWorkspace5,
+    SelectWorkspace6, SelectWorkspace7, SelectWorkspace8, SelectWorkspace9, SplitDown, SplitRight,
 };
 use crate::core::config::Config;
 use crate::core::session::WorkspaceStore;
-use crate::ui::agent_display::CLIAgent;
-use crate::ui::app::{SpawnWhere, TitleBarRow as _, Tty7App};
+use crate::ui::app::{SpawnWhere, TabRow, TitleBarRow as _, Tty7App};
 use crate::ui::groups::{
     AutoKey, GroupDisplay as _, GroupId, GroupKey, GroupSettings as _, PinnedGroup,
     WorkspaceGroups, auto_names, pinned_names,
@@ -68,26 +65,14 @@ fn tabular() -> gpui::FontFeatures {
     gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".to_string(), 1)]))
 }
 
-/// The row chrome the text budget has to be measured around. These are the
-/// numbers the layout below is built from, not a second guess at it — a row
-/// that elides against a budget wider than it really has falls back to CSS
-/// truncation, which drops the tail this whole module exists to keep.
 mod row_metrics {
     /// `border_r_1` on the sidebar itself.
     pub(super) const BORDER: f32 = 1.;
     /// `px_3` on the scrolling list that holds the rows.
     pub(super) const LIST_PAD: f32 = 12.;
-    /// `pl_2` + `pr_2` on the row.
-    pub(super) const ROW_PAD: f32 = 8.;
     pub(super) const AVATAR: f32 = 16.;
     /// `gap_2p5` between the row's children.
     pub(super) const GAP: f32 = 10.;
-    /// The trailing status mark, when the row has one.
-    pub(super) const STATUS: f32 = super::ROW_STATUS_SLOT;
-    /// The ⌘N badge, when one is shown.
-    pub(super) const BADGE: f32 = 20.;
-    /// The zoom mark, when the tab has a pane zoomed over the others.
-    pub(super) const ZOOM: f32 = 16.;
     /// `gap_1p5`, between a branch and the counts after it.
     pub(super) const META_GAP: f32 = 6.;
     /// `px_2` on a group header.
@@ -95,11 +80,6 @@ mod row_metrics {
     /// The chevron a header opens with, and the pin that marks a folder
     /// group: both `xsmall` icons, which resolve to 12px.
     pub(super) const HEADER_ICON: f32 = 12.;
-
-    /// What a row can spend on text, before the badge is taken out.
-    pub(super) const fn text_budget(width: f32) -> f32 {
-        width - BORDER - 2. * LIST_PAD - 2. * ROW_PAD - AVATAR - GAP
-    }
 
     /// What a group header can spend on its name and the branch beside it.
     /// The chevron, the pin and the folded row count come off at the call
@@ -114,24 +94,6 @@ mod row_metrics {
 /// and an ellipsis, which is still a name and not a stub.
 const HEADER_NAME_FLOOR: f32 = 40.;
 
-/// The narrowest a row's title is allowed to get before the working directory
-/// beside it stops taking room, and the narrowest that path may be drawn at:
-/// below this it is an ellipsis and a slash, which names no directory.
-const ROW_TITLE_FLOOR: f32 = 48.;
-const ROW_CWD_FLOOR: f32 = 24.;
-
-/// What a sidebar row rendered, next to what it had to leave out, so the
-/// hover card can be built by comparison instead of deriving the same strings
-/// a second time — the two derivations have to agree, and the shortest way to
-/// guarantee that is to only ever have one.
-struct SidebarRowShown {
-    /// The elided title, and the full string it came from. `None` when the
-    /// row is showing a placeholder (`Shell 3`) rather than a real title,
-    /// which nothing can expand.
-    title: Option<(SharedString, SharedString)>,
-    cwd: Option<(SharedString, SharedString)>,
-}
-
 #[derive(Clone)]
 pub(crate) struct DragGroup;
 
@@ -141,18 +103,11 @@ impl Render for DragGroup {
     }
 }
 
-/// Every detail a sidebar row could not fit, collected so the hover card can
-/// be rendered from cloneable data (an `AnyElement` cannot be cloned, but the
-/// tooltip closure has to rebuild its content on every hover).
-#[derive(Clone)]
-struct SidebarInfo {
-    /// Full path, when the row's title was elided.
-    title: Option<SharedString>,
-    /// Full working directory, when the row's second line was elided.
-    cwd: Option<SharedString>,
-}
-
 impl Tty7App {
+    pub(super) fn tab_rows(&self, window: &Window, cx: &App) -> Vec<TabRow> {
+        self.tabs.iter().map(|tab| tab.row(window, cx)).collect()
+    }
+
     pub(crate) fn sidebar_open(&self) -> bool {
         !self.tabs.is_empty() && !self.sidebar_collapsed
     }
@@ -242,44 +197,26 @@ impl Tty7App {
         // matches while the match sits behind a chevron is just lying.
         let folds_apply = query.is_empty();
 
+        let tab_rows = self.tab_rows(window, cx);
         let visible_by_section: Vec<Vec<usize>> = sections
             .iter()
             .map(|s| {
                 s.tabs
                     .iter()
                     .copied()
-                    .filter(|&i| {
-                        query.is_empty() || self.tabs[i].label(cx).to_lowercase().contains(&query)
-                    })
+                    .filter(|&i| query.is_empty() || tab_rows[i].matches(&query))
                     .collect()
             })
             .collect();
 
         let pointer = window.mouse_position();
-        // The row text is measured against real glyphs before it is elided:
-        // `text_sm` is 0.875rem and `text_xs` 0.75rem, resolved here so the
-        // measurement and the render use the same sizes and family.
-        let font = gpui::Font {
+        let header_size = window.rem_size().as_f32() * META_REM;
+        let meta_font = gpui::Font {
             family: cx.theme().font_family.clone(),
-            features: Default::default(),
+            features: tabular(),
             fallbacks: None,
             weight: Default::default(),
             style: Default::default(),
-        };
-        // The active row renders its title at `FontWeight::MEDIUM`, which is
-        // wider than the regular weight in any proportional face. Measuring
-        // it as regular would let the one row the user is looking at overflow
-        // into the truncation this is here to avoid.
-        let title_font_active = gpui::Font {
-            weight: FontWeight::MEDIUM,
-            ..font.clone()
-        };
-        let rem = window.rem_size().as_f32();
-        // Measure with the same interface scale used to paint the header.
-        let header_size = rem * META_REM;
-        let meta_font = gpui::Font {
-            features: tabular(),
-            ..font.clone()
         };
         let header_font = gpui::Font {
             weight: FontWeight::MEDIUM,
@@ -448,109 +385,15 @@ impl Tty7App {
             );
             for (slot, i) in visible.into_iter().enumerate() {
                 let show_badge = show_badges && i < 9;
-                let tab = &self.tabs[i];
-                reveal_drawn |= reveal == Some(tab.id());
+                let tab = &tab_rows[i];
+                reveal_drawn |= reveal == Some(tab.id);
                 let is_active = i == active;
-                let agent = tab.agent(cx);
-                let agent_status = tab.agent_status(cx);
-                let agent_unread = tab.agent_unread_count(cx);
-                let badge_extra = if show_badge {
-                    row_metrics::BADGE + row_metrics::GAP
-                } else {
-                    0.
-                };
-                let zoomed = self.tab_is_zoomed(i);
-                let zoom_extra = if zoomed {
-                    row_metrics::ZOOM + row_metrics::GAP
-                } else {
-                    0.
-                };
-                // Status rides at the row's trailing end, where the badge
-                // would be; the badge wins while the modifier is held.
-                let status_dot = match show_badge {
-                    true => None,
-                    false => self.row_status_dot(agent_status, agent_unread, rail_fill),
-                };
-                let status_extra = match status_dot.is_some() {
-                    true => row_metrics::STATUS + row_metrics::GAP,
-                    false => 0.,
-                };
-                // Elision is measured against this budget so the label and
-                // branch never wrap or overflow into CSS truncation.
-                let label_avail =
-                    (row_metrics::text_budget(width) - badge_extra - zoom_extra - status_extra)
-                        .max(48.);
-                let title_size = 0.875 * rem;
-                let meta_size = META_REM * rem;
-                let title_font = if is_active { &title_font_active } else { &font };
-                let title_text = SharedString::from(tab.label(cx));
-                let full_title = (!title_text.is_empty()).then(|| title_text.clone());
-                let mut cwd_shown: Option<(SharedString, SharedString)> = None;
-                let cwd_full: Option<SharedString> = tab
-                    .pane
-                    .focused_or_first(window, cx)
-                    .and_then(|leaf| leaf.read(cx).terminal.display_cwd())
-                    .map(SharedString::from)
-                    .filter(|full| full.as_ref() != title_text.as_ref());
-                // The path takes what it needs up to half the line and the
-                // title keeps the rest — the same split a group header makes
-                // with the branch beside its heading. Flex would hand the
-                // overflow to the two of them in proportion to what each
-                // asked for, which cuts the longer string hardest.
-                let cwd_want = cwd_full.as_ref().map(|full| {
-                    row_metrics::META_GAP
-                        + measure_text(&window.text_system(), &font, meta_size, full)
-                });
-                let title_avail = match cwd_want {
-                    Some(want) => (label_avail - want.min(label_avail * 0.5)).max(ROW_TITLE_FLOOR),
-                    None => label_avail,
-                };
-                let shown_title = elide_label(
-                    &window.text_system(),
-                    title_font,
-                    title_size,
-                    &title_text,
-                    title_avail,
-                );
-                if let Some(full) = cwd_full {
-                    // Measured against what the title actually took, not what
-                    // it was allowed to: a short title hands the slack back
-                    // instead of leaving the path elided around a gap.
-                    let avail = (label_avail
-                        - measure_text(
-                            &window.text_system(),
-                            title_font,
-                            title_size,
-                            &shown_title,
-                        )
-                        - row_metrics::META_GAP)
-                        .max(0.);
-                    if avail >= ROW_CWD_FLOOR {
-                        let shown = elide_path_keep_tail(
-                            &window.text_system(),
-                            &font,
-                            meta_size,
-                            &full,
-                            avail,
-                            '/',
-                        );
-                        cwd_shown = Some((shown, full));
-                    }
-                }
                 let rename_input = self
                     .renaming
                     .as_ref()
-                    .filter(|r| r.tab == tab.id())
+                    .filter(|r| r.tab == tab.id)
                     .map(|r| r.input.clone());
 
-                let shown = SidebarRowShown {
-                    title: full_title.map(|full| (shown_title.clone(), full)),
-                    cwd: cwd_shown.clone(),
-                };
-                let info = Self::sidebar_info(&shown);
-                // Colors are captured by value so the tooltip builder (which
-                // borrows no app state) can style the card on its own.
-                let muted = cx.theme().muted_foreground;
                 let label_region = match rename_input {
                     Some(input) => div()
                         .id(("sidebar-rename", i))
@@ -568,75 +411,9 @@ impl Tty7App {
                         // sideways the moment rename began.
                         .child(Input::new(&input).appearance(false).px_0())
                         .into_any_element(),
-                    None => v_flex()
-                        .id(("sidebar-label", i))
-                        .flex_1()
-                        .min_w_0()
-                        .justify_center()
-                        .when_some(info, |col, info| {
-                            col.tooltip(move |window, cx| {
-                                // `Tooltip::element` rebuilds its content on
-                                // every hover, so the captured info is cloned
-                                // per call instead of being moved out.
-                                let info = info.clone();
-                                gpui::component::tooltip::Tooltip::element(move |_window, _cx| {
-                                    let card = v_flex()
-                                        .gap_1()
-                                        // The card is the one place that
-                                        // promised the whole string, so a long
-                                        // path wraps here rather than being
-                                        // truncated a second time.
-                                        .when_some(info.title.clone(), |c, title| {
-                                            c.child(
-                                                div()
-                                                    .max_w(px(420.))
-                                                    .text_sm()
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .child(title),
-                                            )
-                                        })
-                                        .when_some(info.cwd.clone(), |c, cwd| {
-                                            c.child(
-                                                div()
-                                                    .max_w(px(420.))
-                                                    .text_xs()
-                                                    .text_color(muted)
-                                                    .child(cwd),
-                                            )
-                                        });
-                                    card
-                                })
-                                .build(window, cx)
-                            })
-                        })
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .items_center()
-                                .gap_1p5()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_sm()
-                                        .when(is_active, |d| d.font_weight(FontWeight::MEDIUM))
-                                        .child(shown_title),
-                                )
-                                // The path is elided to the room the title
-                                // left, so it may not shrink again here — a
-                                // second cut would come out of its tail, the
-                                // half that says which directory this is.
-                                .when_some(cwd_shown.map(|(cwd, _)| cwd), |line, cwd| {
-                                    line.child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(cwd),
-                                    )
-                                }),
-                        )
+                    None => tab
+                        .render_label(("sidebar-label", i), is_active)
+                        .text_sm()
                         .into_any_element(),
                 };
 
@@ -645,7 +422,7 @@ impl Tty7App {
                     // What a screen reader announces and presses: the full
                     // title, not the elided one drawn.
                     .role(gpui::Role::Tab)
-                    .aria_label(SharedString::from(title_text.to_string()))
+                    .aria_label(tab.label.clone())
                     .aria_selected(is_active)
                     .group(SharedString::from(format!("tab-row-{i}")))
                     .cursor_pointer()
@@ -653,7 +430,7 @@ impl Tty7App {
                         let state = self.reorder.clone();
                         let slots = row_slots.clone();
                         let group_key = group_key.clone();
-                        let id = tab.id();
+                        let id = tab.id;
                         move |_drag, grab, _window, cx| {
                             cx.stop_propagation();
                             *state.borrow_mut() = Some(
@@ -698,7 +475,7 @@ impl Tty7App {
                                 let by_tab = self.sidebar_slots.clone();
                                 let reveal = self.sidebar_reveal.clone();
                                 let scroll = self.sidebar_scroll.clone();
-                                let id = tab.id();
+                                let id = tab.id;
                                 // The header sits directly above a group's
                                 // first row, one gap away.
                                 let lead = match slot == 0 && section.name.is_some() {
@@ -747,21 +524,13 @@ impl Tty7App {
                             this.activate(i, window, cx);
                         }
                     }))
-                    .child(self.tab_avatar(
-                        ("sidebar-avatar", i),
-                        agent,
-                        agent_status,
-                        None,
-                        row_metrics::AVATAR,
-                        cx,
-                    ))
+                    .child(tab.render_icon(("sidebar-avatar", i), row_metrics::AVATAR, cx))
                     // Leading: the trailing end of a row is
                     // the badge's, and the close button fades in over it.
-                    .when(zoomed, |row| {
+                    .when(self.tab_is_zoomed(i), |row| {
                         row.child(self.zoom_mark(("sidebar-zoom", i), cx))
                     })
                     .child(label_region)
-                    .children(status_dot)
                     .when(show_badge, |row| {
                         row.child(
                             div()
@@ -788,7 +557,7 @@ impl Tty7App {
                         };
                         let mut fade_from = backing;
                         fade_from.a = 0.;
-                        row.child(
+                        row.children(tab.render_ring(cx)).child(
                             h_flex()
                                 .absolute()
                                 .top_0()
@@ -1753,20 +1522,6 @@ impl Tty7App {
                 .child(buttons)
                 .into_any_element(),
         )
-    }
-
-    /// The full title and working directory when the row elided them.
-    fn sidebar_info(shown: &SidebarRowShown) -> Option<SidebarInfo> {
-        let elided = |pair: &Option<(SharedString, SharedString)>| {
-            pair.as_ref()
-                .filter(|(shown, full)| shown != full)
-                .map(|(_, full)| full.clone())
-        };
-        let info = SidebarInfo {
-            title: elided(&shown.title),
-            cwd: elided(&shown.cwd),
-        };
-        (info.title.is_some() || info.cwd.is_some()).then_some(info)
     }
 
     /// Where a tab being dragged in the sidebar would land if let go now,
@@ -2902,11 +2657,6 @@ pub(crate) fn chord_tooltip(
     move |_window, cx| cx.new(|_| Tooltip::new(what.clone()).key_binding(kbd.clone()))
 }
 
-/// A sidebar row's trailing status dot, and the box it is centred in (wide
-/// enough for the unread pill that replaces it).
-pub(crate) const ROW_STATUS_DOT: f32 = 5.;
-pub(crate) const ROW_STATUS_SLOT: f32 = 14.;
-
 /// How wide the New Tab menu is allowed to get.
 const MENU_W: Pixels = px(360.);
 
@@ -3078,19 +2828,6 @@ const MENU_NOTE_W: Pixels = px(150.);
 /// inset and the row's 8px padding, twice.
 const MENU_ROW_INSET: Pixels = px(26.);
 
-/// The words behind the status dot's colour.
-pub(crate) fn agent_status_label(
-    status: Option<crate::ui::agent_display::AgentStatus>,
-) -> Option<&'static str> {
-    use crate::ui::agent_display::AgentStatus;
-    match status? {
-        AgentStatus::Idle | AgentStatus::Unspecified => None,
-        AgentStatus::Working => Some(t(L10nKey::AgentStatusWorking)),
-        AgentStatus::Waiting => Some(t(L10nKey::AgentStatusWaiting)),
-        AgentStatus::Done => Some(t(L10nKey::AgentStatusDone)),
-    }
-}
-
 pub(crate) const LIVE_DOT: u32 = 0x22C55E;
 pub(crate) const UNKNOWN_DOT: u32 = 0x9AA0A6;
 
@@ -3219,88 +2956,57 @@ impl Tty7App {
             )
             .into_any_element()
     }
+}
 
-    /// Working and Done differ only in hue (blue vs green), and Waiting vs Done
-    /// — the pair that actually decides whether you go and look — is amber vs
-    /// green, the pair red-green colour vision separates worst. Give Waiting a
-    /// hole so it is a different *shape*, not just a different colour.
-    fn status_dot(
-        rgb: u32,
-        unread: usize,
-        size: f32,
-        ring: gpui::Hsla,
-        hollow: bool,
-        faded: bool,
-    ) -> gpui::AnyElement {
-        let d = (size * 0.42).max(7.);
-        // The halo was the surface itself, which is only a ring while the
-        // surface is light — on a dark theme it went near-black and read as a
-        // notch bitten out of the avatar rather than a badge sitting on it.
-        // Light themes already ring the dot in white; give the dark ones the
-        // same white edge, and the hollow Waiting dot the same white hole.
-        let bg = match crate::ui::presets::surface_is_dark(ring) {
-            true => gpui::white(),
-            false => ring,
-        };
-        // The dim beat of a blink is a paler fill, still opaque: fading the
-        // whole badge let the avatar show through the dot and its ring.
-        let fill: gpui::Hsla = match faded {
-            true => bg.blend(gpui::Hsla::from(gpui::rgb(rgb)).opacity(0.4)),
-            false => gpui::rgb(rgb).into(),
-        };
-        if unread > 0 {
-            let nd = (size * 0.72).max(13.0);
-            let label = unread.min(9).to_string();
-            div()
-                .absolute()
-                .right(px(-(nd - d) / 2.0 - d * 0.22))
-                .bottom(px(-(nd - d) / 2.0 - d * 0.22))
-                .size(px(nd))
-                .rounded_full()
-                .border_1()
-                .border_color(bg)
-                .bg(fill)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px((nd * 0.62).round()))
-                .font_weight(FontWeight::BOLD)
-                .text_color(gpui::white())
-                .child(label)
-                .into_any_element()
-        } else {
-            div()
-                .absolute()
-                .right(px(-(d * 0.22)))
-                .bottom(px(-(d * 0.22)))
-                .size(px(d))
-                .rounded_full()
-                .border_2()
-                .border_color(bg)
-                .bg(fill)
-                .when(hollow, |dot| {
-                    dot.flex()
-                        .items_center()
-                        .justify_center()
-                        .child(div().size(px((d * 0.36).max(2.5))).rounded_full().bg(bg))
-                })
-                .into_any_element()
-        }
-    }
-
-    /// The sidebar shows status at the end of the row. The switcher passes
-    /// the unread count (including zero) to show it on the avatar instead.
-    pub(crate) fn tab_avatar(
+impl TabRow {
+    pub(super) fn render_label(
         &self,
         id: impl Into<gpui::ElementId>,
-        agent: Option<CLIAgent>,
-        status: Option<crate::ui::agent_display::AgentStatus>,
-        badge_unread: Option<usize>,
+        active: bool,
+    ) -> Stateful<Div> {
+        let label = div()
+            .id(id)
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .when(active, |d| d.font_weight(FontWeight::MEDIUM))
+            .child(self.label.clone());
+        if self.title.is_none() && self.display_cwd.is_none() {
+            return label;
+        }
+
+        let title = self.title.clone();
+        let cwd = self.display_cwd.clone();
+        label.tooltip(move |window, cx| {
+            let title = title.clone();
+            let cwd = cwd.clone();
+            Tooltip::element(move |_, cx| {
+                v_flex()
+                    .gap_1()
+                    .max_w(px(420.))
+                    .whitespace_normal()
+                    .when_some(title.clone(), |card, title| {
+                        card.child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title))
+                    })
+                    .when_some(cwd.clone(), |card, cwd| {
+                        card.child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(cwd),
+                        )
+                    })
+            })
+            .build(window, cx)
+        })
+    }
+
+    pub(super) fn render_icon(
+        &self,
+        id: impl Into<gpui::ElementId>,
         size: f32,
         cx: &App,
     ) -> gpui::AnyElement {
-        use crate::ui::agent_display::AgentStatus;
-
         let base = div()
             .id(id)
             .flex_shrink_0()
@@ -3309,96 +3015,137 @@ impl Tty7App {
             .flex()
             .items_center()
             .justify_center();
-        let Some(agent) = agent else {
-            return base
-                .child(
-                    Icon::new(gpui::assets::IconName::Terminal)
-                        .size(px(size))
-                        .text_color(cx.theme().foreground.opacity(0.65)),
-                )
-                .into_any_element();
-        };
-        let dot = status.zip(badge_unread).and_then(|(status, unread)| {
-            let rgb = status.dot_rgb()?;
-            let hollow = status == AgentStatus::Waiting;
-            let faded = status == AgentStatus::Working && !self.working_dot_on;
-            Some(Self::status_dot(
-                rgb,
-                unread,
-                size,
-                cx.theme().background,
-                hollow,
-                faded,
-            ))
-        });
-        let tip = match agent_status_label(status) {
-            Some(state) => format!("{} — {state}", agent.display_name()),
-            None => agent.display_name().to_string(),
-        };
-        base.child(crate::ui::agent_display::agent_icon(
-            agent,
+        base.child(crate::ui::assets::program_icon(
+            self.app.as_deref().unwrap_or_default(),
             size,
-            cx.theme().foreground,
+            if self.app.is_some() {
+                cx.theme().foreground
+            } else {
+                cx.theme().foreground.opacity(0.65)
+            },
         ))
-        .when_some(dot, |b, dot| b.child(dot))
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         .into_any_element()
     }
 
-    /// A row's trailing status mark: a 5px dot in the state's colour, hollow
-    /// while the agent waits on the user, blinking while it works — or the
-    /// unread count in a small pill once there is something to read. `None`
-    /// for a row with nothing to report.
-    pub(crate) fn row_status_dot(
-        &self,
-        status: Option<crate::ui::agent_display::AgentStatus>,
-        unread: usize,
-        surface: gpui::Hsla,
-    ) -> Option<gpui::AnyElement> {
-        let rgb = status.and_then(|s| s.dot_rgb())?;
-        let hollow = status == Some(crate::ui::agent_display::AgentStatus::Waiting);
-        let faded =
-            status == Some(crate::ui::agent_display::AgentStatus::Working) && !self.working_dot_on;
-        let ink: gpui::Hsla = gpui::rgb(rgb).into();
-        let fill = match faded {
-            true => surface.blend(ink.opacity(0.4)),
-            false => ink,
+    pub(super) fn render_ring(&self, cx: &App) -> Option<gpui::AnyElement> {
+        if self.ring.is_none() && self.unread == 0 {
+            return None;
+        }
+        let percent = self.ring.and_then(|ring| ring.percent);
+        let indeterminate = self.ring.is_some() && percent.is_none();
+        let diameter = px(18.);
+        let progress_color: gpui::Hsla = gpui::rgb(LIVE_DOT).into();
+        let track_color = if self.ring.is_some() {
+            progress_color.opacity(0.35)
+        } else {
+            progress_color
         };
-        let slot = div()
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .min_w(px(ROW_STATUS_SLOT));
+        let unread_color = cx.theme().foreground;
+        let phase = Rc::new(Cell::new(0.));
+        let paint_phase = phase.clone();
+        let ring = canvas(
+            move |bounds, _, _| bounds,
+            move |bounds, _, window, _| {
+                let center = gpui::point(
+                    bounds.origin.x + diameter / 2.,
+                    bounds.origin.y + diameter / 2.,
+                );
+                let radius = px(7.);
+                let radii = gpui::point(radius, radius);
+                let start = gpui::point(center.x, center.y - radius);
+                let bottom = gpui::point(center.x, center.y + radius);
+                let mut track = PathBuilder::stroke(px(1.5));
+                track.move_to(start);
+                track.arc_to(radii, px(0.), false, true, bottom);
+                track.arc_to(radii, px(0.), false, true, start);
+                if let Ok(path) = track.build() {
+                    window.paint_path(path, track_color);
+                }
+
+                let fraction = match percent {
+                    Some(percent) => percent as f32 / 100.,
+                    None if indeterminate => 0.3,
+                    None => 0.,
+                };
+                if fraction == 0. {
+                    return;
+                }
+                if fraction >= 1. {
+                    let mut full = PathBuilder::stroke(px(1.5));
+                    full.move_to(start);
+                    full.arc_to(radii, px(0.), false, true, bottom);
+                    full.arc_to(radii, px(0.), false, true, start);
+                    if let Ok(path) = full.build() {
+                        window.paint_path(path, progress_color);
+                    }
+                    return;
+                }
+                let start_angle = if indeterminate {
+                    paint_phase.get() * std::f32::consts::TAU
+                } else {
+                    0.
+                };
+                let end_angle = start_angle + fraction * std::f32::consts::TAU;
+                let arc_start = gpui::point(
+                    px(center.x.as_f32() + radius.as_f32() * start_angle.sin()),
+                    px(center.y.as_f32() - radius.as_f32() * start_angle.cos()),
+                );
+                let end = gpui::point(
+                    px(center.x.as_f32() + radius.as_f32() * end_angle.sin()),
+                    px(center.y.as_f32() - radius.as_f32() * end_angle.cos()),
+                );
+                let mut arc = PathBuilder::stroke(px(1.5));
+                arc.move_to(arc_start);
+                arc.arc_to(radii, px(0.), fraction > 0.5, true, end);
+                if let Ok(path) = arc.build() {
+                    window.paint_path(path, progress_color);
+                }
+            },
+        )
+        .size(diameter);
+        let ring = if indeterminate {
+            ring.with_animation(
+                "progress-ring",
+                Animation::new(std::time::Duration::from_millis(900))
+                    .repeat()
+                    .with_max_fps(30.),
+                move |ring, delta| {
+                    phase.set(delta);
+                    ring
+                },
+            )
+            .into_any_element()
+        } else {
+            ring.into_any_element()
+        };
+        let indicator = div().relative().size(diameter).child(ring);
         Some(
-            match unread > 0 {
-                true => slot.child(
-                    div()
-                        .h(px(14.))
-                        .min_w(px(14.))
-                        .px(px(3.))
-                        .rounded_full()
-                        .bg(fill)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(px(9.))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(gpui::white())
-                        .child(unread.min(9).to_string()),
-                ),
-                false => slot.child(
-                    div()
-                        .size(px(ROW_STATUS_DOT))
-                        .rounded_full()
-                        .when(!hollow, |d| d.bg(fill))
-                        .when(hollow, |d| d.border_1().border_color(fill)),
-                ),
-            }
-            .into_any_element(),
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(20.))
+                .child(indicator.when(self.unread > 0, |indicator| {
+                    indicator.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(8.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(unread_color)
+                            .child(self.unread.min(9).to_string()),
+                    )
+                }))
+                .into_any_element(),
         )
     }
+}
 
+impl Tty7App {
     /// The mark a tab wears while one of its panes is zoomed over the others
     /// (#752). Without it a zoomed tab is pixel-for-pixel a tab that only ever
     /// had one pane, and the only way to tell was to toggle the zoom off.
@@ -3538,23 +3285,6 @@ impl Tty7App {
                 }),
         );
 
-        let tab = this.tabs.get(index);
-        if tab.is_some_and(|t| t.agent(cx).is_some()) {
-            let done = tab.and_then(|t| t.agent_status(cx))
-                == Some(crate::ui::agent_display::AgentStatus::Done);
-            menu = menu.item(
-                PopupMenuItem::new(t(L10nKey::TabContextMarkUnread))
-                    .action(Box::new(MarkTabUnread))
-                    .disabled(!done)
-                    .on_click({
-                        let app = app.clone();
-                        move |_, _window, cx| {
-                            let _ = app.update(cx, |this, cx| this.mark_tab_unread(index, cx));
-                        }
-                    }),
-            );
-        }
-
         // Where this tab sits, and where it could be put instead: every group
         // the sidebar draws, auto ones included, behind a submenu — a sidebar
         // grouping by repo can hold dozens, far too many to lay out flat.
@@ -3627,7 +3357,6 @@ impl Tty7App {
         // Read again: the submenu above needed `cx` mutably.
         let this = entity.read(cx);
 
-        let agent_session = this.tab_agent_session(index, window, cx);
         if let Some(id) = this.tabs.get(index).and_then(|tab| {
             let leaf = tab.pane.focused_or_first(window, cx)?;
             let spec = leaf.read(cx).ssh_spec()?;
@@ -3689,19 +3418,6 @@ impl Tty7App {
                     }
                 }),
         );
-
-        if let Some(session_id) = agent_session.map(|session| session.session_id) {
-            menu = menu.item(
-                PopupMenuItem::new(t(L10nKey::AppMenuCopySessionId))
-                    .action(Box::new(CopyAgentSessionId))
-                    .disabled(session_id.is_none())
-                    .on_click(move |_, _window, cx| {
-                        if let Some(id) = session_id.as_ref() {
-                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(id.clone()));
-                        }
-                    }),
-            );
-        }
 
         menu.separator()
             .item(
@@ -4036,32 +3752,6 @@ mod tab_entry_tests {
         assert_eq!(
             SpawnWhere::from_modifiers(Modifiers::shift()),
             SpawnWhere::NewTab
-        );
-    }
-
-    #[test]
-    fn every_visible_agent_state_has_words_for_it() {
-        use crate::ui::agent_display::AgentStatus;
-        crate::ui::i18n::set_locale("en");
-        // Idle draws no dot, so it has nothing to name.
-        assert_eq!(agent_status_label(None), None);
-        assert_eq!(agent_status_label(Some(AgentStatus::Idle)), None);
-        // Every state that does draw a dot can be read out loud.
-        for status in [
-            AgentStatus::Working,
-            AgentStatus::Waiting,
-            AgentStatus::Done,
-        ] {
-            assert!(status.dot_rgb().is_some());
-            assert!(
-                agent_status_label(Some(status)).is_some_and(|s| !s.is_empty()),
-                "{status:?} paints a dot with no words behind it"
-            );
-        }
-        // Waiting is the state worth acting on; it must not read as Done.
-        assert_ne!(
-            agent_status_label(Some(AgentStatus::Waiting)),
-            agent_status_label(Some(AgentStatus::Done))
         );
     }
 

@@ -6,17 +6,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed={}", index.display());
     let icons: BTreeMap<String, String> = serde_json::from_slice(&fs::read(index)?)?;
     let mut table = String::from("&[\n");
-    for (kind, file) in icons {
+    for (app, file) in icons {
         let path = format!("icons/agents/{file}");
         let source = icon_dir.join(file);
         writeln!(
             table,
-            "    AgentIcon {{ kind: {kind:?}, path: {path:?}, svg: include_bytes!({source:?}) }},"
+            "    ProgramIcon {{ app: {app:?}, path: {path:?}, svg: include_bytes!({source:?}) }},"
         )?;
     }
     table.push_str("]\n");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
-    fs::write(out.join("agent_icons.rs"), table)?;
+    fs::write(out.join("program_icons.rs"), table)?;
 
     #[cfg(windows)]
     {

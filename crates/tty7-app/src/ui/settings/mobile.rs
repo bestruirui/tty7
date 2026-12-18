@@ -14,10 +14,12 @@ use tty7_client::v1::*;
 use super::kit::{self, BtnKind, Tk, fs};
 use super::shell::MenuEntry;
 use super::*;
+use crate::ui::host_ops::HostId;
 
 /// How long a pairing code on screen stays good.
 const PAIR_TTL: Duration = Duration::from_secs(600);
 const QR_SIZE: f32 = 208.;
+
 /// A pairing code on screen.
 pub(crate) struct Pairing {
     code: String,
@@ -351,17 +353,28 @@ impl Tty7App {
             .as_ref()
             .map(|s| s.mobile_devices.clone())
             .unwrap_or_default();
-        let machines = Self::settings_machines(cx);
+        let mut machines = vec![(HostId::LOCAL, t(L10nKey::SwitcherThisComputer).to_string())];
+        let configured = crate::ui::remote_connect::available_hosts(cx);
+        for id in crate::ui::host_registry::HostRegistry::ids(cx) {
+            if id.is_local() {
+                continue;
+            }
+            let label = configured
+                .iter()
+                .find(|host| host.target.host_id() == id)
+                .map(|host| host.label.clone())
+                .unwrap_or_else(|| t(L10nKey::RemoteProfileGone).to_string());
+            machines.push((id, label));
+        }
         let current = machines
             .iter()
-            .find(|m| m.host == host)
-            .map(|m| m.label.clone())
+            .find(|(machine, _)| *machine == host)
+            .map(|(_, label)| label.clone())
             .unwrap_or_default();
         let entries = machines
             .into_iter()
-            .map(|machine| {
-                let selected = machine.host;
-                MenuEntry::item(machine.label, selected == host, move |this, _, cx| {
+            .map(|(selected, label)| {
+                MenuEntry::item(label, selected == host, move |this, _, cx| {
                     this.select_mobile_host(selected, cx);
                 })
             })
@@ -371,7 +384,7 @@ impl Tty7App {
             None,
             None,
             [self
-                .settings_row(t(L10nKey::SettingsMachine), "", selector, cx)
+                .settings_row(t(L10nKey::SettingsMobileMachine), "", selector, cx)
                 .into_any_element()],
             cx,
         );

@@ -237,6 +237,7 @@ pub fn windows_native_path(sftp: &str) -> Option<String> {
 /// The inverse of [`windows_native_path`]: `C:\x\y.exe` → `/C:/x/y.exe`, for
 /// the paths a Windows command reports (the running server's image), so they
 /// compare equal to the SFTP paths the installer keeps.
+#[cfg(test)]
 pub fn sftp_path_from_windows(native: &str) -> Option<String> {
     let native = native.trim();
     let b = native.as_bytes();

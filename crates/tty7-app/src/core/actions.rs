@@ -25,9 +25,6 @@ actions!(
         CloseOtherTabs,
         CloseTabsBelow,
         CopyWorkingDirectory,
-        MarkTabUnread,
-        CopyAgentSessionId,
-        NewAgentTab,
         FocusNextAgentNeedingAttention,
         SplitRight,
         SplitDown,
@@ -88,11 +85,3 @@ actions!(
         Quit
     ]
 );
-
-/// Open a new tab running one particular coding agent. The keymap names one of
-/// these per agent (`LaunchAgent:claude`, …); see `ui::agent_launch`.
-#[derive(Clone, Debug, PartialEq, gpui::Action)]
-#[action(namespace = tty7, no_json)]
-pub struct LaunchAgent {
-    pub agent: crate::ui::agent_display::CLIAgent,
-}

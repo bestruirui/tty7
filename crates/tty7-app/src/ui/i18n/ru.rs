@@ -75,6 +75,7 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsMobilePaired => "Подключено к {name}.",
         L10nKey::SettingsMobilePhones => "Подключённые телефоны",
         L10nKey::SettingsMobileNoPhones => "Телефоны ещё не подключены.",
+        L10nKey::SettingsMobileMachine => "Машина",
         L10nKey::SettingsMobileUnpair => "Отключить",
         L10nKey::SettingsSearchMobileKeywords => {
             "телефон мобильный айфон андроид айпад подключение код удалённый доступ phone mobile iphone android ipad pair qr code remote access"
@@ -90,22 +91,6 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsEditHost => "Изменить",
         L10nKey::SettingsLive => "Подключён",
         L10nKey::SettingsPressKeysShort => "Нажмите клавиши…",
-        L10nKey::SettingsSearchAgents => "Поиск агентов",
-        L10nKey::SettingsConnectedMachines => "Подключены",
-        L10nKey::SettingsInstalledCount => "Установлено: {count}",
-        L10nKey::SettingsMachine => "Компьютер",
-        L10nKey::SettingsMachineLocalDesc => {
-            "Хуки устанавливаются на каждом компьютере отдельно. Удалённые компьютеры видны здесь, пока подключены."
-        }
-        L10nKey::SettingsMachineRemoteDesc => "Установка через текущее соединение с {name}.",
-        L10nKey::SettingsAgentsInstalledSummary => "Установлено {count} из {total}",
-        L10nKey::SettingsNoAgentsInstalled => "На этом компьютере ещё нет хуков агентов.",
-        L10nKey::SettingsNoAgentsMatch => "Нет агентов по запросу «{query}»",
-        L10nKey::SettingsMoreAgents => "Ещё доступно агентов: {count}",
-        L10nKey::SettingsShowInstalledOnly => "Только установленные",
-        L10nKey::SettingsWorking => "Выполняется…",
-        L10nKey::SettingsUpdateAvailable => "Доступно обновление",
-        L10nKey::SettingsRevealHookFile => "Показать файл хука",
         L10nKey::SettingsSaveError => "Не удалось сохранить изменения: {error}",
         L10nKey::SettingsRetrySave => "Повторить сохранение",
         L10nKey::SettingsNavGeneral => "Общие",
@@ -165,9 +150,7 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::CloseSshConnectionBody => "Соединение активно. Закрытие завершит его.",
         L10nKey::ClosePaneBusyTitle => "Закрыть эту панель?",
         L10nKey::CloseTabBusyTitle => "Закрыть эту вкладку?",
-        L10nKey::CloseBusyCommandBody => "{what} ещё работает. Закрытие завершит процесс.",
-        L10nKey::CloseBusyUnnamedBody => "Выполняется команда. При закрытии она будет завершена.",
-        L10nKey::CloseBusyAgentBody => "{agent} ещё работает. Закрытие прервёт его ответ.",
+        L10nKey::CloseBusyBody => "Выполняется команда. При закрытии она будет завершена.",
         L10nKey::CloseIdleBody => "Оболочка тоже завершится.",
         L10nKey::CloseTabsTitle => "Закрыть {count} вкладок?",
         L10nKey::CloseTabsBody => "Оболочки в них тоже завершатся.",
@@ -176,7 +159,6 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsNavTerminal => "Терминал",
         L10nKey::SettingsNavInput => "Клавиатура и мышь",
         L10nKey::SettingsNavSsh => "SSH",
-        L10nKey::SettingsNavAgents => "Интеграции",
         L10nKey::SettingsNavKeybindings => "Сочетания клавиш",
         L10nKey::SettingsNavAbout => "О программе",
         L10nKey::SettingsWindowTitle => "Настройки",
@@ -434,19 +416,8 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsOptionAsMetaDesc => {
             "⌥+клавиша передаёт Meta, например ⌥B перемещает на слово назад."
         }
-        L10nKey::SettingsAgentsIntro => "Хуки агентов",
-        L10nKey::SettingsAgentsIntroDesc => {
-            "Хуки показывают состояние агента во вкладках: работает, ждёт, закончил."
-        }
-        L10nKey::SettingsReadingAgentConfig => "Чтение настроек агентов на этом компьютере…",
-        L10nKey::SettingsStatusInstalled => "Установлен",
         L10nKey::SettingsInstall => "Установить",
-        L10nKey::SettingsReinstall => "Переустановить",
         L10nKey::SettingsUpdate => "Обновить",
-        L10nKey::SettingsUninstall => "Удалить",
-        L10nKey::SettingsOfflineMachines => {
-            "Другие сохранённые компьютеры ({count}) не подключены. Откройте рабочую область на нужном компьютере, чтобы установить там хуки."
-        }
         L10nKey::SettingsSyncWithSystem => "Внешний вид",
         L10nKey::SettingsSyncWithSystemDesc => "Разные темы для светлого и тёмного режима системы.",
         L10nKey::SettingsLegiblePalette => "Читаемые яркие цвета",
@@ -470,7 +441,7 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         }
         L10nKey::SettingsShowTrayIcon => "Значок в трее",
         L10nKey::SettingsShowTrayIconDesc => {
-            "Уведомляет, когда агент ждёт ввода, и переходит к его панели."
+            "Уведомляет, когда программа ждёт ввода, и переходит к её панели."
         }
         L10nKey::SettingsExplorerContextMenu => "Контекстное меню Проводника",
         L10nKey::SettingsExplorerContextMenuDesc => {
@@ -498,9 +469,9 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::NotifyNever => "Никогда",
         L10nKey::NotifyUnfocused => "Когда панель не в фокусе",
         L10nKey::NotifyAlways => "Всегда",
-        L10nKey::SettingsNotifyOnAgent => "Уведомления агента",
-        L10nKey::SettingsNotifyOnAgentDesc => {
-            "Показывать уведомление на этом устройстве, когда агент ждёт ввода или завершает задачу."
+        L10nKey::SettingsNotifyOnProgram => "Уведомления программ",
+        L10nKey::SettingsNotifyOnProgramDesc => {
+            "Показывать уведомления программ и оповещения об ожидании ввода или завершении задачи."
         }
         L10nKey::SettingsNotifyOnCommandFinish => "Уведомления о командах",
         L10nKey::SettingsNotifyOnCommandFinishDesc => {
@@ -510,8 +481,8 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsNotifyThresholdDesc => {
             "Сервер уведомляет все подключённые устройства о завершении команд, которые выполнялись не меньше указанного времени."
         }
-        L10nKey::SettingsSearchNotifyOnAgentKeywords => {
-            "агент ожидание ввод завершение уведомление"
+        L10nKey::SettingsSearchNotifyOnProgramKeywords => {
+            "программа ожидание ввод завершение уведомление"
         }
         L10nKey::SettingsSearchNotifyOnCommandFinishKeywords => "команда завершение уведомление",
         L10nKey::SettingsSearchNotifyThresholdKeywords => "длительность порог секунды",
@@ -626,24 +597,6 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
             "Для проверки обновлений tty7. Если поле пустое, используется системный прокси."
         }
         L10nKey::SettingsAppHttpProxyInvalid => "Неверный адрес прокси. Значение не сохранено.",
-        L10nKey::SettingsAgentClaudeCode => "Claude Code",
-        L10nKey::SettingsAgentCodex => "Codex",
-        L10nKey::SettingsAgentTraeCode => "TraeCode",
-        L10nKey::SettingsAgentCopilotCli => "Copilot CLI",
-        L10nKey::SettingsAgentOpencode => "OpenCode",
-        L10nKey::SettingsAgentPi => "Pi",
-        L10nKey::SettingsAgentGrokBuild => "Grok Build",
-        L10nKey::SettingsAgentOhMyPi => "Oh My Pi",
-        L10nKey::SettingsAgentDroid => "Droid",
-        L10nKey::SettingsAgentQwenCode => "Qwen Code",
-        L10nKey::SettingsAgentGoose => "Goose",
-        L10nKey::SettingsAgentKimiCode => "Kimi Code",
-        L10nKey::SettingsAgentQoderCLI => "Qoder CLI",
-        L10nKey::SettingsAgentCrush => "Crush",
-        L10nKey::SettingsAgentCodeBuddy => "CodeBuddy",
-        L10nKey::SettingsAgentCursorCli => "Cursor CLI",
-        L10nKey::SettingsAgentAntigravity => "Antigravity",
-        L10nKey::SettingsAgentQoderCn => "Qoder CN CLI",
         L10nKey::SettingsSearchAppHttpProxyKeywords => {
             "прокси сеть загрузка обновление proxy http https socks socks5 clash v2ray network download update"
         }
@@ -672,20 +625,8 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
             "прозрачность размытие окно фон transparency translucent frosted vibrancy window background"
         }
         L10nKey::SettingsSearchBoldFontKeywords => "шрифт начертание жирность typeface weight",
-        L10nKey::SettingsSearchClaudeCodeKeywords => {
-            "агент интеграция хуки установка удаление состояние сеанс работа ожидание вкладки боковая панель значок agent integration hooks install uninstall status rich session working waiting tab bar sidebar badge claude"
-        }
-        L10nKey::SettingsSearchCodexKeywords => {
-            "агент интеграция хуки установка agent integration hooks install openai codex"
-        }
-        L10nKey::SettingsSearchTraeCodeKeywords => {
-            "агент интеграция хуки установка agent integration hooks install trae code traecli traex"
-        }
         L10nKey::SettingsSearchCommandLineToolKeywords => {
             "командная строка утилита оболочка команда установка ссылка терминал агент сценарий command line tool cli tty7 path shell command install symlink terminal iterm agent script"
-        }
-        L10nKey::SettingsSearchCopilotCliKeywords => {
-            "агент интеграция хуки установка agent integration hooks install github copilot"
         }
         L10nKey::SettingsSearchCopyOnSelectKeywords => {
             "буфер обмена выделение мышь clipboard selection yank mouse"
@@ -709,9 +650,6 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsSearchShowContentTitleKeywords => {
             "содержимое заголовок вкладка показывать скрывать content title bar tab show hide"
         }
-        L10nKey::SettingsSearchDroidKeywords => {
-            "агент интеграция хуки установка agent integration hooks install droid factory"
-        }
         L10nKey::SettingsSearchFocusFollowsMouseKeywords => {
             "панель наведение активация pane hover activate"
         }
@@ -730,12 +668,6 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsSearchForwardSshLoopbackLinksKeywords => {
             "удалённый порт туннель проброс ссылки автоопределение ssh remote port tunnel localhost forward links ports autoforward detect"
         }
-        L10nKey::SettingsSearchGooseKeywords => {
-            "агент интеграция хуки плагин установка agent integration hooks plugin install goose"
-        }
-        L10nKey::SettingsSearchGrokBuildKeywords => {
-            "агент интеграция хуки установка agent integration hooks install xai grok build"
-        }
         L10nKey::SettingsSearchHideMouseWhileTypingKeywords => {
             "курсор указатель автоскрытие cursor pointer autohide"
         }
@@ -747,9 +679,6 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
             "сочетания горячие клавиши клавиатура назначение профиль префикс shortcut hotkey keyboard binding chord tmux preset rebind prefix"
         }
         L10nKey::SettingsSearchKeybindingsTitle => "Сочетания клавиш",
-        L10nKey::SettingsSearchKimiCodeKeywords => {
-            "агент интеграция хуки установка agent integration hooks install kimi code kimi-code moonshot"
-        }
         L10nKey::SettingsSearchLineHeightKeywords => {
             "шрифт интервал строки typography leading spacing"
         }
@@ -762,44 +691,14 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsSearchConfirmCloseKeywords => {
             "подтверждение закрытие вкладка панель запрос предупреждение занят работает всегда никогда confirm close closing tab pane ask prompt warn busy running idle always never"
         }
-        L10nKey::SettingsSearchOhMyPiKeywords => {
-            "агент интеграция расширение установка agent integration extension install omp oh my pi"
-        }
         L10nKey::SettingsSearchOpacityKeywords => {
             "прозрачность окно альфа transparency translucent see through window alpha"
-        }
-        L10nKey::SettingsSearchOpencodeKeywords => {
-            "агент интеграция плагин установка agent integration plugin install opencode"
         }
         L10nKey::SettingsSearchOptionAsMetaKeywords => {
             "клавиатура модификатор alt keyboard modifier escape macos option meta option acts as meta"
         }
-        L10nKey::SettingsSearchPiKeywords => {
-            "агент интеграция расширение установка agent integration extension install pi"
-        }
         L10nKey::SettingsSearchProgramKeywords => {
             "оболочка программа запуск shell binary zsh bash fish nu nushell pwsh powershell executable launch"
-        }
-        L10nKey::SettingsSearchQwenCodeKeywords => {
-            "агент интеграция хуки установка agent integration hooks install qwen code qwen-code"
-        }
-        L10nKey::SettingsSearchQoderCLIKeywords => {
-            "агент интеграция хуки установка agent integration hooks install qoder qodercli"
-        }
-        L10nKey::SettingsSearchCrushKeywords => {
-            "агент интеграция хуки установка agent integration hooks install crush"
-        }
-        L10nKey::SettingsSearchCodeBuddyKeywords => {
-            "агент интеграция хуки установка agent integration hooks install codebuddy codebuddy-code cbc tencent"
-        }
-        L10nKey::SettingsSearchCursorCliKeywords => {
-            "агент интеграция хуки установка agent integration hooks install cursor cursor-agent"
-        }
-        L10nKey::SettingsSearchAntigravityKeywords => {
-            "агент интеграция хуки установка agent integration hooks install antigravity agy google"
-        }
-        L10nKey::SettingsSearchQoderCnKeywords => {
-            "агент интеграция хуки установка китайский agent integration hooks install qodercn qoderclicn qoder-cn qoder china"
         }
         L10nKey::SettingsSearchRememberWindowSizeKeywords => {
             "окно размер положение геометрия запуск запомнить window size position bounds geometry launch startup remember"
@@ -903,9 +802,9 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::PanelCwd => "папка",
         L10nKey::PanelShell => "оболочка",
         L10nKey::PanelSsh => "ssh",
-        L10nKey::PanelAgentWorking => "работает",
-        L10nKey::PanelAgentWaiting => "ждёт",
-        L10nKey::PanelAgentDone => "готово",
+        L10nKey::PanelProgramWorking => "работает",
+        L10nKey::PanelProgramWaiting => "ждёт",
+        L10nKey::PanelProgramDone => "готово",
         L10nKey::PanelOpenInBrowser => "Открыть в браузере",
         L10nKey::WindowStop => "Остановить",
         L10nKey::WindowDelete => "Удалить",
@@ -954,7 +853,6 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::AppMenuSplitUp => "Разделить вверх",
         L10nKey::AppMenuRenameTab => "Переименовать вкладку…",
         L10nKey::AppMenuCopyWorkingDirectory => "Копировать рабочую папку",
-        L10nKey::AppMenuCopySessionId => "Копировать ID сеанса",
         L10nKey::AppMenuClosePaneTab => "Закрыть",
         L10nKey::AppMenuCloseOtherTabs => "Закрыть другие вкладки",
         L10nKey::AppMenuCloseTabsBelow => "Закрыть вкладки ниже",
@@ -987,15 +885,12 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::AppMenuRestartServer => "Перезапустить сервер tty7…",
         L10nKey::WindowUntitled => "Без имени",
         L10nKey::TrayShowTty7 => "Показать tty7",
-        L10nKey::TrayAgentNeedsInput => "ждёт ввода",
+        L10nKey::TrayProgramNeedsInput => "ждёт ввода",
         L10nKey::NotifyCommandFinished => "Команда завершилась за {secs} с",
         L10nKey::NotifyCommandFinishedWithCommand => "{command}: завершено за {secs} с",
-        L10nKey::NotifyAgentFinished => "Завершено за {secs} с",
-        L10nKey::NotifyAgentWaiting => "Ждёт ответа",
-        L10nKey::NotifyTurnFinished => "Ответ завершён",
-        L10nKey::AgentStatusWorking => "Работает",
-        L10nKey::AgentStatusWaiting => "Ждёт ввода",
-        L10nKey::AgentStatusDone => "Готово",
+        L10nKey::NotifyProgramFinished => "Завершено за {secs} с",
+        L10nKey::NotifyProgramWaiting => "Ждёт ответа",
+        L10nKey::NotifyTaskFinished => "Задача завершена",
         L10nKey::TabTooltipMore => "Ещё",
         L10nKey::TabTooltipShowSidebar => "Показать боковую панель",
         L10nKey::TabTooltipHideSidebar => "Скрыть боковую панель",
@@ -1022,7 +917,6 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::SidebarDropToPin => "Перетащите сюда, чтобы закрепить",
         L10nKey::TabContextCloseTab => "Закрыть вкладку",
         L10nKey::TerminalContextClear => "Очистить",
-        L10nKey::TabContextMarkUnread => "Отметить непрочитанной",
         L10nKey::RemoteStripConnecting => "Подключение к {machine}…",
         L10nKey::RemoteStripPreempted => "Эта рабочая область открыта на {by}",
         L10nKey::RemoteStripFailed => "Нет соединения с {machine}: {error}",
@@ -1171,16 +1065,8 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::CmdRecentTabSwitcher => "Недавние вкладки",
         L10nKey::CmdRecentTabSwitcherReverse => "Недавние вкладки (назад)",
         L10nKey::CmdCopyWorkingDirectory => "Копировать рабочую папку",
-        L10nKey::CmdCopySessionId => "Копировать ID сеанса",
-        L10nKey::CmdNewAgentTab => "Новая вкладка агента",
         L10nKey::CmdNextAgentNeedingAttention => "Агент: к следующему, кто ждёт внимания",
         L10nKey::AppNoAgentNeedsAttention => "В открытых окнах ни один агент не ждёт вас.",
-        L10nKey::AgentWaitingFor => "ждёт {age}",
-        L10nKey::AgeUnderMinute => "<1 мин",
-        L10nKey::AgeMinutes => "{count} мин",
-        L10nKey::AgeHours => "{count} ч",
-        L10nKey::AgeDays => "{count} д",
-        L10nKey::CmdMarkTabAsUnread => "Отметить непрочитанной",
         L10nKey::CmdClosePaneTab => "Закрыть панель / вкладку",
         L10nKey::CmdCloseWindow => "Закрыть окно",
         L10nKey::CmdCloseOtherTabs => "Закрыть другие вкладки",
@@ -1244,9 +1130,6 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::AppSplitPaneFailed => "Не удалось разделить панель: {error}",
         L10nKey::PaneDragHandleTooltip => "Перетащите, чтобы переместить панель",
         L10nKey::AppPaneNoCodingAgent => "В этой панели не работает агент",
-        L10nKey::AppCmdAgentLaunchTitle => "Агент: {name}",
-        L10nKey::AppNoAgentOnPath => "В PATH этого компьютера не найден агент",
-
         L10nKey::AppPlaceholderDescription => "описание",
         L10nKey::AppPlaceholderNone => "нет",
         L10nKey::AppThemeColorBackground => "Фон",
@@ -1270,22 +1153,7 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::AppThemeAnsiBrightMagenta => "Яркий пурпурный",
         L10nKey::AppThemeAnsiBrightCyan => "Яркий голубой",
         L10nKey::AppThemeAnsiBrightWhite => "Яркий белый",
-        L10nKey::AppAgentHooksThisComputer => "Этот компьютер",
-        L10nKey::AppAgentHooksRemoteMachine => "Удалённый компьютер",
-        L10nKey::AppAgentHooksNoHomeDir => {
-            "tty7 не определил домашнюю папку этого компьютера. Установка невозможна."
-        }
-        L10nKey::AppAgentHooksOffline => {
-            "Нет соединения с компьютером, поэтому настройки агентов нельзя прочитать или изменить. Откройте на нём рабочую область и вернитесь сюда."
-        }
-        L10nKey::AppAgentHooksHomeDirUnresolved => "не удалось определить домашнюю папку",
-        L10nKey::AppAgentHooksInstalledCodexEnableFailed => {
-            "Установлено, но не удалось выполнить `codex features enable hooks` ({error}). Выполните команду вручную один раз"
-        }
-        L10nKey::AppAgentHooksNothingInstalled => "Ничего не установлено, удалять нечего",
-        L10nKey::AppAgentHooksNoTty7Hooks => "Хуки tty7 не найдены, удалять нечего",
-        L10nKey::AppAgentHooksInstallFailed => "Не удалось установить хуки: {error}",
-        L10nKey::AppAgentHooksRemoveFailed => "Не удалось удалить хуки: {error}",
+        L10nKey::AppServerUnavailable => "Сервер недоступен, поэтому настройки не сохранены.",
         L10nKey::AppKeybindingDisplacedNote => {
             "{action} получил сочетание от {previous}. У прежней команды теперь нет сочетания."
         }
@@ -1303,8 +1171,8 @@ pub fn translate_ru(key: L10nKey) -> Option<&'static str> {
         L10nKey::PaneTitleDisconnected => "{title}: нет соединения",
         L10nKey::PaneTitleProcessExited => "{title}: процесс завершён",
         L10nKey::LoopbackForwardFailed => "Не удалось пробросить :{port}: {error}",
-        L10nKey::TrayTooltipAgents => "tty7: {parts}",
-        L10nKey::TrayAgentSep => ", ",
+        L10nKey::TrayTooltipPanes => "tty7: {parts}",
+        L10nKey::TrayProgramSep => ", ",
         L10nKey::CursorShapeBlock => "Блок",
         L10nKey::CursorShapeBar => "Черта",
         L10nKey::CursorShapeUnderline => "Подчёркивание",
@@ -1331,11 +1199,6 @@ pub fn translate_variant_ru(key: L10nKey, branch: &'static str) -> Option<&'stat
         (L10nKey::SettingsRestoreChanged, "few") => "Сбросить {count} изменения",
         (L10nKey::SettingsRestoreChanged, "many") => "Сбросить {count} изменений",
         (L10nKey::SettingsRestoreChanged, "other") => "Сбросить {count} изменений",
-        (L10nKey::SettingsMoreAgents, "zero") => "Других агентов нет",
-        (L10nKey::SettingsMoreAgents, "one") => "Доступен ещё {count} агент",
-        (L10nKey::SettingsMoreAgents, "few") => "Доступны ещё {count} агента",
-        (L10nKey::SettingsMoreAgents, "many") => "Доступно ещё {count} агентов",
-        (L10nKey::SettingsMoreAgents, "other") => "Доступно ещё {count} агентов",
         (L10nKey::SettingsImportSummary, "zero") => {
             "Новых хостов нет. Пропущено существующих: {skipped}"
         }
@@ -1365,21 +1228,6 @@ pub fn translate_variant_ru(key: L10nKey, branch: &'static str) -> Option<&'stat
         }
         (L10nKey::SettingsImportIgnored, "other") => {
             "В tty7 нет настроек для {count} параметров. Они оставлены в файле: {options}"
-        }
-        (L10nKey::SettingsOfflineMachines, "zero") => {
-            "Других сохранённых компьютеров без соединения нет."
-        }
-        (L10nKey::SettingsOfflineMachines, "one") => {
-            "Ещё {count} сохранённый компьютер не подключён. Откройте на нём рабочую область, чтобы установить хуки."
-        }
-        (L10nKey::SettingsOfflineMachines, "few") => {
-            "Ещё {count} сохранённых компьютера не подключены. Откройте рабочую область на нужном компьютере, чтобы установить хуки."
-        }
-        (L10nKey::SettingsOfflineMachines, "many") => {
-            "Ещё {count} сохранённых компьютеров не подключены. Откройте рабочую область на нужном компьютере, чтобы установить хуки."
-        }
-        (L10nKey::SettingsOfflineMachines, "other") => {
-            "Ещё {count} сохранённых компьютеров не подключены. Откройте рабочую область на нужном компьютере, чтобы установить хуки."
         }
         (L10nKey::CloseTabsTitle, "zero") => "Нет вкладок для закрытия",
         (L10nKey::CloseTabsTitle, "one") => "Закрыть {count} вкладку?",

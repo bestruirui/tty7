@@ -30,7 +30,6 @@ use crate::ui::host_ops::HostId;
 use crate::ui::i18n::{L10nKey, t, t_fmt, t_plural};
 use crate::ui::presets;
 
-mod agents;
 mod hosts;
 pub(crate) mod kit;
 pub(crate) mod mobile;
@@ -219,13 +218,12 @@ pub(crate) enum SettingsSection {
     KeyboardMouse,
     Ssh,
     Mobile,
-    Agents,
     Keybindings,
     About,
 }
 
 impl SettingsSection {
-    pub(crate) const ALL: [SettingsSection; 9] = [
+    pub(crate) const ALL: [SettingsSection; 8] = [
         SettingsSection::General,
         SettingsSection::Appearance,
         SettingsSection::Terminal,
@@ -233,7 +231,6 @@ impl SettingsSection {
         SettingsSection::KeyboardMouse,
         SettingsSection::Ssh,
         SettingsSection::Mobile,
-        SettingsSection::Agents,
         SettingsSection::About,
     ];
 
@@ -253,7 +250,6 @@ impl SettingsSection {
             Self::KeyboardMouse => L10nKey::SettingsNavInput,
             Self::Ssh => L10nKey::SettingsNavSsh,
             Self::Mobile => L10nKey::SettingsNavMobile,
-            Self::Agents => L10nKey::SettingsNavAgents,
             Self::Keybindings => L10nKey::SettingsNavKeybindings,
             Self::About => L10nKey::SettingsNavAbout,
         }
@@ -268,7 +264,6 @@ impl SettingsSection {
             Self::KeyboardMouse | Self::Keybindings => gpui::assets::IconName::Keyboard,
             Self::Ssh => gpui::assets::IconName::Globe,
             Self::Mobile => gpui::assets::IconName::Smartphone,
-            Self::Agents => gpui::assets::IconName::Plug,
             Self::About => gpui::assets::IconName::Info,
         }
     }
@@ -282,7 +277,6 @@ impl SettingsSection {
             SettingsSection::KeyboardMouse => "settings:keyboard-mouse",
             SettingsSection::Ssh => "settings:ssh",
             SettingsSection::Mobile => "settings:mobile",
-            SettingsSection::Agents => "settings:agents",
             SettingsSection::Keybindings => "settings:keybindings",
             SettingsSection::About => "settings:about",
         }
@@ -678,24 +672,6 @@ settings_catalog! {
         modified: cfg.ssh_warn_on_close != defaults.ssh_warn_on_close,
         reset: app.update_config(cx, |cfg| cfg.ssh_warn_on_close = defaults.ssh_warn_on_close),
     }
-    SettingsAgentClaudeCode => Agents, SettingsSearchClaudeCodeKeywords {}
-    SettingsAgentCodex => Agents, SettingsSearchCodexKeywords {}
-    SettingsAgentTraeCode => Agents, SettingsSearchTraeCodeKeywords {}
-    SettingsAgentCopilotCli => Agents, SettingsSearchCopilotCliKeywords {}
-    SettingsAgentOpencode => Agents, SettingsSearchOpencodeKeywords {}
-    SettingsAgentPi => Agents, SettingsSearchPiKeywords {}
-    SettingsAgentGrokBuild => Agents, SettingsSearchGrokBuildKeywords {}
-    SettingsAgentOhMyPi => Agents, SettingsSearchOhMyPiKeywords {}
-    SettingsAgentDroid => Agents, SettingsSearchDroidKeywords {}
-    SettingsAgentQwenCode => Agents, SettingsSearchQwenCodeKeywords {}
-    SettingsAgentGoose => Agents, SettingsSearchGooseKeywords {}
-    SettingsAgentKimiCode => Agents, SettingsSearchKimiCodeKeywords {}
-    SettingsAgentQoderCLI => Agents, SettingsSearchQoderCLIKeywords {}
-    SettingsAgentQoderCn => Agents, SettingsSearchQoderCnKeywords {}
-    SettingsAgentCrush => Agents, SettingsSearchCrushKeywords {}
-    SettingsAgentCodeBuddy => Agents, SettingsSearchCodeBuddyKeywords {}
-    SettingsAgentCursorCli => Agents, SettingsSearchCursorCliKeywords {}
-    SettingsAgentAntigravity => Agents, SettingsSearchAntigravityKeywords {}
     SettingsStartupWindow => General, SettingsSearchStartupWindowKeywords {
         key: "startup_mode",
         description: SettingsStartupWindowDesc,
@@ -750,11 +726,11 @@ settings_catalog! {
         modified: cfg.sidebar_auto_grouping != defaults.sidebar_auto_grouping,
         reset: app.update_config(cx, |cfg| cfg.sidebar_auto_grouping = defaults.sidebar_auto_grouping),
     }
-    SettingsNotifyOnAgent => Notifications, SettingsSearchNotifyOnAgentKeywords {
-        key: "notify_on_agent",
-        description: SettingsNotifyOnAgentDesc,
-        modified: cfg.notify_on_agent != defaults.notify_on_agent,
-        reset: app.update_config(cx, |cfg| cfg.notify_on_agent = defaults.notify_on_agent),
+    SettingsNotifyOnProgram => Notifications, SettingsSearchNotifyOnProgramKeywords {
+        key: "notify_on_program",
+        description: SettingsNotifyOnProgramDesc,
+        modified: cfg.notify_on_program != defaults.notify_on_program,
+        reset: app.update_config(cx, |cfg| cfg.notify_on_program = defaults.notify_on_program),
     }
     SettingsNotifyOnCommandFinish => Notifications, SettingsSearchNotifyOnCommandFinishKeywords {
         key: "notify_on_command_finish",
@@ -794,7 +770,7 @@ settings_catalog! {
         modified: cfg.auto_download_updates != defaults.auto_download_updates,
         reset: app.update_config(cx, |cfg| cfg.auto_download_updates = defaults.auto_download_updates),
     }
-    SettingsInstallCliOnPath => Agents, SettingsSearchCommandLineToolKeywords {
+    SettingsInstallCliOnPath => General, SettingsSearchCommandLineToolKeywords {
         key: "install_cli_on_path",
     }
     SettingsMobileAccess => Mobile, SettingsSearchMobileKeywords {
@@ -980,19 +956,6 @@ pub(crate) struct SettingsState {
     pub(crate) mobile_pair_pending: bool,
     pub(crate) ssh_filter: Entity<InputState>,
     pub(crate) ssh_list_scroll: gpui::ScrollHandle,
-    pub(crate) agent_hooks_host: HostId,
-    pub(crate) agent_hooks_states: AgentHooksView,
-    pub(crate) agent_hooks_seq: u64,
-    pub(crate) agent_hooks_note: Option<(tty7_client::v1::AgentKind, String)>,
-    pub(crate) agent_query: Entity<InputState>,
-    pub(crate) agent_list_scroll: gpui::ScrollHandle,
-    /// Every agent, not just the ones installed on the selected machine.
-    pub(crate) agent_show_all: bool,
-    /// Agents acted on since the list was last narrowed, kept in view so a row
-    /// does not vanish under the pointer the moment it is uninstalled.
-    pub(crate) agent_touched: std::collections::HashSet<tty7_client::v1::AgentKind>,
-    /// Agents with an install or removal in flight.
-    pub(crate) agent_busy: std::collections::HashSet<tty7_client::v1::AgentKind>,
     pub(crate) _subs: Vec<Subscription>,
 }
 
@@ -1001,21 +964,6 @@ pub(crate) struct KeyConflict {
     pub(crate) action: String,
     pub(crate) spec: String,
     pub(crate) other: String,
-}
-
-#[derive(Clone)]
-pub(crate) enum AgentHooksView {
-    Loading,
-    Ready(Vec<AgentHookRow>),
-    Unavailable(String),
-}
-
-pub(crate) use tty7_client::v1::AgentHook as AgentHookRow;
-
-#[derive(Clone)]
-pub(crate) struct AgentHooksMachine {
-    pub(crate) host: HostId,
-    pub(crate) label: String,
 }
 
 /// The Appearance page's three ways of choosing a theme.
@@ -2475,7 +2423,7 @@ mod tests {
             );
             assert!(SettingsSection::ALL.contains(&entry.section));
         }
-        assert_eq!(SettingsSection::ALL.len(), 9);
+        assert_eq!(SettingsSection::ALL.len(), 8);
         assert!(!SettingsSection::ALL.contains(&SettingsSection::Keybindings));
     }
 
@@ -2903,8 +2851,8 @@ mod tests {
             ("nushell", Terminal),
             ("bell", Terminal),
             ("known_hosts", Ssh),
-            ("claude", Agents),
-            ("symlink", Agents),
+            ("program", Notifications),
+            ("symlink", General),
             ("smooth", Terminal),
             ("metered", About),
             ("automatic", About),
@@ -2929,16 +2877,14 @@ mod tests {
         }
     }
 
-    /// The `tty7` CLI exists so scripts and coding agents can drive tty7, so it
-    /// lives with the other agent integrations rather than under About.
     #[test]
-    fn command_line_tool_is_searchable_under_agents() {
+    fn command_line_tool_is_searchable_under_general() {
         let entry = settings_search_entries()
             .iter()
             .find(|entry| entry.title == L10nKey::SettingsInstallCliOnPath)
             .expect("the CLI setting should be searchable");
 
-        assert_eq!(entry.section.profile_label(), "settings:agents");
+        assert_eq!(entry.section.profile_label(), "settings:general");
     }
 
     #[test]
@@ -2962,20 +2908,6 @@ mod tests {
                     .iter()
                     .any(|e| t(e.title) == title),
                 "no index entry titled {title:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn agent_rows_are_in_the_search_index() {
-        for agent in tty7_server::agent::hooks::HOOK_AGENTS {
-            assert!(
-                settings_search_entries()
-                    .iter()
-                    .any(|e| e.section == SettingsSection::Agents
-                        && entry_matches(e, &agent.display_name().to_lowercase())),
-                "no Agents search result for {:?}",
-                agent.display_name()
             );
         }
     }
@@ -3260,109 +3192,6 @@ mod gpui_tests {
             .unwrap();
         let vcx = VisualTestContext::from_window(window.into(), cx);
         (app, vcx)
-    }
-
-    #[gpui::test]
-    fn agent_list_scroll_hands_off_only_when_event_starts_at_edge(cx: &mut TestAppContext) {
-        use crate::ui::agent_display::CLIAgent;
-        use gpui::{ScrollDelta, ScrollEvent, point};
-        use tty7_client::v1::HookStatus;
-
-        let (app, mut vcx) = harness(cx);
-        app.update_in(&mut vcx, |app, window, cx| {
-            app.open_settings_section(SettingsSection::Agents, window, cx);
-        });
-        vcx.run_until_parked();
-        let (inner, outer) = app.update_in(&mut vcx, |app, _, cx| {
-            let s = app.settings.as_mut().unwrap();
-            // Invalidate any hook discovery still in flight. No real hook files
-            // or installed agents are needed for this input-dispatch regression.
-            s.agent_hooks_seq += 1;
-            s.agent_show_all = true;
-            s.agent_hooks_states = super::AgentHooksView::Ready(
-                CLIAgent::ALL
-                    .iter()
-                    .map(|&agent| super::AgentHookRow {
-                        agent: Some(agent as i32),
-                        status: Some(HookStatus::NotInstalled as i32),
-                        target: Some(String::new()),
-                    })
-                    .collect(),
-            );
-            let handles = (s.agent_list_scroll.clone(), s.content_scroll.clone());
-            cx.notify();
-            handles
-        });
-        vcx.simulate_resize(size(px(1100.), px(700.)));
-        vcx.run_until_parked();
-        assert!(inner.max_offset().y > px(30.));
-        assert!(outer.max_offset().y > px(60.));
-
-        let place = |vcx: &mut VisualTestContext, y| {
-            inner.set_offset(point(px(0.), y));
-            outer.set_offset(point(px(0.), px(-30.)));
-            vcx.update(|window, _| window.refresh());
-            vcx.run_until_parked();
-        };
-        let wheel = |vcx: &mut VisualTestContext, delta| {
-            let bounds = inner.bounds().intersect(&outer.bounds());
-            vcx.simulate_mouse_move(bounds.center(), None, Default::default());
-            vcx.simulate_event(ScrollEvent {
-                position: bounds.center(),
-                delta,
-                modifiers: Default::default(),
-                touch_phase: Default::default(),
-                source: Default::default(),
-            });
-            vcx.run_until_parked();
-        };
-
-        place(&mut vcx, -inner.max_offset().y + px(10.));
-        wheel(&mut vcx, ScrollDelta::Pixels(point(px(0.), px(-30.))));
-        assert_eq!(inner.offset().y, -inner.max_offset().y);
-        assert_eq!(
-            outer.offset().y,
-            px(-30.),
-            "no remainder passes to the page"
-        );
-        wheel(&mut vcx, ScrollDelta::Pixels(point(px(0.), px(-30.))));
-        assert_eq!(inner.offset().y, -inner.max_offset().y);
-        assert_eq!(
-            outer.offset().y,
-            px(-60.),
-            "the next event belongs to the page"
-        );
-        wheel(&mut vcx, ScrollDelta::Pixels(point(px(0.), px(10.))));
-        assert_eq!(inner.offset().y, -inner.max_offset().y + px(10.));
-        assert_eq!(outer.offset().y, px(-60.), "reversing returns to the list");
-
-        place(&mut vcx, px(-10.));
-        wheel(&mut vcx, ScrollDelta::Pixels(point(px(0.), px(30.))));
-        assert_eq!(inner.offset().y, px(0.));
-        assert_eq!(outer.offset().y, px(-30.));
-        wheel(&mut vcx, ScrollDelta::Pixels(point(px(0.), px(20.))));
-        assert_eq!(inner.offset().y, px(0.));
-        assert_eq!(outer.offset().y, px(-10.));
-
-        place(&mut vcx, px(-30.));
-        wheel(&mut vcx, ScrollDelta::Lines(point(0., -1.)));
-        assert!(inner.offset().y < px(-30.));
-        assert_eq!(outer.offset().y, px(-30.), "wheel detents also stay inside");
-
-        // Filtering a scrolled list down to one row clamps the offset and
-        // immediately lets the page receive scrolling in either direction.
-        app.update_in(&mut vcx, |app, window, cx| {
-            app.settings
-                .as_ref()
-                .unwrap()
-                .agent_query
-                .clone()
-                .update(cx, |input, cx| input.set_value("Claude", window, cx));
-            cx.notify();
-        });
-        vcx.run_until_parked();
-        assert_eq!(inner.max_offset().y, px(0.));
-        assert_eq!(inner.offset().y, px(0.));
     }
 
     /// The SSH host list scrolls on its own, and only an

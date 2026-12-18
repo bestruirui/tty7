@@ -46,9 +46,7 @@ pub fn on_state(cx: &mut App, host_id: HostId, full: bool) {
         previous.server_instance_id != state.server_instance_id
             || match (&previous.settings, &state.settings) {
                 (Some(old), Some(new)) => {
-                    old.shell != new.shell
-                        || old.custom_shells != new.custom_shells
-                        || old.agent_launch != new.agent_launch
+                    old.shell != new.shell || old.custom_shells != new.custom_shells
                 }
                 _ => settings_changed,
             }

@@ -96,16 +96,6 @@ pub struct ChildExited;
 
 impl gpui::EventEmitter<ChildExited> for TerminalView {}
 
-pub struct AgentSessionChanged;
-
-impl gpui::EventEmitter<AgentSessionChanged> for TerminalView {}
-
-/// A coding agent started running in this pane: its foreground went from no
-/// agent to this one. What quick launch counts as the agent being used.
-pub struct AgentDetected(pub crate::ui::agent_display::CLIAgent);
-
-impl gpui::EventEmitter<AgentDetected> for TerminalView {}
-
 /// What a pane is called when nothing running in it has said otherwise.
 pub(crate) const DEFAULT_TITLE: &str = "tty7";
 
@@ -113,49 +103,6 @@ pub struct ShellParts {
     pub(crate) terminal: RemoteTerminal,
     pub(crate) pane_id: uuid::Uuid,
     pub(crate) workspace: Option<crate::terminal::PaneWorkspace>,
-}
-
-/// What the reader was last shown of each pane's finished agent turn, kept for
-/// the life of the app rather than of a view.
-///
-/// A view is thrown away and built again over the same daemon pane whenever a
-/// workspace is switched out and back or a window is reopened from the tray,
-/// and a fresh view sees a `Done` agent arrive from nothing — exactly what a
-/// turn finishing live looks like. This is how the new view tells the two apart
-/// (#870).
-#[derive(Default)]
-struct AgentReadMarks(
-    std::collections::HashMap<(crate::ui::host_ops::HostId, uuid::Uuid), AgentReadMark>,
-);
-
-impl gpui::Global for AgentReadMarks {}
-
-pub(crate) fn agent_result_unread(
-    cx: &App,
-    host: crate::core::server::HostId,
-    pane_id: uuid::Uuid,
-    session: &tty7_client::v1::AgentState,
-) -> bool {
-    cx.try_global::<AgentReadMarks>()
-        .and_then(|marks| marks.0.get(&(host, pane_id)))
-        .is_some_and(|mark| {
-            mark.unread
-                || mark.turns != session.completed_turns
-                || mark.session.0 != session.session_id
-                || mark.session.1.as_ref() != Some(&session.launch_argv)
-        })
-}
-
-#[derive(Clone)]
-struct AgentReadMark {
-    session: (Option<String>, Option<Vec<String>>),
-    /// The status the pane's last view saw. Kept for every status, not only
-    /// `Done`, so that a pane with no mark at all is one this app never watched
-    /// an agent in — the only case where a reattach's replayed status may be
-    /// taken as a baseline (see `poll_agent_status`).
-    status: Option<crate::ui::agent_display::AgentStatus>,
-    turns: u64,
-    unread: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -310,22 +257,6 @@ pub struct TerminalView {
     bell_epoch: u64,
     pub report_mouse: bool,
     last_at_prompt: bool,
-    /// The foreground agent as of the last poll, so a new one is reported
-    /// once ([`AgentDetected`]) rather than on every frame it keeps running.
-    seen_agent: Option<crate::ui::agent_display::CLIAgent>,
-    /// Whether an agent appearing here is news. A pane this view spawned is
-    /// armed from the start; one it reattached to — an app restart, a
-    /// workspace switched back to — may already be running an agent that was
-    /// counted when it started, so it arms only once its shell is seen back
-    /// at the prompt with no agent in front.
-    agent_detection_armed: bool,
-    last_agent_status: Option<crate::ui::agent_display::AgentStatus>,
-    last_agent_session: (Option<String>, Option<Vec<String>>),
-    pub(crate) agent_result_unread: bool,
-    keep_unread_on_focus: bool,
-    /// Whether this view has seen its pane's agent status move at all. The
-    /// first move is where a rebuilt view consults [`AgentReadMarks`].
-    agent_status_seen: bool,
     pub(super) hovered_link: Option<HoveredLink>,
     /// How opaque the pane wants this terminal painted this frame: 1.0 at
     /// rest, [`crate::ui::pane::INACTIVE_DIM`] for an unfocused pane in a
@@ -480,12 +411,6 @@ fn settle_title(showing: &str, waiting: bool, incoming: &str) -> TitleSettle {
         true => TitleSettle::Queue,
         false => TitleSettle::QueueAndWait,
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PaneBusy {
-    Agent(&'static str),
-    Command(uuid::Uuid),
 }
 
 /// Ring the platform's alert sound, reporting whether one was actually made —
@@ -681,7 +606,7 @@ impl TerminalView {
                 // out of the frame loop entirely: refreshing the window
                 // directly from here pinned the visible tab at full frame
                 // rate whenever any hidden pane was producing output.
-                let res = this.update_in(cx, |view, window, cx| {
+                let res = this.update_in(cx, |view, _, cx| {
                     let mut woke = false;
                     for ev in batch.drain(..) {
                         if matches!(ev, Event::Wakeup) && std::mem::replace(&mut woke, true) {
@@ -689,7 +614,7 @@ impl TerminalView {
                         }
                         view.handle_event(ev, cx);
                     }
-                    view.poll_foreground(window, cx);
+                    view.poll_foreground(cx);
                 });
                 if res.is_err() {
                     break;
@@ -711,7 +636,6 @@ impl TerminalView {
         let line_height_mul = config.line_height;
         let font_features = config.font_features.clone();
         let report_mouse = config.mouse_reporting;
-        let agent_detection_armed = !terminal.reattached;
         let mut font = gpui::font(font_family);
         font.fallbacks = Some(gpui::FontFallbacks::from_fonts(fallbacks.clone()));
         if let Some(features) = &font_features {
@@ -737,12 +661,6 @@ impl TerminalView {
         let focus_subs = vec![
             cx.on_focus_in(&focus_handle, window, |view, _window, cx| {
                 view.cursor_visible = true;
-                if view.keep_unread_on_focus {
-                    view.keep_unread_on_focus = false;
-                } else {
-                    view.agent_result_unread = false;
-                    view.note_agent_result_unread(cx);
-                }
                 view.terminal.focus(true);
                 cx.notify();
             }),
@@ -873,13 +791,6 @@ impl TerminalView {
             bell_flash: false,
             bell_epoch: 0,
             last_at_prompt: false,
-            seen_agent: None,
-            agent_detection_armed,
-            last_agent_status: None,
-            last_agent_session: (None, None),
-            agent_result_unread: false,
-            keep_unread_on_focus: false,
-            agent_status_seen: false,
             hovered_link: None,
             _focus_subs: focus_subs,
         };
@@ -970,58 +881,11 @@ impl TerminalView {
         cx.notify();
     }
 
-    /// What this pane is in the middle of, when it can say so. `None` means
+    /// Whether this pane is busy, when it can say so. `false` means
     /// either nothing is running or the shell never told us — and a terminal
     /// that guessed would raise this question on every single close.
-    pub fn busy(&self) -> Option<PaneBusy> {
-        use crate::ui::agent_display::AgentStatus;
-        // `Done` is the opposite of busy: the turn is over, and the badge
-        // saying so is exactly what sends a reader to close the tab. Only a
-        // turn still in flight — running, or stopped on a question — is work
-        // that closing would cut short.
-        if let Some(agent) = self.terminal.foreground_agent()
-            && self
-                .terminal
-                .agent_session()
-                .is_some_and(|s| matches!(s.status(), AgentStatus::Working | AgentStatus::Waiting))
-        {
-            return Some(PaneBusy::Agent(agent.display_name()));
-        }
-        (self.terminal.busy() == Some(true)).then_some(PaneBusy::Command(self.pane_id))
-    }
-
-    pub fn mark_agent_result_unread(&mut self, refocus_incoming: bool, cx: &mut App) {
-        self.agent_result_unread = true;
-        self.keep_unread_on_focus = refocus_incoming;
-        self.note_agent_result_unread(cx);
-    }
-
-    /// Leave what the reader has seen of this pane's agent where the pane's
-    /// next view will look for it — see [`AgentReadMarks`]. A mark left at any
-    /// status other than `Done` never vouches for a finished turn, but it still
-    /// records that this app was watching: a turn that was running when the
-    /// view went and finished before the next one came must badge.
-    fn record_agent_read_mark(&self, turns: u64, cx: &mut App) {
-        cx.default_global::<AgentReadMarks>().0.insert(
-            (self.host_id, self.pane_id),
-            AgentReadMark {
-                session: self.last_agent_session.clone(),
-                status: self.last_agent_status,
-                turns,
-                unread: self.agent_result_unread,
-            },
-        );
-    }
-
-    /// Carry a change to the badge alone into the mark the last status left.
-    fn note_agent_result_unread(&self, cx: &mut App) {
-        if !cx.has_global::<AgentReadMarks>() {
-            return;
-        }
-        let key = (self.host_id, self.pane_id);
-        if let Some(mark) = cx.global_mut::<AgentReadMarks>().0.get_mut(&key) {
-            mark.unread = self.agent_result_unread;
-        }
+    pub fn busy(&self) -> bool {
+        self.terminal.status().and_then(|status| status.running) == Some(true)
     }
 
     pub fn ssh_spec(&self) -> Option<Box<crate::core::ssh::SshSpec>> {
@@ -1932,132 +1796,13 @@ impl TerminalView {
         })
     }
 
-    fn poll_foreground(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn poll_foreground(&mut self, cx: &mut Context<Self>) {
         let at_prompt = self.terminal.at_prompt();
 
         if at_prompt != self.last_at_prompt {
             self.last_at_prompt = at_prompt;
             cx.notify();
         }
-
-        self.poll_agent_detection(at_prompt, cx);
-
-        self.poll_agent_status(window, cx);
-    }
-
-    fn poll_agent_detection(&mut self, at_prompt: bool, cx: &mut Context<Self>) {
-        let agent = self.terminal.foreground_agent();
-        if agent != self.seen_agent {
-            self.seen_agent = agent;
-            if let Some(agent) = agent
-                && self.agent_detection_armed
-            {
-                cx.emit(AgentDetected(agent));
-            }
-        }
-        if agent.is_none() && at_prompt {
-            self.agent_detection_armed = true;
-        }
-    }
-
-    fn poll_agent_status(&mut self, window: &Window, cx: &mut Context<Self>) {
-        use crate::ui::agent_display::AgentStatus;
-
-        // Attaching to a pane the daemon kept alive — the app restarting onto
-        // last session's tabs above all — has the daemon replay the pane's
-        // stored agent status as an ordinary report. When this app has never
-        // watched the pane, that is a baseline, not an edge: the turn it
-        // describes ended before this view existed, often before this process
-        // did, and reading it as "a result just landed" is what used to bring
-        // every restored agent tab up wearing an unread badge for output its
-        // reader had long since read.
-        //
-        // When an earlier view of this app did watch the pane (a workspace
-        // switched out and back, a window reopened from the tray), its read
-        // mark knows more than the replay does, so the replay stays an edge and
-        // the mark decides below: the same finished turn takes its badge back
-        // as the reader left it, anything else is news (#870).
-        let adopted_baseline = match self.terminal.take_replayed_agent_status() {
-            Some(restored)
-                if !cx
-                    .try_global::<AgentReadMarks>()
-                    .is_some_and(|marks| marks.0.contains_key(&(self.host_id, self.pane_id))) =>
-            {
-                self.last_agent_status = restored;
-                self.agent_status_seen = true;
-                true
-            }
-            _ => false,
-        };
-
-        let session = self.terminal.agent_session();
-        let identity = (
-            session.as_ref().and_then(|s| s.session_id.clone()),
-            session.as_ref().map(|s| s.launch_argv.clone()),
-        );
-        if identity != self.last_agent_session {
-            self.last_agent_session = identity;
-            cx.emit(AgentSessionChanged);
-        }
-
-        let status = session.as_ref().map(|s| s.status());
-        let turns = session.as_ref().map_or(0, |s| s.completed_turns);
-        if adopted_baseline {
-            // From here on this app is watching the pane, so a later rebuild
-            // must find a mark rather than adopt its own replay.
-            self.record_agent_read_mark(turns, cx);
-        }
-        if status == self.last_agent_status {
-            return;
-        }
-        let prev = std::mem::replace(&mut self.last_agent_status, status);
-        let first_sight = !std::mem::replace(&mut self.agent_status_seen, true);
-
-        // A view built over a pane that already holds a finished turn sees
-        // `Done` arrive from nothing, the same as a turn finishing now. If the
-        // pane's previous view left a mark for this session at this turn count,
-        // it is the turn the reader was already shown: take their badge back as
-        // they left it instead of raising a new one (#870). A turn that
-        // finished after the old view went has no such mark, or a lower count.
-        if first_sight
-            && status == Some(AgentStatus::Done)
-            && let Some(mark) = cx
-                .try_global::<AgentReadMarks>()
-                .and_then(|marks| marks.0.get(&(self.host_id, self.pane_id)))
-                .filter(|mark| {
-                    mark.status == Some(AgentStatus::Done)
-                        && mark.session == self.last_agent_session
-                        && mark.turns == turns
-                })
-                .cloned()
-        {
-            self.agent_result_unread = mark.unread && !self.focus_handle.is_focused(window);
-            self.keep_unread_on_focus = false;
-            self.record_agent_read_mark(turns, cx);
-            cx.notify();
-            return;
-        }
-
-        match status {
-            Some(AgentStatus::Done) if prev != Some(AgentStatus::Done) => {
-                // Whether the reader saw the result is a question about the
-                // window's live focus, not about the last focus callback this
-                // pane happened to receive. A pane focused while it was being
-                // built, before its leaf was attached, never gets the blur that
-                // would clear `self.focused` — trusting the cached flag there
-                // drops the badge on the one pane the reader is not looking at.
-                self.agent_result_unread = !self.focus_handle.is_focused(window);
-                self.keep_unread_on_focus = false;
-            }
-            Some(AgentStatus::Done) => {}
-            _ => {
-                self.agent_result_unread = false;
-                self.keep_unread_on_focus = false;
-            }
-        }
-        self.record_agent_read_mark(turns, cx);
-
-        cx.notify();
     }
 
     pub(crate) fn on_alt_screen(&self) -> bool {

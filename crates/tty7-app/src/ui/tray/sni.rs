@@ -110,7 +110,8 @@ fn translate(item: SpecItem) -> ksni::MenuItem<SniTray> {
         SpecItem::Item { id, label, avatar } => ksni::menu::StandardItem {
             label,
             icon_data: avatar
-                .and_then(|(agent, status)| icon::agent_avatar(agent, status))
+                .as_deref()
+                .and_then(icon::program_avatar)
                 .and_then(|pm| pm.encode_png().ok())
                 .unwrap_or_default(),
             activate: Box::new(move |tray: &mut SniTray| tray.send(&id)),

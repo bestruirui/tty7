@@ -1,7 +1,7 @@
 pub mod command;
-pub mod osc;
 pub mod pane;
 pub(crate) mod screen;
+pub mod status;
 
 pub(crate) mod process;
 

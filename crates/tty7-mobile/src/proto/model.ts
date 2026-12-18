@@ -25,61 +25,13 @@ export enum LayoutSide {
   UNRECOGNIZED = "UNRECOGNIZED",
 }
 
-export enum AgentKind {
-  AGENT_KIND_UNSPECIFIED = "AGENT_KIND_UNSPECIFIED",
-  AGENT_KIND_CLAUDE = "AGENT_KIND_CLAUDE",
-  AGENT_KIND_CODEX = "AGENT_KIND_CODEX",
-  AGENT_KIND_AIDER = "AGENT_KIND_AIDER",
-  AGENT_KIND_AMP = "AGENT_KIND_AMP",
-  AGENT_KIND_OPEN_CODE = "AGENT_KIND_OPEN_CODE",
-  AGENT_KIND_COPILOT = "AGENT_KIND_COPILOT",
-  AGENT_KIND_CURSOR = "AGENT_KIND_CURSOR",
-  AGENT_KIND_GOOSE = "AGENT_KIND_GOOSE",
-  AGENT_KIND_DROID = "AGENT_KIND_DROID",
-  AGENT_KIND_PI = "AGENT_KIND_PI",
-  AGENT_KIND_AUGGIE = "AGENT_KIND_AUGGIE",
-  AGENT_KIND_HERMES = "AGENT_KIND_HERMES",
-  AGENT_KIND_VIBE = "AGENT_KIND_VIBE",
-  AGENT_KIND_ANTIGRAVITY = "AGENT_KIND_ANTIGRAVITY",
-  AGENT_KIND_GROK = "AGENT_KIND_GROK",
-  AGENT_KIND_QWEN = "AGENT_KIND_QWEN",
-  AGENT_KIND_OH_MY_PI = "AGENT_KIND_OH_MY_PI",
-  AGENT_KIND_KIMI = "AGENT_KIND_KIMI",
-  AGENT_KIND_TRAE_CODE = "AGENT_KIND_TRAE_CODE",
-  AGENT_KIND_QODER_CLI = "AGENT_KIND_QODER_CLI",
-  AGENT_KIND_CRUSH = "AGENT_KIND_CRUSH",
-  AGENT_KIND_CODE_BUDDY = "AGENT_KIND_CODE_BUDDY",
-  AGENT_KIND_QODER_CLI_CN = "AGENT_KIND_QODER_CLI_CN",
-  UNRECOGNIZED = "UNRECOGNIZED",
-}
-
-export enum AgentStatus {
-  AGENT_STATUS_UNSPECIFIED = "AGENT_STATUS_UNSPECIFIED",
-  AGENT_STATUS_IDLE = "AGENT_STATUS_IDLE",
-  AGENT_STATUS_WORKING = "AGENT_STATUS_WORKING",
-  AGENT_STATUS_WAITING = "AGENT_STATUS_WAITING",
-  AGENT_STATUS_DONE = "AGENT_STATUS_DONE",
-  UNRECOGNIZED = "UNRECOGNIZED",
-}
-
-export enum HookStatus {
-  HOOK_STATUS_UNSPECIFIED = "HOOK_STATUS_UNSPECIFIED",
-  HOOK_STATUS_NOT_INSTALLED = "HOOK_STATUS_NOT_INSTALLED",
-  HOOK_STATUS_INSTALLED = "HOOK_STATUS_INSTALLED",
-  HOOK_STATUS_OUTDATED = "HOOK_STATUS_OUTDATED",
-  UNRECOGNIZED = "UNRECOGNIZED",
-}
-
-export enum AgentEventKind {
-  AGENT_EVENT_KIND_UNSPECIFIED = "AGENT_EVENT_KIND_UNSPECIFIED",
-  AGENT_EVENT_KIND_SESSION_START = "AGENT_EVENT_KIND_SESSION_START",
-  AGENT_EVENT_KIND_PROMPT_SUBMIT = "AGENT_EVENT_KIND_PROMPT_SUBMIT",
-  AGENT_EVENT_KIND_PERMISSION_REQUEST = "AGENT_EVENT_KIND_PERMISSION_REQUEST",
-  AGENT_EVENT_KIND_QUESTION_ASKED = "AGENT_EVENT_KIND_QUESTION_ASKED",
-  AGENT_EVENT_KIND_TOOL_COMPLETE = "AGENT_EVENT_KIND_TOOL_COMPLETE",
-  AGENT_EVENT_KIND_NOTIFICATION = "AGENT_EVENT_KIND_NOTIFICATION",
-  AGENT_EVENT_KIND_STOP = "AGENT_EVENT_KIND_STOP",
-  AGENT_EVENT_KIND_SESSION_END = "AGENT_EVENT_KIND_SESSION_END",
+export enum ProgramState {
+  PROGRAM_STATE_UNSPECIFIED = "PROGRAM_STATE_UNSPECIFIED",
+  PROGRAM_STATE_IDLE = "PROGRAM_STATE_IDLE",
+  PROGRAM_STATE_WORKING = "PROGRAM_STATE_WORKING",
+  PROGRAM_STATE_WAITING = "PROGRAM_STATE_WAITING",
+  PROGRAM_STATE_DONE = "PROGRAM_STATE_DONE",
+  PROGRAM_STATE_ERROR = "PROGRAM_STATE_ERROR",
   UNRECOGNIZED = "UNRECOGNIZED",
 }
 
@@ -175,12 +127,22 @@ export interface AutoGroupKey {
 export interface Pane {
   id?: string | undefined;
   cwd?: string | undefined;
+  displayCwd?: string | undefined;
   shell?: ShellInfo | undefined;
   terminalTitle?: string | undefined;
-  busy?: boolean | undefined;
   git?: GitState | undefined;
-  agent?: AgentState | undefined;
-  displayCwd?: string | undefined;
+  status?: PaneStatus | undefined;
+}
+
+export interface PaneStatus {
+  running?: boolean | undefined;
+  ring?: PaneRing | undefined;
+  unreadCount?: number | undefined;
+  programs?: ProgramStatus[] | undefined;
+}
+
+export interface PaneRing {
+  percent?: number | undefined;
 }
 
 export interface TerminalSize {
@@ -235,22 +197,13 @@ export interface GitLineChanges {
   removed?: number | undefined;
 }
 
-export interface AgentState {
-  kind?: AgentKind | undefined;
-  status?: AgentStatus | undefined;
+export interface ProgramStatus {
+  id?: string | undefined;
+  app?: string | undefined;
+  state?: ProgramState | undefined;
+  kind?: string | undefined;
+  title?: string | undefined;
   message?: string | undefined;
-  sessionId?: string | undefined;
-  launchArgv?: string[] | undefined;
-  hookReported?: boolean | undefined;
-  toolCompletions?: string | undefined;
-  completedTurns?: string | undefined;
-  statusSince?: string | undefined;
-}
-
-export interface AgentHook {
-  agent?: AgentKind | undefined;
-  status?: HookStatus | undefined;
-  target?: string | undefined;
 }
 
 export interface ServerSettings {
@@ -258,26 +211,13 @@ export interface ServerSettings {
   customShells?: CustomShell[] | undefined;
   workingDirectory?: WorkingDirectory | undefined;
   env?: { [key: string]: string } | undefined;
-  agentCommands?: { [key: string]: string } | undefined;
-  agentLaunch?: { [key: string]: string } | undefined;
   httpProxy?: string | undefined;
   restoreSession?: boolean | undefined;
-  restoreAgentSessions?: boolean | undefined;
   terminal?: TerminalSettings | undefined;
   notifyThresholdSecs?: string | undefined;
 }
 
 export interface ServerSettings_EnvEntry {
-  key: string;
-  value: string;
-}
-
-export interface ServerSettings_AgentCommandsEntry {
-  key: string;
-  value: string;
-}
-
-export interface ServerSettings_AgentLaunchEntry {
   key: string;
   value: string;
 }
@@ -386,7 +326,6 @@ export interface CommandResult {
   command?: string | undefined;
   elapsed?: string | undefined;
   exitCode?: number | undefined;
-  agent?: AgentKind | undefined;
 }
 
 export interface TerminalNotification {

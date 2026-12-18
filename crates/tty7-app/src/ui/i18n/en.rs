@@ -71,6 +71,7 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsMobilePaired => "Paired with {name}.",
         L10nKey::SettingsMobilePhones => "Paired phones",
         L10nKey::SettingsMobileNoPhones => "No phones paired yet.",
+        L10nKey::SettingsMobileMachine => "Machine",
         L10nKey::SettingsMobileUnpair => "Unpair",
         L10nKey::SettingsSearchMobileKeywords => {
             "phone mobile iphone android ipad pair qr code remote access"
@@ -86,22 +87,6 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsEditHost => "Edit",
         L10nKey::SettingsLive => "Connected",
         L10nKey::SettingsPressKeysShort => "Press keys…",
-        L10nKey::SettingsSearchAgents => "Search agents",
-        L10nKey::SettingsConnectedMachines => "Connected",
-        L10nKey::SettingsInstalledCount => "{count} installed",
-        L10nKey::SettingsMachine => "Machine",
-        L10nKey::SettingsMachineLocalDesc => {
-            "Hooks are installed per machine. Remote machines appear here while connected."
-        }
-        L10nKey::SettingsMachineRemoteDesc => "Installing over the active connection to {name}.",
-        L10nKey::SettingsAgentsInstalledSummary => "{count} of {total} installed",
-        L10nKey::SettingsNoAgentsInstalled => "No agent hooks installed on this machine yet.",
-        L10nKey::SettingsNoAgentsMatch => "No agents match “{query}”",
-        L10nKey::SettingsMoreAgents => "{count} more agents available",
-        L10nKey::SettingsShowInstalledOnly => "Show installed only",
-        L10nKey::SettingsWorking => "Working…",
-        L10nKey::SettingsUpdateAvailable => "Update available",
-        L10nKey::SettingsRevealHookFile => "Reveal hook file",
         L10nKey::SettingsSaveError => "Changes could not be saved: {error}",
         L10nKey::SettingsRetrySave => "Retry saving",
 
@@ -160,9 +145,7 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::CloseSshConnectionBody => "The connection is live. Closing will end it.",
         L10nKey::ClosePaneBusyTitle => "Close this pane?",
         L10nKey::CloseTabBusyTitle => "Close this tab?",
-        L10nKey::CloseBusyCommandBody => "{what} is still running. Closing ends it.",
-        L10nKey::CloseBusyUnnamedBody => "A command is still running. Closing ends it.",
-        L10nKey::CloseBusyAgentBody => "{agent} is still working. Closing ends its turn.",
+        L10nKey::CloseBusyBody => "A command is still running. Closing ends it.",
         L10nKey::CloseIdleBody => "Its shell ends with it.",
         L10nKey::CloseTabsTitle => "Close {count} tabs?",
         L10nKey::CloseTabsBody => "The shells in them end too.",
@@ -171,7 +154,6 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsNavTerminal => "Terminal",
         L10nKey::SettingsNavInput => "Keyboard & Mouse",
         L10nKey::SettingsNavSsh => "SSH",
-        L10nKey::SettingsNavAgents => "Integrations",
         L10nKey::SettingsNavKeybindings => "Keyboard shortcuts",
         L10nKey::SettingsNavAbout => "About",
         L10nKey::SettingsWindowTitle => "Settings",
@@ -409,19 +391,8 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsKeyboard => "Keyboard",
         L10nKey::SettingsOptionAsMeta => "Option (⌥) acts as Meta",
         L10nKey::SettingsOptionAsMetaDesc => "⌥+key sends Meta, e.g. ⌥B moves back a word.",
-        L10nKey::SettingsAgentsIntro => "Agent hooks",
-        L10nKey::SettingsAgentsIntroDesc => {
-            "Hooks show each agent's status — working, waiting, done — in the sidebar."
-        }
-        L10nKey::SettingsReadingAgentConfig => "Reading this machine's agent config…",
-        L10nKey::SettingsStatusInstalled => "Installed",
         L10nKey::SettingsInstall => "Install",
-        L10nKey::SettingsReinstall => "Reinstall",
         L10nKey::SettingsUpdate => "Update",
-        L10nKey::SettingsUninstall => "Uninstall",
-        L10nKey::SettingsOfflineMachines => {
-            "{count} more saved machines are not connected — open a workspace on one to install its hooks there."
-        }
         L10nKey::SettingsSyncWithSystem => "Appearance",
         L10nKey::SettingsSyncWithSystemDesc => "Separate light and dark themes that follow the OS.",
         L10nKey::SettingsLegiblePalette => "Legible bright colors",
@@ -441,7 +412,7 @@ pub fn translate_en(key: L10nKey) -> &'static str {
             "Reopen last session's tabs, splits and directories."
         }
         L10nKey::SettingsShowTrayIcon => "Show tray icon",
-        L10nKey::SettingsShowTrayIconDesc => "Alerts when an agent needs input; jumps to its pane.",
+        L10nKey::SettingsShowTrayIconDesc => "Jump to a pane when a program needs input.",
         L10nKey::SettingsExplorerContextMenu => "Windows Explorer context menu",
         L10nKey::SettingsExplorerContextMenuDesc => {
             "Add or remove tty7 actions from File Explorer."
@@ -464,9 +435,9 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::NotifyNever => "Never",
         L10nKey::NotifyUnfocused => "When unfocused",
         L10nKey::NotifyAlways => "Always",
-        L10nKey::SettingsNotifyOnAgent => "Agent notifications",
-        L10nKey::SettingsNotifyOnAgentDesc => {
-            "Show a notification on this device when an agent waits for input or finishes a task."
+        L10nKey::SettingsNotifyOnProgram => "Program notifications",
+        L10nKey::SettingsNotifyOnProgramDesc => {
+            "Show program notifications and alerts when a program needs input or finishes a task."
         }
         L10nKey::SettingsNotifyOnCommandFinish => "Command notifications",
         L10nKey::SettingsNotifyOnCommandFinishDesc => {
@@ -476,8 +447,8 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsNotifyThresholdDesc => {
             "The server notifies all connected devices when a command finishes after running for at least this long."
         }
-        L10nKey::SettingsSearchNotifyOnAgentKeywords => {
-            "agent waiting input finished notification alert"
+        L10nKey::SettingsSearchNotifyOnProgramKeywords => {
+            "program waiting input finished notification alert"
         }
         L10nKey::SettingsSearchNotifyOnCommandFinishKeywords => "command finish notification alert",
         L10nKey::SettingsSearchNotifyThresholdKeywords => "duration threshold seconds",
@@ -592,24 +563,6 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsAppHttpProxyInvalid => {
             "Not a valid proxy address — this value was not saved."
         }
-        L10nKey::SettingsAgentClaudeCode => "Claude Code",
-        L10nKey::SettingsAgentCodex => "Codex",
-        L10nKey::SettingsAgentTraeCode => "TraeCode",
-        L10nKey::SettingsAgentCopilotCli => "Copilot CLI",
-        L10nKey::SettingsAgentOpencode => "OpenCode",
-        L10nKey::SettingsAgentPi => "Pi",
-        L10nKey::SettingsAgentGrokBuild => "Grok Build",
-        L10nKey::SettingsAgentOhMyPi => "Oh My Pi",
-        L10nKey::SettingsAgentDroid => "Droid",
-        L10nKey::SettingsAgentQwenCode => "Qwen Code",
-        L10nKey::SettingsAgentGoose => "Goose",
-        L10nKey::SettingsAgentKimiCode => "Kimi Code",
-        L10nKey::SettingsAgentQoderCLI => "Qoder CLI",
-        L10nKey::SettingsAgentCrush => "Crush",
-        L10nKey::SettingsAgentCodeBuddy => "CodeBuddy",
-        L10nKey::SettingsAgentCursorCli => "Cursor CLI",
-        L10nKey::SettingsAgentAntigravity => "Antigravity",
-        L10nKey::SettingsAgentQoderCn => "Qoder CN CLI",
         L10nKey::SettingsSearchAboutKeywords => "version license credits build update check github",
         L10nKey::SettingsSearchAppHttpProxyKeywords => {
             "proxy http https socks socks5 clash v2ray network download update"
@@ -626,18 +579,8 @@ pub fn translate_en(key: L10nKey) -> &'static str {
             "transparency translucent frosted vibrancy window background"
         }
         L10nKey::SettingsSearchBoldFontKeywords => "typeface weight",
-        L10nKey::SettingsSearchClaudeCodeKeywords => {
-            "agent integration hooks install uninstall status rich session working waiting tab bar sidebar badge claude"
-        }
-        L10nKey::SettingsSearchCodexKeywords => "agent integration hooks install openai codex",
-        L10nKey::SettingsSearchTraeCodeKeywords => {
-            "agent integration hooks install trae code traecli traex"
-        }
         L10nKey::SettingsSearchCommandLineToolKeywords => {
             "command line tool cli tty7 path shell command install symlink terminal iterm agent script"
-        }
-        L10nKey::SettingsSearchCopilotCliKeywords => {
-            "agent integration hooks install github copilot"
         }
         L10nKey::SettingsSearchCopyOnSelectKeywords => "clipboard selection yank mouse",
         L10nKey::SettingsSearchCursorBlinkKeywords => "caret blinking flash",
@@ -665,9 +608,6 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsSearchForwardSshLoopbackLinksKeywords => {
             "ssh remote port tunnel localhost forward links ports autoforward detect"
         }
-        L10nKey::SettingsSearchGrokBuildKeywords => {
-            "agent integration hooks install xai grok build"
-        }
         L10nKey::SettingsSearchHideMouseWhileTypingKeywords => "cursor pointer autohide",
         L10nKey::SettingsSearchHostsKeywords => {
             "ssh host connection saved profile import ssh_config manage add edit"
@@ -688,34 +628,9 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::SettingsSearchOpacityKeywords => {
             "transparency translucent see through window alpha"
         }
-        L10nKey::SettingsSearchOpencodeKeywords => "agent integration plugin install opencode",
         L10nKey::SettingsSearchOptionAsMetaKeywords => {
             "alt keyboard modifier escape macos option meta option acts as meta"
         }
-        L10nKey::SettingsSearchOhMyPiKeywords => "agent integration extension install omp oh my pi",
-        L10nKey::SettingsSearchDroidKeywords => "agent integration hooks install droid factory",
-        L10nKey::SettingsSearchQwenCodeKeywords => {
-            "agent integration hooks install qwen code qwen-code"
-        }
-        L10nKey::SettingsSearchGooseKeywords => "agent integration hooks plugin install goose",
-        L10nKey::SettingsSearchKimiCodeKeywords => {
-            "agent integration hooks install kimi code kimi-code moonshot"
-        }
-        L10nKey::SettingsSearchQoderCLIKeywords => "agent integration hooks install qoder qodercli",
-        L10nKey::SettingsSearchCrushKeywords => "agent integration hooks install crush",
-        L10nKey::SettingsSearchCodeBuddyKeywords => {
-            "agent integration hooks install codebuddy codebuddy-code cbc tencent"
-        }
-        L10nKey::SettingsSearchCursorCliKeywords => {
-            "agent integration hooks install cursor cursor-agent"
-        }
-        L10nKey::SettingsSearchAntigravityKeywords => {
-            "agent integration hooks install antigravity agy google"
-        }
-        L10nKey::SettingsSearchQoderCnKeywords => {
-            "agent integration hooks install qodercn qoderclicn qoder-cn qoder china"
-        }
-        L10nKey::SettingsSearchPiKeywords => "agent integration extension install pi",
         L10nKey::SettingsSearchProgramKeywords => {
             "shell binary zsh bash fish nu nushell pwsh powershell executable launch"
         }
@@ -823,9 +738,9 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::PanelCwd => "cwd",
         L10nKey::PanelShell => "shell",
         L10nKey::PanelSsh => "ssh",
-        L10nKey::PanelAgentWorking => "working",
-        L10nKey::PanelAgentWaiting => "waiting",
-        L10nKey::PanelAgentDone => "done",
+        L10nKey::PanelProgramWorking => "working",
+        L10nKey::PanelProgramWaiting => "waiting",
+        L10nKey::PanelProgramDone => "done",
         L10nKey::PanelOpenInBrowser => "Open in Browser",
         L10nKey::WindowStop => "Stop",
         L10nKey::WindowDelete => "Delete",
@@ -1019,16 +934,8 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::CmdRecentTabSwitcher => "Recent Tab Switcher",
         L10nKey::CmdRecentTabSwitcherReverse => "Recent Tab Switcher (Reverse)",
         L10nKey::CmdCopyWorkingDirectory => "Copy Working Directory",
-        L10nKey::CmdCopySessionId => "Copy Session ID",
-        L10nKey::CmdNewAgentTab => "New Agent Tab",
         L10nKey::CmdNextAgentNeedingAttention => "Agent: Go to Next Needing Attention",
         L10nKey::AppNoAgentNeedsAttention => "No agent in your open windows needs you.",
-        L10nKey::AgentWaitingFor => "waiting {age}",
-        L10nKey::AgeUnderMinute => "<1m",
-        L10nKey::AgeMinutes => "{count}m",
-        L10nKey::AgeHours => "{count}h",
-        L10nKey::AgeDays => "{count}d",
-        L10nKey::CmdMarkTabAsUnread => "Mark Tab as Unread",
         L10nKey::CmdClosePaneTab => "Close Pane / Tab",
         L10nKey::CmdCloseWindow => "Close Window",
         L10nKey::CmdCloseOtherTabs => "Close Other Tabs",
@@ -1094,9 +1001,6 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::AppSplitPaneFailed => "Could not split the pane: {error}",
         L10nKey::PaneDragHandleTooltip => "Drag to move this pane",
         L10nKey::AppPaneNoCodingAgent => "This pane isn't running a coding agent",
-        L10nKey::AppCmdAgentLaunchTitle => "Agent: {name}",
-        L10nKey::AppNoAgentOnPath => "No coding agent was found on this machine's PATH",
-
         L10nKey::AppPlaceholderDescription => "description",
         L10nKey::AppPlaceholderNone => "none",
         L10nKey::AppThemeColorBackground => "Background",
@@ -1120,22 +1024,7 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::AppThemeAnsiBrightMagenta => "Bright magenta",
         L10nKey::AppThemeAnsiBrightCyan => "Bright cyan",
         L10nKey::AppThemeAnsiBrightWhite => "Bright white",
-        L10nKey::AppAgentHooksThisComputer => "This Computer",
-        L10nKey::AppAgentHooksRemoteMachine => "Remote machine",
-        L10nKey::AppAgentHooksNoHomeDir => {
-            "tty7 could not work out this computer's home directory, so there is nowhere to install to."
-        }
-        L10nKey::AppAgentHooksOffline => {
-            "Not connected to this machine, so its agent config can't be read or written. Open a workspace on it and come back."
-        }
-        L10nKey::AppAgentHooksHomeDirUnresolved => "cannot resolve home directory",
-        L10nKey::AppAgentHooksInstalledCodexEnableFailed => {
-            "Installed, but could not run `codex features enable hooks` ({error}) — run it once manually"
-        }
-        L10nKey::AppAgentHooksNothingInstalled => "Nothing installed; nothing to remove",
-        L10nKey::AppAgentHooksNoTty7Hooks => "No tty7 hooks found; nothing to remove",
-        L10nKey::AppAgentHooksInstallFailed => "Could not install hooks: {error}",
-        L10nKey::AppAgentHooksRemoveFailed => "Could not remove hooks: {error}",
+        L10nKey::AppServerUnavailable => "The server is unavailable, so settings cannot be saved.",
         L10nKey::AppKeybindingDisplacedNote => {
             "{action} took the shortcut from {previous}, which is now unset."
         }
@@ -1153,8 +1042,8 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::PaneTitleDisconnected => "{title} — disconnected",
         L10nKey::PaneTitleProcessExited => "{title} — process exited",
         L10nKey::LoopbackForwardFailed => "Couldn't forward :{port} — {error}",
-        L10nKey::TrayTooltipAgents => "tty7 — {parts}",
-        L10nKey::TrayAgentSep => ", ",
+        L10nKey::TrayTooltipPanes => "tty7 — {parts}",
+        L10nKey::TrayProgramSep => ", ",
         L10nKey::CursorShapeBlock => "Block",
         L10nKey::CursorShapeBar => "Bar",
         L10nKey::CursorShapeUnderline => "Underline",
@@ -1186,7 +1075,6 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::AppMenuSplitUp => "Split Up",
         L10nKey::AppMenuRenameTab => "Rename Tab…",
         L10nKey::AppMenuCopyWorkingDirectory => "Copy Working Directory",
-        L10nKey::AppMenuCopySessionId => "Copy Session ID",
         L10nKey::AppMenuClosePaneTab => "Close",
         L10nKey::AppMenuCloseOtherTabs => "Close Other Tabs",
         L10nKey::AppMenuCloseTabsBelow => "Close Tabs Below",
@@ -1219,15 +1107,12 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::AppMenuRestartServer => "Restart tty7 server…",
         L10nKey::WindowUntitled => "Untitled",
         L10nKey::TrayShowTty7 => "Show tty7",
-        L10nKey::TrayAgentNeedsInput => "needs input",
+        L10nKey::TrayProgramNeedsInput => "needs input",
         L10nKey::NotifyCommandFinished => "Command finished after {secs}s",
         L10nKey::NotifyCommandFinishedWithCommand => "{command} — finished after {secs}s",
-        L10nKey::NotifyAgentFinished => "Finished after {secs}s",
-        L10nKey::NotifyAgentWaiting => "Waiting for your input",
-        L10nKey::NotifyTurnFinished => "Turn finished",
-        L10nKey::AgentStatusWorking => "Working",
-        L10nKey::AgentStatusWaiting => "Needs input",
-        L10nKey::AgentStatusDone => "Done",
+        L10nKey::NotifyProgramFinished => "Finished after {secs}s",
+        L10nKey::NotifyProgramWaiting => "Waiting for your input",
+        L10nKey::NotifyTaskFinished => "Task finished",
         L10nKey::TabTooltipMore => "More",
         L10nKey::TabTooltipShowSidebar => "Show Sidebar",
         L10nKey::TabTooltipHideSidebar => "Hide Sidebar",
@@ -1255,7 +1140,6 @@ pub fn translate_en(key: L10nKey) -> &'static str {
         L10nKey::TabContextCloseTab => "Close Tab",
         L10nKey::TerminalContextClear => "Clear",
         L10nKey::Search => "Search",
-        L10nKey::TabContextMarkUnread => "Mark as Unread",
         // ---- The right panel's GitHub tab ----
         L10nKey::CmdCopyRaw => "Copy Raw",
     }
@@ -1269,9 +1153,6 @@ pub fn translate_variant_en(key: L10nKey, branch: &'static str) -> Option<&'stat
         (L10nKey::SettingsRestoreChanged, "zero") => "Restore changes",
         (L10nKey::SettingsRestoreChanged, "one") => "Restore 1 changed",
         (L10nKey::SettingsRestoreChanged, "other") => "Restore {count} changed",
-        (L10nKey::SettingsMoreAgents, "zero") => "No more agents",
-        (L10nKey::SettingsMoreAgents, "one") => "1 more agent available",
-        (L10nKey::SettingsMoreAgents, "other") => "{count} more agents available",
         (L10nKey::SettingsImportSummary, "zero") => {
             "Nothing new — {skipped} existing hosts skipped"
         }
@@ -1287,15 +1168,6 @@ pub fn translate_variant_en(key: L10nKey, branch: &'static str) -> Option<&'stat
         }
         (L10nKey::SettingsImportIgnored, "other") => {
             "{count} options have no setting in tty7 and were left in the file: {options}"
-        }
-        (L10nKey::SettingsOfflineMachines, "zero") => {
-            "0 more saved machines are not connected — open a workspace on one to install its hooks there."
-        }
-        (L10nKey::SettingsOfflineMachines, "one") => {
-            "1 more saved machine is not connected — open a workspace on it to install its hooks there."
-        }
-        (L10nKey::SettingsOfflineMachines, "other") => {
-            "{count} more saved machines are not connected — open a workspace on one to install its hooks there."
         }
         (L10nKey::CloseTabsTitle, "one") => "Close 1 tab?",
         (L10nKey::CloseTabsTitle, "other") => "Close {count} tabs?",

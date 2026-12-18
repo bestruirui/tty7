@@ -1,11 +1,10 @@
-use crate::ui::agent_display::AgentTiming as _;
 use gpui::component::color_picker::{ColorPickerEvent, ColorPickerState};
 use gpui::component::input::{InputEvent, InputState};
 use gpui::component::kbd::Kbd;
 use gpui::component::{ActiveTheme as _, InteractiveElementExt as _, WindowExt as _};
 use gpui::{
-    App, Axis, Bounds, Context, Entity, Focusable, Pixels, PromptLevel, Subscription, Window, div,
-    img, point, prelude::*, px, size,
+    App, Axis, Bounds, Context, Entity, Focusable, Pixels, PromptLevel, SharedString, Subscription,
+    Window, div, img, point, prelude::*, px, size,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -26,8 +25,7 @@ use crate::ui::settings::{Recording, SettingsSection, SettingsState, ThemeEditor
 use crate::ui::theme::{apply_theme, set_menus};
 use crate::ui::tree_sync::control_for;
 use crate::ui::windows;
-use tty7_client::v1::CursorShape;
-use tty7_client::v1::ShellInfo;
+use tty7_client::v1::{CursorShape, PaneRing, PaneStatus, ShellInfo};
 
 /// Where a row taken out of the new-tab menu lands.
 ///
@@ -450,80 +448,59 @@ impl Tab {
             .and_then(|slot| slot.terminal().cloned())
     }
 
-    pub(crate) fn label(&self, cx: &App) -> String {
-        self.data
-            .name
-            .clone()
-            .or_else(|| {
-                self.pane
-                    .first_leaf()?
-                    .terminal()?
-                    .read(cx)
-                    .terminal
-                    .title()
-            })
-            .unwrap_or_default()
+    pub(super) fn row(&self, window: &Window, cx: &App) -> TabRow {
+        let pane = self.detail_pane(window, cx);
+        let terminal = pane.as_ref().map(|pane| &pane.read(cx).terminal);
+        TabRow::new(
+            &self.data,
+            terminal.and_then(|term| term.title()),
+            terminal.and_then(|term| term.display_cwd()),
+            terminal.and_then(|term| term.status()),
+        )
     }
+}
 
-    pub(crate) fn agent(&self, cx: &App) -> Option<crate::ui::agent_display::CLIAgent> {
-        self.pane
-            .terminals()
-            .into_iter()
-            .find_map(|l| l.read(cx).terminal.foreground_agent())
-    }
+pub(super) struct TabRow {
+    pub id: uuid::Uuid,
+    pub label: SharedString,
+    pub title: Option<SharedString>,
+    pub display_cwd: Option<SharedString>,
+    pub app: Option<String>,
+    pub ring: Option<PaneRing>,
+    pub unread: usize,
+}
 
-    /// The most urgent status across all panes, independent of the first agent.
-    pub(crate) fn agent_status(&self, cx: &App) -> Option<crate::ui::agent_display::AgentStatus> {
-        use crate::ui::agent_display::AgentStatus;
-        self.pane
-            .terminals()
-            .into_iter()
-            .filter_map(|l| {
-                let view = l.read(cx);
-                view.terminal.foreground_agent()?;
-                // A pane whose agent is running but has never reported a
-                // session reads as idle, the same reading the badge has always
-                // given it.
-                let status = view
-                    .terminal
-                    .agent_session()
-                    .map(|s| s.status())
-                    .unwrap_or(AgentStatus::Idle);
-                Some(status)
-            })
-            .max_by_key(|status| crate::ui::tray::urgency(*status))
-    }
-
-    pub(crate) fn agent_unread_count(&self, cx: &App) -> usize {
-        use crate::ui::agent_display::AgentStatus;
-        if self.agent_status(cx) != Some(AgentStatus::Done) {
-            return 0;
+impl TabRow {
+    pub(super) fn new(
+        tab: &tty7_client::v1::Tab,
+        title: Option<String>,
+        display_cwd: Option<String>,
+        status: Option<PaneStatus>,
+    ) -> Self {
+        let title = title.map(SharedString::from);
+        let status = status.unwrap_or_default();
+        Self {
+            id: tab.id.as_ref().unwrap().parse().unwrap(),
+            label: tab
+                .name
+                .clone()
+                .map(SharedString::from)
+                .or_else(|| title.clone())
+                .unwrap_or_default(),
+            title,
+            display_cwd: display_cwd.map(SharedString::from),
+            app: status
+                .programs
+                .into_iter()
+                .find(|program| program.id.is_empty())
+                .and_then(|program| program.app),
+            ring: status.ring,
+            unread: status.unread_count as usize,
         }
-        self.pane
-            .terminals()
-            .into_iter()
-            .filter(|l| {
-                let v = l.read(cx);
-                v.terminal.agent_session().map(|s| s.status()) == Some(AgentStatus::Done)
-                    && v.agent_result_unread
-            })
-            .count()
     }
 
-    /// "waiting 3m", counted from when the tab's longest-waiting agent began
-    /// waiting on the user. `None` when no agent in it is waiting, or none of
-    /// those that are came from a daemon that stamps the time.
-    /// Use the same clock as the tray so the two agree on the age.
-    pub(crate) fn agent_waited(&self, now_ms: u64, cx: &App) -> Option<String> {
-        use crate::ui::agent_display::AgentStatus;
-        self.pane
-            .terminals()
-            .into_iter()
-            .filter_map(|l| l.read(cx).terminal.agent_session())
-            .filter(|s| s.status() == AgentStatus::Waiting)
-            .filter_map(|s| s.status_age_secs(now_ms))
-            .max()
-            .map(crate::ui::home::waiting_for)
+    pub(super) fn matches(&self, query: &str) -> bool {
+        self.label.to_lowercase().contains(query)
     }
 }
 
@@ -643,13 +620,8 @@ pub struct Tty7App {
     /// home page is otherwise perfectly still: it cost more than a live
     /// terminal did, on a window with nothing open in it.
     pub(crate) home_cursor_on: bool,
-    /// The blink phase of a working agent's status dot. Driven by the same
-    /// half-second tick as the home cursor, and only while some tab has an
-    /// agent at work — two repaints a second, not an animation's sixty.
-    pub(crate) working_dot_on: bool,
     pub(crate) shells: Vec<ShellInfo>,
     pub(crate) server_config: Option<tty7_client::v1::ServerSettings>,
-    pub(crate) installed_agents: Vec<crate::ui::agent_display::CLIAgent>,
     server_config_save: Option<gpui::Task<()>>,
     pub(crate) shells_host: HostId,
     pub(crate) loopback_panel: LoopbackForwardPanelState,
@@ -793,7 +765,7 @@ pub(crate) enum CloseTarget {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CloseReason {
     LiveSsh,
-    Busy(crate::terminal::view::PaneBusy),
+    Busy,
     /// Nothing is running; the user asked to be asked anyway
     /// ([`ConfirmClose::Always`](crate::core::config::ConfirmClose::Always)).
     Idle,
@@ -808,7 +780,7 @@ pub(crate) enum CloseReason {
 fn close_reason(
     mode: crate::core::config::ConfirmClose,
     warn_ssh: bool,
-    busy: Option<crate::terminal::view::PaneBusy>,
+    busy: bool,
 ) -> Option<CloseReason> {
     use crate::core::config::ConfirmClose;
     if warn_ssh {
@@ -816,37 +788,29 @@ fn close_reason(
     }
     match mode {
         ConfirmClose::Never => None,
-        ConfirmClose::WhenBusy => busy.map(CloseReason::Busy),
-        ConfirmClose::Always => Some(busy.map_or(CloseReason::Idle, CloseReason::Busy)),
+        ConfirmClose::WhenBusy => busy.then_some(CloseReason::Busy),
+        ConfirmClose::Always => Some(if busy {
+            CloseReason::Busy
+        } else {
+            CloseReason::Idle
+        }),
     }
 }
 
 /// The question to put to the user before ending work that is still going on.
-fn close_prompt(
-    ends_the_tab: bool,
-    reason: &CloseReason,
-    process: Option<&str>,
-) -> (String, String) {
-    use crate::terminal::view::PaneBusy;
+fn close_prompt(ends_the_tab: bool, reason: &CloseReason) -> (String, String) {
     use crate::ui::i18n::L10nKey;
     match reason {
         CloseReason::LiveSsh => (
             t(L10nKey::CloseSshConnectionTitle).to_string(),
             t(L10nKey::CloseSshConnectionBody).to_string(),
         ),
-        CloseReason::Busy(busy) => {
+        CloseReason::Busy => {
             let title = match ends_the_tab {
                 true => t(L10nKey::CloseTabBusyTitle),
                 false => t(L10nKey::ClosePaneBusyTitle),
             };
-            let body = match busy {
-                PaneBusy::Command(_) => match process {
-                    Some(name) => t_fmt(L10nKey::CloseBusyCommandBody, &[("what", name)]),
-                    None => t(L10nKey::CloseBusyUnnamedBody).to_string(),
-                },
-                PaneBusy::Agent(name) => t_fmt(L10nKey::CloseBusyAgentBody, &[("agent", name)]),
-            };
-            (title.to_string(), body)
+            (title.to_string(), t(L10nKey::CloseBusyBody).to_string())
         }
         CloseReason::Idle => {
             let title = match ends_the_tab {
@@ -1133,11 +1097,9 @@ impl Tty7App {
             record_gen: 0,
             home_focus: cx.focus_handle(),
             home_cursor_on: true,
-            working_dot_on: true,
             shells: Vec::new(),
             shells_host: HostId::LOCAL,
             server_config: None,
-            installed_agents: Vec::new(),
             server_config_save: None,
             loopback_panel: LoopbackForwardPanelState {
                 form_pane_id: None,
@@ -1229,16 +1191,6 @@ impl Tty7App {
                     .update(cx, |this, cx| {
                         if this.tabs.is_empty() {
                             this.home_cursor_on = !this.home_cursor_on;
-                            cx.notify();
-                        }
-                        let working = this.tabs.iter().any(|tab| {
-                            tab.agent_status(cx)
-                                == Some(crate::ui::agent_display::AgentStatus::Working)
-                        });
-                        // Keep blinking while an agent works; once none does,
-                        // settle on "on" with one last frame and go quiet.
-                        if working || !this.working_dot_on {
-                            this.working_dot_on = !this.working_dot_on || !working;
                             cx.notify();
                         }
                     })
@@ -1484,7 +1436,7 @@ impl Tty7App {
             let view = leaf.read(cx);
             (view.host_id, view.pane_id)
         });
-        let rows = crate::ui::tray::app_snapshot(cx).agents;
+        let rows = crate::ui::tray::app_snapshot(cx).panes;
         let Some((host, pane_id)) = crate::ui::tray::next_needing_attention(&rows, current) else {
             window.push_notification(t(L10nKey::AppNoAgentNeedsAttention), cx);
             return;
@@ -2270,7 +2222,7 @@ impl Tty7App {
         let host = WorkspaceStore::host_of(cx, self.workspace);
         let Some(client) = crate::ui::tree_sync::control_for(cx, host) else {
             if let Some(settings) = self.settings.as_mut() {
-                settings.save_error = Some(t(L10nKey::AppAgentHooksOffline).to_string());
+                settings.save_error = Some(t(L10nKey::AppServerUnavailable).to_string());
             }
             cx.notify();
             return;
@@ -2960,7 +2912,7 @@ impl Tty7App {
         let view = build_terminal_view(parts, font_size, window, cx);
         let slot = PaneSlot::Ready(view.clone());
         if let Some(command) = pending.update(cx, |pending, _| pending.run_on_land.take()) {
-            crate::ui::agent_launch::run_when_ready(&slot, command, cx);
+            crate::ui::command::run_when_ready(&slot, command, cx);
         }
         replace_leaf_in(&mut self.tabs, slot_id, slot.clone());
         if was_focused {
@@ -3204,7 +3156,7 @@ impl Tty7App {
                         app.maximized = None;
                         app.focus_leaf(&slot, window, cx);
                         if let Some(command) = command {
-                            crate::ui::agent_launch::run_when_ready(&slot, command, cx);
+                            crate::ui::command::run_when_ready(&slot, command, cx);
                         }
                         app.save_session(cx);
                         cx.notify();
@@ -4067,25 +4019,6 @@ impl Tty7App {
         }
     }
 
-    pub(crate) fn mark_tab_unread(&mut self, index: usize, cx: &mut Context<Self>) {
-        use crate::ui::agent_display::AgentStatus;
-        let Some(tab) = self.tabs.get(index) else {
-            return;
-        };
-        let refocus = (index == self.active).then(|| tab.focus_target()).flatten();
-        for leaf in tab.pane.terminals() {
-            let refocus_incoming =
-                refocus.as_ref().map(|s| s.entity_id()) == Some(leaf.entity_id());
-            leaf.update(cx, |view, cx| {
-                if view.terminal.agent_session().map(|s| s.status()) == Some(AgentStatus::Done) {
-                    view.mark_agent_result_unread(refocus_incoming, cx);
-                    cx.notify();
-                }
-            });
-        }
-        cx.notify();
-    }
-
     /// Both "Copy working directory" entry points (the app-menu action
     /// and the tab context menu) come through here so the two cannot drift.
     pub(crate) fn tab_cwd_text(&self, index: usize, window: &Window, cx: &App) -> Option<String> {
@@ -4096,32 +4029,6 @@ impl Tty7App {
     pub(crate) fn copy_active_cwd(&mut self, window: &Window, cx: &mut Context<Self>) {
         if let Some(text) = self.tab_cwd_text(self.active, window, cx) {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-        }
-    }
-
-    pub(crate) fn tab_agent_session(
-        &self,
-        index: usize,
-        window: &Window,
-        cx: &App,
-    ) -> Option<tty7_client::v1::AgentState> {
-        let leaf = self.tabs.get(index)?.pane.focused_or_first(window, cx)?;
-        let view = leaf.read(cx);
-        view.terminal.foreground_agent()?;
-        view.terminal.agent_session()
-    }
-
-    pub(crate) fn copy_agent_session_id(
-        &mut self,
-        index: usize,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(id) = self
-            .tab_agent_session(index, window, cx)
-            .and_then(|session| session.session_id)
-        {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(id));
         }
     }
 
@@ -4176,12 +4083,12 @@ impl Tty7App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.tabs.get(index).is_none() {
+        let Some(tab) = self.tabs.get(index) else {
             return;
-        }
-        let current = self.tabs[index].label(cx);
-        let prefill = current.to_string();
-        let input = Self::rename_box(current, window, cx);
+        };
+        let row = tab.row(window, cx);
+        let prefill = row.label.to_string();
+        let input = Self::rename_box(prefill.clone(), window, cx);
         let subs = vec![cx.subscribe_in(
             &input,
             window,
@@ -4191,7 +4098,7 @@ impl Tty7App {
             },
         )];
         self.renaming = Some(Renaming {
-            tab: self.tabs[index].id(),
+            tab: row.id,
             input,
             prefill,
             _subs: subs,
@@ -4428,15 +4335,6 @@ impl Tty7App {
                 }
             }),
         );
-        let agent_query =
-            cx.new(|cx| InputState::new(window, cx).placeholder(t(L10nKey::SettingsSearchAgents)));
-        subs.push(
-            cx.subscribe_in(&agent_query, window, |_this, _i, ev, _w, cx| {
-                if matches!(ev, InputEvent::Change) {
-                    cx.notify();
-                }
-            }),
-        );
         let settings_search = cx.new(|cx| {
             InputState::new(window, cx).placeholder(t(crate::ui::i18n::L10nKey::SearchSettings))
         });
@@ -4525,15 +4423,6 @@ impl Tty7App {
             mobile_pair_pending: false,
             ssh_filter,
             ssh_list_scroll: gpui::ScrollHandle::new(),
-            agent_hooks_host: crate::ui::host_ops::HostId::LOCAL,
-            agent_hooks_states: crate::ui::settings::AgentHooksView::Loading,
-            agent_hooks_seq: 0,
-            agent_hooks_note: None,
-            agent_query,
-            agent_list_scroll: gpui::ScrollHandle::new(),
-            agent_show_all: false,
-            agent_touched: std::collections::HashSet::new(),
-            agent_busy: std::collections::HashSet::new(),
             _subs: subs,
         });
         let search_focus = self
@@ -4545,7 +4434,6 @@ impl Tty7App {
             None => window.focus(&focus_handle, cx),
         }
         self.rebuild_theme_editor(window, cx);
-        self.ensure_agent_hooks_loaded(cx);
         self.ensure_mobile_loaded(cx);
         cx.notify();
     }
@@ -4585,9 +4473,6 @@ impl Tty7App {
             });
             s.shortcut_search.update(cx, |state, cx| {
                 state.set_placeholder(t(L10nKey::SettingsSearchShortcuts), window, cx)
-            });
-            s.agent_query.update(cx, |state, cx| {
-                state.set_placeholder(t(L10nKey::SettingsSearchAgents), window, cx)
             });
             s.shell_args_input.update(cx, |state, cx| {
                 state.set_placeholder(t(L10nKey::AppPlaceholderNone), window, cx)
@@ -5110,40 +4995,13 @@ impl Tty7App {
                 .get(self.active)
                 .is_some_and(|tab| tab.pane.leaves().len() <= 1);
         let workspace = self.workspace;
-        let processes = if let CloseReason::Busy(crate::terminal::view::PaneBusy::Command(id)) =
-            &reason
-            && let Some(client) = control_for(cx, WorkspaceStore::host_of(cx, self.workspace))
-        {
-            let request = tty7_client::v1::GetPaneProcessesRequest {
-                pane_id: Some(id.to_string()),
-            };
-            Some(crate::core::server::runtime().spawn(async move {
-                client
-                    .rpc
-                    .clone()
-                    .get_pane_processes(request)
-                    .await
-                    .ok()?
-                    .into_inner()
-                    .processes
-                    .into_iter()
-                    .find(|p| p.foreground && p.depth > 0)?
-                    .name
-            }))
-        } else {
-            None
-        };
         cx.spawn_in(window, async move |this, cx| {
-            let process = match processes {
-                Some(task) => task.await.ok().flatten(),
-                None => None,
-            };
             let Ok(Some(answer)) = this.update_in(cx, |this, window, cx| {
                 if this.workspace != workspace {
                     this.close_prompt_open = false;
                     return None;
                 }
-                let (title, body) = close_prompt(ends_the_tab, &reason, process.as_deref());
+                let (title, body) = close_prompt(ends_the_tab, &reason);
                 Some(window.prompt(
                     PromptLevel::Warning,
                     &title,
@@ -5211,8 +5069,7 @@ impl Tty7App {
     }
 
     /// The first reason any pane of the tab gives. Under `Always` a busy pane
-    /// or a warned connection still names itself — the idle question is only
-    /// what is left when no pane has anything more specific to say.
+    /// or a warned connection takes precedence over the idle question.
     fn tab_close_reason(&self, index: usize, cx: &App) -> Option<CloseReason> {
         use crate::core::config::ConfirmClose;
         let mode = cx.global::<Config>().confirm_close;
@@ -5245,7 +5102,6 @@ impl Tty7App {
                 s.reveal_first_hit.set(true);
             }
         }
-        self.ensure_agent_hooks_loaded(cx);
         self.ensure_mobile_loaded(cx);
         cx.notify();
     }
@@ -6139,23 +5995,11 @@ impl Render for Tty7App {
                 .on_action(cx.listener(|this, _: &CopyWorkingDirectory, window, cx| {
                     this.copy_active_cwd(window, cx)
                 }))
-                .on_action(cx.listener(|this, _: &MarkTabUnread, _window, cx| {
-                    this.mark_tab_unread(this.active, cx)
-                }))
-                .on_action(cx.listener(|this, _: &CopyAgentSessionId, window, cx| {
-                    this.copy_agent_session_id(this.active, window, cx)
-                }))
-                .on_action(
-                    cx.listener(|this, _: &NewAgentTab, window, cx| this.new_agent_tab(window, cx)),
-                )
                 .on_action(
                     cx.listener(|this, _: &FocusNextAgentNeedingAttention, window, cx| {
                         this.focus_next_agent_needing_attention(window, cx)
                     }),
                 )
-                .on_action(cx.listener(|this, action: &LaunchAgent, window, cx| {
-                    this.launch_agent(action.agent, window, cx)
-                }))
                 .on_action(cx.listener(|this, _: &ShowKeyboardShortcuts, window, cx| {
                     this.open_settings_section(SettingsSection::Keybindings, window, cx)
                 }))
@@ -6325,22 +6169,6 @@ fn build_terminal_view(
     });
     cx.subscribe_in(&view, window, |_, _, _: &ChildExited, _, cx| cx.notify())
         .detach();
-    cx.subscribe_in(
-        &view,
-        window,
-        |app, _view, _: &crate::terminal::view::AgentSessionChanged, _window, cx| {
-            app.save_session(cx);
-        },
-    )
-    .detach();
-    cx.subscribe_in(
-        &view,
-        window,
-        |app, _view, ev: &crate::terminal::view::AgentDetected, _window, cx| {
-            app.note_agent_detected(ev.0, cx);
-        },
-    )
-    .detach();
     let handle = view.read(cx).focus_handle.clone();
     watch_pane_focus(&handle, view.entity_id(), window, cx);
     view
@@ -6864,58 +6692,38 @@ mod tests {
     }
 
     #[test]
-    fn the_close_question_names_what_it_is_about_to_end() {
-        use crate::terminal::view::PaneBusy;
+    fn the_close_question_uses_generic_busy_wording() {
         crate::ui::i18n::set_locale("en");
 
-        let build = CloseReason::Busy(PaneBusy::Command(uuid::Uuid::nil()));
-        // The command is in the body, not a generic "are you sure".
-        let (title, body) = close_prompt(true, &build, Some("cargo"));
-        assert!(body.contains("cargo"), "{body}");
-        assert!(!body.contains("{what}"), "the placeholder leaked: {body}");
+        let (title, body) = close_prompt(true, &CloseReason::Busy);
+        assert_eq!(body, "A command is still running. Closing ends it.");
         assert!(title.contains("tab"), "{title}");
         // Same reason, but the pane has siblings: the tab survives, so the
         // question must not claim otherwise.
-        let (pane_title, _) = close_prompt(false, &build, None);
+        let (pane_title, _) = close_prompt(false, &CloseReason::Busy);
         assert!(pane_title.contains("pane"), "{pane_title}");
         assert_ne!(title, pane_title);
 
-        let agent = CloseReason::Busy(PaneBusy::Agent("Claude Code"));
-        let (_, body) = close_prompt(true, &agent, None);
-        assert!(body.contains("Claude Code"), "{body}");
-        assert!(!body.contains("{agent}"), "the placeholder leaked: {body}");
-
         // A live SSH connection keeps its own wording rather than being folded
         // into the busy copy.
-        let (ssh_title, ssh_body) = close_prompt(true, &CloseReason::LiveSsh, None);
+        let (ssh_title, ssh_body) = close_prompt(true, &CloseReason::LiveSsh);
         assert_ne!(ssh_title, title);
         assert!(!ssh_body.is_empty());
     }
 
-    /// `WhenBusy` is the question tty7 always asked; `Always` adds one for an
-    /// idle shell without hiding what a busy one is doing; `Never` drops the
-    /// busy question — and none of them touches the SSH warning, which the
-    /// user turned on separately.
+    /// `WhenBusy` asks for active work, `Always` also asks for an idle shell,
+    /// and `Never` skips busy prompts. The SSH warning is controlled separately.
     #[test]
     fn each_confirm_mode_asks_what_it_says_and_the_ssh_warning_always_stands() {
         use crate::core::config::ConfirmClose::{Always, Never, WhenBusy};
-        use crate::terminal::view::PaneBusy;
-        let build = || Some(PaneBusy::Command(uuid::Uuid::nil()));
-
-        assert_eq!(close_reason(WhenBusy, false, None), None);
-        assert_eq!(
-            close_reason(WhenBusy, false, build()),
-            Some(CloseReason::Busy(PaneBusy::Command(uuid::Uuid::nil())))
-        );
-        assert_eq!(close_reason(Always, false, None), Some(CloseReason::Idle));
-        assert_eq!(
-            close_reason(Always, false, build()),
-            Some(CloseReason::Busy(PaneBusy::Command(uuid::Uuid::nil())))
-        );
-        assert_eq!(close_reason(Never, false, build()), None);
+        assert_eq!(close_reason(WhenBusy, false, false), None);
+        assert_eq!(close_reason(WhenBusy, false, true), Some(CloseReason::Busy));
+        assert_eq!(close_reason(Always, false, false), Some(CloseReason::Idle));
+        assert_eq!(close_reason(Always, false, true), Some(CloseReason::Busy));
+        assert_eq!(close_reason(Never, false, true), None);
         for mode in [Never, WhenBusy, Always] {
             assert_eq!(
-                close_reason(mode, true, build()),
+                close_reason(mode, true, true),
                 Some(CloseReason::LiveSsh),
                 "{mode:?}"
             );
@@ -6925,15 +6733,15 @@ mod tests {
     #[test]
     fn the_idle_and_bulk_questions_say_what_goes() {
         crate::ui::i18n::set_locale("en");
-        let (tab_title, body) = close_prompt(true, &CloseReason::Idle, None);
+        let (tab_title, body) = close_prompt(true, &CloseReason::Idle);
         assert!(tab_title.contains("tab"), "{tab_title}");
         assert!(!body.is_empty());
-        let (pane_title, _) = close_prompt(false, &CloseReason::Idle, None);
+        let (pane_title, _) = close_prompt(false, &CloseReason::Idle);
         assert!(pane_title.contains("pane"), "{pane_title}");
 
-        let (three, _) = close_prompt(true, &CloseReason::Tabs(3), None);
+        let (three, _) = close_prompt(true, &CloseReason::Tabs(3));
         assert_eq!(three, "Close 3 tabs?");
-        let (one, _) = close_prompt(true, &CloseReason::Tabs(1), None);
+        let (one, _) = close_prompt(true, &CloseReason::Tabs(1));
         assert_eq!(one, "Close 1 tab?");
     }
 
@@ -8473,6 +8281,53 @@ mod tab_focus_memory_tests {
         });
         vcx.background_executor.run_until_parked();
         (app, vcx, left, right, elsewhere, held)
+    }
+
+    #[gpui::test]
+    fn tab_row_follows_the_remembered_pane_after_rename(cx: &mut TestAppContext) {
+        use tty7_client::v1::{PaneRing, PaneStatus, ProgramStatus};
+
+        let (app, mut vcx, left, right, elsewhere, _held) = watched_split(cx);
+        app.update_in(&mut vcx, |_, window, cx| {
+            for (pane, title, unread, ring) in [
+                (&left, "left", 3, Some(PaneRing { percent: Some(40) })),
+                (&right, "right", 1, None),
+            ] {
+                let view = pane.read(cx);
+                view.terminal.update_pane(&tty7_client::v1::Pane {
+                    id: Some(view.pane_id.to_string()),
+                    terminal_title: Some(title.into()),
+                    display_cwd: Some(format!("~/{title}")),
+                    status: Some(PaneStatus {
+                        ring,
+                        unread_count: unread,
+                        programs: vec![ProgramStatus {
+                            app: Some(title.into()),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                });
+            }
+            right.read(cx).focus_handle.clone().focus(window, cx);
+        });
+        vcx.background_executor.run_until_parked();
+        app.update_in(&mut vcx, |_, window, cx| elsewhere.focus(window, cx));
+        vcx.background_executor.run_until_parked();
+
+        app.update_in(&mut vcx, |app, window, cx| {
+            let tab = &mut app.tabs[0];
+            assert_eq!(tab.row(window, cx).label, "right");
+            tab.data.name = Some("work".into());
+            let row = tab.row(window, cx);
+            assert!(row.matches("work") && !row.matches("right"));
+            assert_eq!(row.title.as_deref(), Some("right"));
+            assert_eq!(row.display_cwd.as_deref(), Some("~/right"));
+            assert_eq!(row.app.as_deref(), Some("right"));
+            assert_eq!(row.unread, 1);
+            assert!(row.ring.is_none());
+        });
     }
 
     /// Zoom in on a pane, zoom back out, and the cursor is still in that pane

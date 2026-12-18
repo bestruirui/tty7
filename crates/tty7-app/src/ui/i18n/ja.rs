@@ -81,6 +81,7 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsMobilePaired => "{name} とペアリングしました。",
         L10nKey::SettingsMobilePhones => "ペアリング済みのスマートフォン",
         L10nKey::SettingsMobileNoPhones => "ペアリングしたスマートフォンはまだありません。",
+        L10nKey::SettingsMobileMachine => "マシン",
         L10nKey::SettingsMobileUnpair => "ペアリングを解除",
         L10nKey::SettingsSearchMobileKeywords => {
             "スマホ モバイル iphone android ipad ペアリング qr コード リモート アクセス"
@@ -96,22 +97,6 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsEditHost => "編集",
         L10nKey::SettingsLive => "接続中",
         L10nKey::SettingsPressKeysShort => "キーを押してください…",
-        L10nKey::SettingsSearchAgents => "エージェントを検索",
-        L10nKey::SettingsConnectedMachines => "接続中",
-        L10nKey::SettingsInstalledCount => "{count} 件インストール済み",
-        L10nKey::SettingsMachine => "マシン",
-        L10nKey::SettingsMachineLocalDesc => {
-            "フックはマシンごとにインストールされます。リモートマシンは接続中にここに表示されます。"
-        }
-        L10nKey::SettingsMachineRemoteDesc => "{name} への接続を通じてインストールします。",
-        L10nKey::SettingsAgentsInstalledSummary => "{total} 件中 {count} 件インストール済み",
-        L10nKey::SettingsNoAgentsInstalled => "このマシンにはまだエージェントフックがありません。",
-        L10nKey::SettingsNoAgentsMatch => "「{query}」に一致するエージェントはありません",
-        L10nKey::SettingsMoreAgents => "ほかに {count} 件のエージェント",
-        L10nKey::SettingsShowInstalledOnly => "インストール済みのみ表示",
-        L10nKey::SettingsWorking => "処理中…",
-        L10nKey::SettingsUpdateAvailable => "アップデートあり",
-        L10nKey::SettingsRevealHookFile => "フックファイルを表示",
         L10nKey::SettingsNavGeneral => "一般",
         L10nKey::SettingsEditShortcuts => "ショートカットを編集…",
         L10nKey::SettingsModifiedOnly => "変更済みのみ",
@@ -174,17 +159,12 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::CloseIdleBody => "中のシェルも終了します。",
         L10nKey::CloseTabsTitle => "{count} 個のタブを閉じますか？",
         L10nKey::CloseTabsBody => "中のシェルもすべて終了します。",
-        L10nKey::CloseBusyCommandBody => "{what} はまだ実行中です。閉じると終了します。",
-        L10nKey::CloseBusyUnnamedBody => "実行中のコマンドがあります。閉じると終了します。",
-        L10nKey::CloseBusyAgentBody => {
-            "{agent} はまだ作業中です。閉じるとこのターンは中断されます。"
-        }
+        L10nKey::CloseBusyBody => "実行中のコマンドがあります。閉じると終了します。",
         L10nKey::Keep => "保持",
         L10nKey::SettingsNavAppearance => "外観",
         L10nKey::SettingsNavTerminal => "ターミナル",
         L10nKey::SettingsNavInput => "キーボードとマウス",
         L10nKey::SettingsNavSsh => "SSH",
-        L10nKey::SettingsNavAgents => "連携",
         L10nKey::SettingsNavKeybindings => "キーボードショートカット",
         L10nKey::SettingsNavAbout => "情報",
         L10nKey::SettingsWindowTitle => "設定",
@@ -418,19 +398,8 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsKeyboard => "キーボード",
         L10nKey::SettingsOptionAsMeta => "Option（⌥）を Meta として使用",
         L10nKey::SettingsOptionAsMetaDesc => "⌥+キーを Meta として送る（⌥B で 1 語戻る）",
-        L10nKey::SettingsAgentsIntro => "エージェントフック",
-        L10nKey::SettingsAgentsIntroDesc => {
-            "フックでエージェントの状態（作業中 / 待機中 / 完了）をタブバーに表示します"
-        }
-        L10nKey::SettingsReadingAgentConfig => "このマシンのエージェント設定を読み込んでいます…",
-        L10nKey::SettingsStatusInstalled => "インストール済み",
         L10nKey::SettingsInstall => "インストール",
-        L10nKey::SettingsReinstall => "再インストール",
         L10nKey::SettingsUpdate => "アップデート",
-        L10nKey::SettingsUninstall => "アンインストール",
-        L10nKey::SettingsOfflineMachines => {
-            "未接続の保存済みマシンがさらに {count} 台あります。いずれかでワークスペースを開くと、そこにフックをインストールできます"
-        }
         L10nKey::SettingsSyncWithSystem => "外観",
         L10nKey::SettingsSyncWithSystemDesc => {
             "OS の外観に従い、ライトとダークのテーマを別々に使用する"
@@ -450,7 +419,7 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
             "起動時に前回のタブ、分割、ディレクトリを復元します"
         }
         L10nKey::SettingsShowTrayIcon => "システムトレイアイコンを表示",
-        L10nKey::SettingsShowTrayIconDesc => "エージェントの入力待ちを通知",
+        L10nKey::SettingsShowTrayIconDesc => "プログラムの入力待ちを通知",
         L10nKey::SettingsExplorerContextMenu => "エクスプローラーのコンテキストメニュー",
         L10nKey::SettingsExplorerContextMenuDesc => {
             "エクスプローラーに tty7 のメニュー項目を追加・削除します。"
@@ -477,9 +446,9 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::NotifyNever => "通知しない",
         L10nKey::NotifyUnfocused => "フォーカスがないとき",
         L10nKey::NotifyAlways => "常に通知",
-        L10nKey::SettingsNotifyOnAgent => "エージェントの通知",
-        L10nKey::SettingsNotifyOnAgentDesc => {
-            "エージェントが入力を待っているときやタスクを完了したときに、この端末で通知します。"
+        L10nKey::SettingsNotifyOnProgram => "プログラムの通知",
+        L10nKey::SettingsNotifyOnProgramDesc => {
+            "プログラムからの通知と、入力待ちやタスク終了のお知らせをこの端末に表示します。"
         }
         L10nKey::SettingsNotifyOnCommandFinish => "コマンドの通知",
         L10nKey::SettingsNotifyOnCommandFinishDesc => {
@@ -489,7 +458,7 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsNotifyThresholdDesc => {
             "指定した時間以上実行されたコマンドが終了すると、サーバーが接続中のすべての端末に通知します。"
         }
-        L10nKey::SettingsSearchNotifyOnAgentKeywords => "エージェント 入力待ち 完了 通知",
+        L10nKey::SettingsSearchNotifyOnProgramKeywords => "プログラム 入力待ち 完了 通知",
         L10nKey::SettingsSearchNotifyOnCommandFinishKeywords => "コマンド 終了 通知",
         L10nKey::SettingsSearchNotifyThresholdKeywords => "時間 しきい値 秒",
         L10nKey::SettingsStartupNormal => "通常サイズ",
@@ -601,24 +570,6 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsAppHttpProxyInvalid => {
             "プロキシアドレスとして正しくないため、この値は保存されませんでした"
         }
-        L10nKey::SettingsAgentClaudeCode => "Claude Code",
-        L10nKey::SettingsAgentCodex => "Codex",
-        L10nKey::SettingsAgentTraeCode => "TraeCode",
-        L10nKey::SettingsAgentCopilotCli => "Copilot CLI",
-        L10nKey::SettingsAgentOpencode => "OpenCode",
-        L10nKey::SettingsAgentPi => "Pi",
-        L10nKey::SettingsAgentGrokBuild => "Grok Build",
-        L10nKey::SettingsAgentOhMyPi => "Oh My Pi",
-        L10nKey::SettingsAgentDroid => "Droid",
-        L10nKey::SettingsAgentQwenCode => "Qwen Code",
-        L10nKey::SettingsAgentGoose => "Goose",
-        L10nKey::SettingsAgentKimiCode => "Kimi Code",
-        L10nKey::SettingsAgentQoderCLI => "Qoder CLI",
-        L10nKey::SettingsAgentCrush => "Crush",
-        L10nKey::SettingsAgentCodeBuddy => "CodeBuddy",
-        L10nKey::SettingsAgentCursorCli => "Cursor CLI",
-        L10nKey::SettingsAgentAntigravity => "Antigravity",
-        L10nKey::SettingsAgentQoderCn => "Qoder CN CLI",
         L10nKey::SettingsSearchAboutKeywords => {
             "バージョン ライセンス クレジット ビルド 更新 確認 github about version license credits update check"
         }
@@ -643,20 +594,8 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsSearchBoldFontKeywords => {
             "タイプフェイス 太字 ウェイト bold font typeface weight"
         }
-        L10nKey::SettingsSearchClaudeCodeKeywords => {
-            "エージェント 統合 フック インストール アンインストール 状態 セッション タブバー サイドバー バッジ claude agent integration hooks install status working waiting"
-        }
-        L10nKey::SettingsSearchCodexKeywords => {
-            "エージェント 統合 フック インストール openai codex agent integration hooks install"
-        }
-        L10nKey::SettingsSearchTraeCodeKeywords => {
-            "エージェント 統合 フック インストール trae code traecli traex agent integration hooks install"
-        }
         L10nKey::SettingsSearchCommandLineToolKeywords => {
             "cli tty7 パス シェル コマンド インストール シンボリックリンク ターミナル iterm エージェント スクリプト command line tool"
-        }
-        L10nKey::SettingsSearchCopilotCliKeywords => {
-            "エージェント 統合 フック インストール github copilot agent integration hooks install"
         }
         L10nKey::SettingsSearchCopyOnSelectKeywords => {
             "クリップボード 選択 コピー マウス copy on select clipboard selection yank mouse"
@@ -700,9 +639,6 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsSearchForwardSshLoopbackLinksKeywords => {
             "ssh リモート ポート トンネル localhost フォワード リンク 自動転送 forward ssh loopback links tunnel ports"
         }
-        L10nKey::SettingsSearchGrokBuildKeywords => {
-            "エージェント 統合 フック インストール xai grok build agent integration hooks install"
-        }
         L10nKey::SettingsSearchHideMouseWhileTypingKeywords => {
             "カーソル ポインタ 自動非表示 hide mouse while typing cursor pointer autohide"
         }
@@ -729,47 +665,8 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::SettingsSearchOpacityKeywords => {
             "透明度 半透明 透ける ウィンドウ alpha opacity transparency translucent window"
         }
-        L10nKey::SettingsSearchOpencodeKeywords => {
-            "エージェント 統合 プラグイン インストール opencode agent integration plugin install"
-        }
         L10nKey::SettingsSearchOptionAsMetaKeywords => {
             "alt キーボード 修飾キー エスケープ macos option meta option acts as meta keyboard modifier"
-        }
-        L10nKey::SettingsSearchOhMyPiKeywords => {
-            "エージェント 統合 拡張 インストール omp oh my pi agent integration extension install"
-        }
-        L10nKey::SettingsSearchDroidKeywords => {
-            "エージェント 統合 フック インストール droid factory agent integration hooks install"
-        }
-        L10nKey::SettingsSearchQwenCodeKeywords => {
-            "エージェント 統合 フック インストール qwen code agent integration hooks install"
-        }
-        L10nKey::SettingsSearchGooseKeywords => {
-            "エージェント 統合 フック プラグイン インストール goose agent integration hooks plugin install"
-        }
-        L10nKey::SettingsSearchKimiCodeKeywords => {
-            "エージェント 統合 フック インストール kimi code moonshot agent integration hooks install"
-        }
-        L10nKey::SettingsSearchQoderCLIKeywords => {
-            "エージェント 統合 フック インストール qoder qodercli agent integration hooks install"
-        }
-        L10nKey::SettingsSearchCrushKeywords => {
-            "エージェント 統合 フック インストール crush agent integration hooks install"
-        }
-        L10nKey::SettingsSearchCodeBuddyKeywords => {
-            "エージェント 統合 フック インストール codebuddy cbc tencent agent integration hooks install"
-        }
-        L10nKey::SettingsSearchCursorCliKeywords => {
-            "エージェント 統合 フック インストール cursor cursor-agent agent integration hooks install"
-        }
-        L10nKey::SettingsSearchAntigravityKeywords => {
-            "エージェント 統合 フック インストール antigravity agy google agent integration hooks install"
-        }
-        L10nKey::SettingsSearchQoderCnKeywords => {
-            "エージェント 統合 フック インストール qodercn qoderclicn qoder 中国版 agent integration hooks install"
-        }
-        L10nKey::SettingsSearchPiKeywords => {
-            "エージェント 統合 拡張 インストール pi agent integration extension install"
         }
         L10nKey::SettingsSearchProgramKeywords => {
             "シェル バイナリ zsh bash fish nu nushell pwsh powershell 実行可能 起動 program shell binary executable launch"
@@ -889,9 +786,9 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::PanelCwd => "作業ディレクトリ",
         L10nKey::PanelShell => "シェル",
         L10nKey::PanelSsh => "ssh",
-        L10nKey::PanelAgentWorking => "作業中",
-        L10nKey::PanelAgentWaiting => "待機中",
-        L10nKey::PanelAgentDone => "完了",
+        L10nKey::PanelProgramWorking => "作業中",
+        L10nKey::PanelProgramWaiting => "待機中",
+        L10nKey::PanelProgramDone => "完了",
         L10nKey::PanelOpenInBrowser => "ブラウザで開く",
         L10nKey::WindowStop => "停止",
         L10nKey::WindowDelete => "削除",
@@ -1073,18 +970,10 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::CmdRecentTabSwitcher => "最近のタブを切り替える",
         L10nKey::CmdRecentTabSwitcherReverse => "最近のタブを切り替える（逆順）",
         L10nKey::CmdCopyWorkingDirectory => "作業ディレクトリをコピー",
-        L10nKey::CmdCopySessionId => "セッション ID をコピー",
-        L10nKey::CmdNewAgentTab => "新しいエージェントタブ",
         L10nKey::CmdNextAgentNeedingAttention => "エージェント: 対応待ちの次のエージェントへ移動",
         L10nKey::AppNoAgentNeedsAttention => {
             "開いているウィンドウに対応が必要なエージェントはありません。"
         }
-        L10nKey::AgentWaitingFor => "{age}待機中",
-        L10nKey::AgeUnderMinute => "1分未満",
-        L10nKey::AgeMinutes => "{count}分",
-        L10nKey::AgeHours => "{count}時間",
-        L10nKey::AgeDays => "{count}日",
-        L10nKey::CmdMarkTabAsUnread => "タブを未読としてマーク",
         L10nKey::CmdClosePaneTab => "ペイン / タブを閉じる",
         L10nKey::CmdCloseWindow => "ウィンドウを閉じる",
         L10nKey::CmdCloseOtherTabs => "他のタブを閉じる",
@@ -1150,9 +1039,6 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::AppSplitPaneFailed => "ペインを分割できませんでした: {error}",
         L10nKey::PaneDragHandleTooltip => "ドラッグしてこのペインを移動",
         L10nKey::AppPaneNoCodingAgent => "このペインはコーディングエージェントを実行していません",
-        L10nKey::AppCmdAgentLaunchTitle => "Agent: {name}",
-        L10nKey::AppNoAgentOnPath => "このマシンの PATH にコーディングエージェントが見つかりません",
-
         L10nKey::AppPlaceholderDescription => "説明",
         L10nKey::AppPlaceholderNone => "なし",
         L10nKey::AppThemeColorBackground => "背景",
@@ -1176,26 +1062,7 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::AppThemeAnsiBrightMagenta => "明るいマゼンタ",
         L10nKey::AppThemeAnsiBrightCyan => "明るいシアン",
         L10nKey::AppThemeAnsiBrightWhite => "明るい白",
-        L10nKey::AppAgentHooksThisComputer => "このコンピュータ",
-        L10nKey::AppAgentHooksRemoteMachine => "リモートマシン",
-        L10nKey::AppAgentHooksNoHomeDir => {
-            "tty7 はこのコンピュータのホームディレクトリを特定できなかったため、インストール先がありません"
-        }
-        L10nKey::AppAgentHooksOffline => {
-            "このマシンに接続されていないため、エージェントの設定を読み書きできません。そのマシンでワークスペースを開いてから戻ってください"
-        }
-        L10nKey::AppAgentHooksHomeDirUnresolved => "ホームディレクトリを解決できません",
-        L10nKey::AppAgentHooksInstalledCodexEnableFailed => {
-            "インストール済みですが `codex features enable hooks` を実行できませんでした ({error}) — 手動で一度実行してください"
-        }
-        L10nKey::AppAgentHooksNothingInstalled => {
-            "インストールされていないため、削除するものはありません"
-        }
-        L10nKey::AppAgentHooksNoTty7Hooks => {
-            "tty7 のフックが見つからないため、削除するものはありません"
-        }
-        L10nKey::AppAgentHooksInstallFailed => "フックをインストールできませんでした: {error}",
-        L10nKey::AppAgentHooksRemoveFailed => "フックを削除できませんでした: {error}",
+        L10nKey::AppServerUnavailable => "サーバーに接続できないため、設定を保存できません。",
         L10nKey::AppKeybindingDisplacedNote => {
             "{action} が {previous} からショートカットを奪いました。{previous} は現在未設定です"
         }
@@ -1213,8 +1080,8 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::PaneTitleDisconnected => "{title} — 切断されました",
         L10nKey::PaneTitleProcessExited => "{title} — プロセスが終了しました",
         L10nKey::LoopbackForwardFailed => ":{port} を転送できませんでした — {error}",
-        L10nKey::TrayTooltipAgents => "tty7: {parts}",
-        L10nKey::TrayAgentSep => "、",
+        L10nKey::TrayTooltipPanes => "tty7: {parts}",
+        L10nKey::TrayProgramSep => "、",
         L10nKey::CursorShapeBlock => "ブロック",
         L10nKey::CursorShapeBar => "バー",
         L10nKey::CursorShapeUnderline => "下線",
@@ -1246,7 +1113,6 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::AppMenuSplitUp => "上に分割",
         L10nKey::AppMenuRenameTab => "タブの名前を変更…",
         L10nKey::AppMenuCopyWorkingDirectory => "作業ディレクトリをコピー",
-        L10nKey::AppMenuCopySessionId => "セッション ID をコピー",
         L10nKey::AppMenuClosePaneTab => "閉じる",
         L10nKey::AppMenuCloseOtherTabs => "他のタブを閉じる",
         L10nKey::AppMenuCloseTabsBelow => "下のタブを閉じる",
@@ -1279,15 +1145,12 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::AppMenuRestartServer => "tty7 server を再起動…",
         L10nKey::WindowUntitled => "無題",
         L10nKey::TrayShowTty7 => "tty7 を表示",
-        L10nKey::TrayAgentNeedsInput => "入力が必要",
+        L10nKey::TrayProgramNeedsInput => "入力が必要",
         L10nKey::NotifyCommandFinished => "コマンドが {secs} 秒で完了しました",
         L10nKey::NotifyCommandFinishedWithCommand => "{command} — {secs} 秒で完了しました",
-        L10nKey::NotifyAgentFinished => "{secs} 秒で完了しました",
-        L10nKey::NotifyAgentWaiting => "入力を待っています",
-        L10nKey::NotifyTurnFinished => "ターンが完了しました",
-        L10nKey::AgentStatusWorking => "実行中",
-        L10nKey::AgentStatusWaiting => "入力が必要",
-        L10nKey::AgentStatusDone => "完了",
+        L10nKey::NotifyProgramFinished => "{secs} 秒で完了しました",
+        L10nKey::NotifyProgramWaiting => "入力を待っています",
+        L10nKey::NotifyTaskFinished => "タスクが終了しました",
         L10nKey::TabTooltipMore => "その他",
         L10nKey::TabTooltipShowSidebar => "サイドバーを表示",
         L10nKey::TabTooltipHideSidebar => "サイドバーを非表示",
@@ -1315,7 +1178,6 @@ pub fn translate_ja(key: L10nKey) -> Option<&'static str> {
         L10nKey::TabContextCloseTab => "タブを閉じる",
         L10nKey::TerminalContextClear => "クリア",
         L10nKey::Search => "検索",
-        L10nKey::TabContextMarkUnread => "未読としてマーク",
         // ---- The right panel's GitHub tab ----
         L10nKey::CmdCopyRaw => "そのままコピー",
     })
@@ -1329,9 +1191,6 @@ pub fn translate_variant_ja(key: L10nKey, branch: &'static str) -> Option<&'stat
         (L10nKey::SettingsRestoreChanged, "zero") => "変更を戻す",
         (L10nKey::SettingsRestoreChanged, "one") => "変更した 1 件を戻す",
         (L10nKey::SettingsRestoreChanged, "other") => "変更した {count} 件を戻す",
-        (L10nKey::SettingsMoreAgents, "zero") => "ほかのエージェントはありません",
-        (L10nKey::SettingsMoreAgents, "one") => "ほかに 1 件のエージェント",
-        (L10nKey::SettingsMoreAgents, "other") => "ほかに {count} 件のエージェント",
         (L10nKey::SettingsImportSummary, "zero") => {
             "新しいホストはありません — 既存ホスト {skipped} 件をスキップ"
         }
@@ -1349,15 +1208,6 @@ pub fn translate_variant_ja(key: L10nKey, branch: &'static str) -> Option<&'stat
         }
         (L10nKey::SettingsImportIgnored, "other") => {
             "tty7 に設定のないオプションが {count} 件あり、ファイルに残されています: {options}"
-        }
-        (L10nKey::SettingsOfflineMachines, "zero") => {
-            "未接続の保存済みマシンはもうありません — いずれかでワークスペースを開くと、そこにフックをインストールできます"
-        }
-        (L10nKey::SettingsOfflineMachines, "one") => {
-            "未接続の保存済みマシンがもう 1 台あります — そのマシンでワークスペースを開くと、そこにフックをインストールできます"
-        }
-        (L10nKey::SettingsOfflineMachines, "other") => {
-            "未接続の保存済みマシンがさらに {count} 台あります — いずれかでワークスペースを開くと、そこにフックをインストールできます"
         }
         (L10nKey::CloseTabsTitle, "one") => "1 個のタブを閉じますか？",
         (L10nKey::CloseTabsTitle, "other") => "{count} 個のタブを閉じますか？",

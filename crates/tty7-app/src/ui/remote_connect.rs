@@ -162,15 +162,6 @@ pub async fn connect(
     .await
     .map_err(|error| error.to_string())?;
     let rows = list_workspaces(&host);
-    let mut rpc = host.client.rpc.clone();
-    crate::core::server::runtime().spawn(async move {
-        if let Err(error) = rpc
-            .refresh_hooks(tty7_client::v1::RefreshHooksRequest {})
-            .await
-        {
-            log::debug!("hook refresh failed: {error}");
-        }
-    });
     Ok(Connected { host, rows })
 }
 

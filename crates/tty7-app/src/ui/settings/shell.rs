@@ -24,9 +24,7 @@ pub(crate) enum MenuEntry {
         trailing: Option<SharedString>,
         on_pick: PickFn,
     },
-    Heading(SharedString),
     Separator,
-    Note(SharedString),
 }
 
 impl MenuEntry {
@@ -250,20 +248,9 @@ impl Tty7App {
                         on_pick(this, window, cx);
                     })),
                 ),
-                MenuEntry::Heading(text) => panel.child(kit::menu_heading(text, &tk)),
                 MenuEntry::Separator => {
                     panel.child(div().h(px(1.)).mx(px(6.)).my(px(4.)).bg(tk.k08))
                 }
-                MenuEntry::Note(text) => panel.child(
-                    div()
-                        .px(px(8.))
-                        .pt(px(4.))
-                        .pb(px(6.))
-                        .text_size(fs(11.5))
-                        .line_height(px(16.))
-                        .text_color(tk.k45)
-                        .child(text),
-                ),
             };
         }
         panel
@@ -855,7 +842,6 @@ impl Tty7App {
                 SettingsSection::KeyboardMouse => self.render_settings_input(cx),
                 SettingsSection::Ssh => self.render_settings_ssh(cx),
                 SettingsSection::Mobile => self.render_settings_mobile(cx),
-                SettingsSection::Agents => self.render_settings_agents(cx),
                 SettingsSection::Keybindings => self.render_settings_keybindings(cx),
                 SettingsSection::About => self.render_settings_about(cx),
             };
@@ -1439,9 +1425,6 @@ impl Tty7App {
                 }
                 SettingsSection::Mobile => {
                     self.render_settings_mobile(cx);
-                }
-                SettingsSection::Agents => {
-                    self.render_command_line_rows(cx);
                 }
                 SettingsSection::About => {
                     self.render_settings_about(cx);

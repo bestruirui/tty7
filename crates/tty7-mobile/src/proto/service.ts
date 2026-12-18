@@ -8,14 +8,12 @@
 import type { Empty } from "./google/protobuf/empty";
 import type { Status } from "./google/rpc/status";
 import type {
-  AgentEventKind,
-  AgentHook,
-  AgentKind,
   AutoGroupKey,
   ClipboardWrite,
   CommandResult,
   LayoutSide,
   Pane,
+  ProgramState,
   PromptState,
   RemoteAccessState,
   ServerSettings,
@@ -228,48 +226,6 @@ export interface SetServerSettingsRequest {
 export interface ListShellsRequest {
 }
 
-export interface ListInstalledAgentsRequest {
-}
-
-export interface ListInstalledAgentsResponse {
-  agents?: AgentKind[] | undefined;
-}
-
-export interface ListHooksRequest {
-}
-
-export interface ListHooksResponse {
-  hooks?: AgentHook[] | undefined;
-}
-
-export interface SetHookRequest {
-  agent?: AgentKind | undefined;
-  installed?: boolean | undefined;
-}
-
-export interface SetHookResponse {
-  hook?: AgentHook | undefined;
-  installed?: Empty | undefined;
-  enableFailed?: string | undefined;
-  removed?: Empty | undefined;
-  noConfig?: Empty | undefined;
-  noHooks?: Empty | undefined;
-}
-
-export interface RefreshHooksRequest {
-}
-
-export interface ReportAgentEventRequest {
-  paneId?: string | undefined;
-  pid?: number | undefined;
-  agent?: AgentKind | undefined;
-  event?: AgentEventKind | undefined;
-  sessionId?: string | undefined;
-  message?: string | undefined;
-  cwd?: string | undefined;
-  source?: string | undefined;
-}
-
 export interface SetRemoteAccessEnabledRequest {
   enabled?: boolean | undefined;
 }
@@ -295,23 +251,20 @@ export interface WatchEventsRequest {
 
 export interface PaneNotification {
   paneId?: string | undefined;
-  agent?: AgentKind | undefined;
+  app?: string | undefined;
   workspaceName?: string | undefined;
-  raw?: TerminalNotification | undefined;
-  agentWaiting?: AgentWaiting | undefined;
-  agentFinished?: AgentFinished | undefined;
-  commandFinished?: CommandFinished | undefined;
+  terminal?: TerminalNotification | undefined;
+  program?: ProgramNotification | undefined;
+  command?: CommandNotification | undefined;
 }
 
-export interface AgentWaiting {
+export interface ProgramNotification {
+  state?: ProgramState | undefined;
   message?: string | undefined;
-}
-
-export interface AgentFinished {
   elapsedSeconds?: string | undefined;
 }
 
-export interface CommandFinished {
+export interface CommandNotification {
   command?: string | undefined;
   elapsedSeconds?: string | undefined;
 }

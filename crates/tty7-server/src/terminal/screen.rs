@@ -184,10 +184,21 @@ pub struct Effects {
     pub events: Vec<TerminalEvent>,
     pub notifications: Vec<TerminalNotification>,
     pub prompts: Vec<(GhosttySemanticPromptKind, String, Option<i32>)>,
-    pub unknown: Vec<Vec<u8>>,
+    pub program_status: Vec<ProgramReport>,
+    pub progress_reports: Vec<GhosttyTerminalProgressReport>,
     pub clipboard: bool,
     pub dark: bool,
     pub size: GhosttySizeReportSize,
+}
+
+pub struct ProgramReport {
+    pub state: GhosttyProgramStatusState,
+    pub progress: i8,
+    pub id: String,
+    pub app: String,
+    pub kind: GhosttyProgramStatusKind,
+    pub title: String,
+    pub message: String,
 }
 
 impl Screen {
@@ -227,12 +238,6 @@ impl Screen {
         appearance.apply(&mut terminal, &mut effects)?;
         let effects = Arc::new(Mutex::new(effects));
         terminal.set_callbacks(ScreenCallbacks(effects.clone()))?;
-        unsafe {
-            terminal.set_option(
-                GHOSTTY_TERMINAL_OPT_UNKNOWN_MAX_BYTES,
-                (&(64 * 1024usize) as *const usize).cast(),
-            )?;
-        }
         Ok(Self {
             terminal,
             effects,
@@ -405,6 +410,23 @@ impl Callbacks for ScreenCallbacks {
             });
     }
 
+    fn program_status(&mut self, event: &GhosttyTerminalProgramStatus) {
+        let effects = &mut *self.0.lock().unwrap();
+        effects.program_status.push(ProgramReport {
+            state: event.state,
+            progress: event.progress,
+            id: text(event.id),
+            app: text(event.app),
+            kind: event.kind,
+            title: text(event.title),
+            message: text(event.message),
+        });
+    }
+
+    fn progress_report(&mut self, event: &GhosttyTerminalProgressReport) {
+        self.0.lock().unwrap().progress_reports.push(*event);
+    }
+
     fn color_scheme(&mut self) -> Option<GhosttyColorScheme> {
         Some(if self.0.lock().unwrap().dark {
             GHOSTTY_COLOR_SCHEME_DARK
@@ -415,18 +437,6 @@ impl Callbacks for ScreenCallbacks {
 
     fn size(&mut self) -> Option<GhosttySizeReportSize> {
         Some(self.0.lock().unwrap().size)
-    }
-
-    fn unknown_sequence(&mut self, event: &GhosttyTerminalUnknownSequence) {
-        if event.tag == GHOSTTY_TERMINAL_UNKNOWN_SEQUENCE_OSC {
-            let osc = unsafe { event.value.osc };
-            if !osc.truncated && osc.content.len > 0 {
-                self.0.lock().unwrap().unknown.push(
-                    unsafe { std::slice::from_raw_parts(osc.content.ptr, osc.content.len) }
-                        .to_vec(),
-                );
-            }
-        }
     }
 
     fn clipboard_write(&mut self, request: &GhosttyClipboardWrite) {

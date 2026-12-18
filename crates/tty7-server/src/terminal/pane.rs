@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 
@@ -12,9 +13,6 @@ use tty7_proto::v1::{
     Pane, PaneStart, ServerSettings, TerminalControl, TerminalEvent, TerminalExit, TerminalSize,
     TerminalSnapshot, terminal_event,
 };
-
-use super::osc::Osc;
-use crate::notifications::PaneNotices;
 
 pub(crate) fn set_cwd(pane: &mut Pane, path: &str) {
     let windows = cfg!(windows);
@@ -41,6 +39,7 @@ pub struct Terminal {
     process: OwnedHandle,
     input: mpsc::Sender<(Vec<u8>, oneshot::Sender<std::io::Result<()>>)>,
     pub live: Mutex<Live>,
+    pub(crate) pane_update: tokio::sync::Mutex<()>,
     pub events: broadcast::Sender<TerminalEvent>,
     pub ended: watch::Sender<bool>,
 }
@@ -48,10 +47,10 @@ pub struct Terminal {
 pub struct Live {
     pub pane: Pane,
     pub size: TerminalSize,
-    pub osc: Osc,
-    pub(crate) notices: PaneNotices,
+    pub status: super::status::Status,
     pub screen: super::screen::Screen,
     viewers: Vec<(Viewer, TerminalSize)>,
+    pub(crate) focused_viewers: HashSet<uuid::Uuid>,
     desktop_size: TerminalSize,
     pub generation: u64,
     pub closed: bool,
@@ -277,22 +276,12 @@ impl Terminal {
                     pid,
                     master,
                     input,
+                    pane_update: tokio::sync::Mutex::new(()),
                     #[cfg(unix)]
                     killer: Mutex::new(killer),
                     #[cfg(windows)]
                     process,
-                    live: Mutex::new(Live {
-                        pane,
-                        desktop_size: size,
-                        size,
-                        osc: Osc::default(),
-                        notices: PaneNotices::default(),
-                        screen,
-                        viewers: Vec::new(),
-                        generation: 0,
-                        closed: false,
-                        managed_exit: false,
-                    }),
+                    live: Mutex::new(Live::new(pane, size, screen)),
                     events: broadcast::channel(1024).0,
                     ended: watch::channel(false).0,
                 }),
@@ -692,6 +681,21 @@ impl Drop for Terminal {
 }
 
 impl Live {
+    pub(super) fn new(pane: Pane, size: TerminalSize, screen: super::screen::Screen) -> Self {
+        Self {
+            pane,
+            desktop_size: size,
+            size,
+            status: super::status::Status::default(),
+            screen,
+            viewers: Vec::new(),
+            focused_viewers: HashSet::new(),
+            generation: 0,
+            closed: false,
+            managed_exit: false,
+        }
+    }
+
     pub(crate) fn size_owner(&self) -> Option<uuid::Uuid> {
         self.viewers.first().map(|(v, _)| v.id)
     }

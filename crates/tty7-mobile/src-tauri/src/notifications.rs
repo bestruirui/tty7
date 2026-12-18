@@ -5,8 +5,8 @@ use tty7_client::v1::PaneNotification;
 pub(crate) fn notify(app: &AppHandle, host: &str, event: PaneNotification) {
     let templates = Templates {
         waiting: "Waiting for your input",
-        turn_finished: "Turn finished",
-        agent_finished: "Finished after {secs}s",
+        task_finished: "Task finished",
+        program_finished: "Finished after {secs}s",
         command_finished: "Command finished after {secs}s",
         named_command_finished: "{command} — finished after {secs}s",
     };

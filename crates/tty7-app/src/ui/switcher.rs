@@ -17,12 +17,13 @@ use crate::core::config::Config;
 use crate::core::remote::InstallPhase;
 use crate::core::session::WorkspaceStore;
 use crate::core::ssh::profile::SshProfile;
-use crate::ui::app::Tty7App;
+use crate::ui::app::{TabRow, Tty7App};
 use crate::ui::dialog::popover_rungs;
 use crate::ui::i18n::{L10nKey, t, t_fmt};
 use crate::ui::machine_mirror::Liveness;
 use crate::ui::remote_connect::{self, HostChoice, RemoteWorkspaceRow};
 use crate::ui::remote_workspace::{ConnectFlow, MachineStatus, RemoteLinks};
+use crate::ui::windows::WindowRegistry;
 
 const CARD_W: f32 = 760.0;
 
@@ -62,7 +63,6 @@ const WS_DOT: f32 = 8.0;
 /// A tab in the preview column, with the same brand disc the sidebar uses.
 const TAB_ROW_H: f32 = 44.0;
 const TAB_AVATAR: f32 = 18.0;
-const RUN_DOT: f32 = 5.0;
 
 /// The list rows' corner.
 const LIST_RADIUS: f32 = 8.0;
@@ -154,29 +154,6 @@ struct Row {
     /// stays most-recently-used first; the number is what does not move.
     slot: Option<usize>,
     tabs: Vec<TabRow>,
-}
-
-/// One tab in the right-hand column. Built once per frame for every workspace
-/// on the left, so the search can match tab names and the column can render
-/// without a second pass over the machine tree.
-#[derive(Clone)]
-pub(crate) struct TabRow {
-    pub(crate) id: TabId,
-    /// Position in the owning workspace's tab order — what `activate` wants.
-    pub(crate) index: usize,
-    pub(crate) label: String,
-    pub(crate) path: String,
-    /// Whether `label` is a name someone gave the tab. When it is not, the
-    /// label is already derived from the working directory and showing `path`
-    /// next to it just prints the same place twice.
-    pub(crate) named: bool,
-    pub(crate) agent: Option<crate::ui::agent_display::CLIAgent>,
-    pub(crate) status: Option<crate::ui::agent_display::AgentStatus>,
-    pub(crate) unread: usize,
-    /// "waiting 3m" while an agent in the tab is blocked on the user, counted
-    /// from the longest wait. Only this window's own tabs know it.
-    pub(crate) waited: Option<String>,
-    pub(crate) active: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -412,7 +389,7 @@ impl Tty7App {
         });
         // Park the left cursor on this window's own workspace so the tab column
         // opens on something useful.
-        let layout = self.switcher_layout(cx);
+        let layout = self.switcher_layout(window, cx);
         let here = self.workspace;
         if let Some(at) = layout
             .nav
@@ -499,7 +476,7 @@ impl Tty7App {
         cx: &mut Context<Self>,
     ) {
         if self.switcher.is_some() {
-            let layout = self.switcher_layout(cx);
+            let layout = self.switcher_layout(window, cx);
             self.switcher_step_right(&layout, forward, window, cx);
             return;
         }
@@ -556,7 +533,7 @@ impl Tty7App {
         if self.switcher.as_ref().and_then(|sw| sw.hold).is_none() {
             return;
         }
-        let layout = self.switcher_layout(cx);
+        let layout = self.switcher_layout(window, cx);
         self.switcher_confirm(&layout, false, window, cx);
         // Confirming a tab already closed the panel; anything else (an empty
         // column, a workspace with nothing in it) still has to come down.
@@ -586,12 +563,25 @@ impl Tty7App {
         }
     }
 
-    fn switcher_groups(&self, cx: &mut Context<Self>) -> Vec<Group> {
+    fn switcher_groups(&self, window: &Window, cx: &mut Context<Self>) -> Vec<Group> {
         let now = crate::ui::home::now_secs();
         let current = self.workspace;
 
         let mut groups: Vec<Group> = Vec::new();
         let mut index: HashMap<String, usize> = HashMap::new();
+        let mut live_tabs = HashMap::from([(current, self.tab_rows(window, cx))]);
+        if cx.has_global::<WindowRegistry>() {
+            for (id, owner) in WindowRegistry::open_windows(cx) {
+                if id != current
+                    && let Some(owner) = owner.upgrade()
+                    && let Some(tabs) = cx.with_window(owner.entity_id(), |window, cx| {
+                        owner.read(cx).tab_rows(window, cx)
+                    })
+                {
+                    live_tabs.insert(id, tabs);
+                }
+            }
+        }
         let slots = crate::ui::windows::menu_order(cx);
         let slot_of = |id: WorkspaceId| slots.iter().position(|(slot, _)| *slot == id);
         {
@@ -652,7 +642,9 @@ impl Tty7App {
                     adopt: None,
                     remote_id: w.host.as_ref().map(|r| r.workspace),
                     slot: slot_of(w.id),
-                    tabs: self.tab_rows_for(w.id, app),
+                    tabs: live_tabs
+                        .remove(&w.id)
+                        .unwrap_or_else(|| Self::snapshot_tab_rows(w.id, app)),
                 });
             }
         }
@@ -707,9 +699,7 @@ impl Tty7App {
         // has not caught up with it: Ctrl+Tab reaches its tabs through the same
         // left column, and a missing row would leave the panel with nothing to
         // switch between.
-        if !groups
-            .iter()
-            .any(|g| g.rows.iter().any(|r| r.id == current))
+        if let Some(tabs) = live_tabs.remove(&current)
             && let Some(slot) = groups.iter().position(|g| g.key.is_empty())
         {
             let app: &App = cx;
@@ -728,7 +718,7 @@ impl Tty7App {
                     adopt: None,
                     remote_id: None,
                     slot: slot_of(current),
-                    tabs: self.tab_rows_for(current, app),
+                    tabs,
                 },
             );
         }
@@ -771,7 +761,9 @@ impl Tty7App {
                     adopt: None,
                     remote_id: None,
                     slot: None,
-                    tabs: self.tab_rows_for(ws.id, app),
+                    tabs: live_tabs
+                        .remove(&ws.id)
+                        .unwrap_or_else(|| Self::snapshot_tab_rows(ws.id, app)),
                 })
                 .collect();
             groups[slot].rows.extend(rows);
@@ -840,40 +832,7 @@ impl Tty7App {
         groups
     }
 
-    pub(crate) fn tab_rows_for(&self, id: WorkspaceId, cx: &App) -> Vec<TabRow> {
-        if id == self.workspace {
-            let now_ms = crate::core::config::unix_now().saturating_mul(1000);
-            return (0..self.tabs.len())
-                .map(|i| {
-                    let tab = &self.tabs[i];
-                    TabRow {
-                        id: tab.id(),
-                        index: i,
-                        label: tab.label(cx),
-                        named: tab
-                            .data
-                            .name
-                            .as_deref()
-                            .is_some_and(|n| !n.trim().is_empty())
-                            || tab.agent(cx).is_some(),
-                        path: tab
-                            .pane
-                            .terminals()
-                            .first()
-                            .and_then(|leaf| leaf.read(cx).terminal.display_cwd())
-                            .as_deref()
-                            .map(crate::ui::home::display_path)
-                            .unwrap_or_default(),
-                        agent: tab.agent(cx),
-                        status: tab.agent_status(cx),
-                        unread: tab.agent_unread_count(cx),
-                        waited: tab.agent_waited(now_ms, cx),
-                        active: i == self.active,
-                    }
-                })
-                .collect();
-        }
-
+    fn snapshot_tab_rows(id: WorkspaceId, cx: &App) -> Vec<TabRow> {
         let entry = WorkspaceStore::all(cx).get(id);
         let host = entry.map_or(crate::core::server::HostId::LOCAL, |entry| entry.host_id());
         let Some(state) = crate::ui::machine_mirror::MachineMirrors::machine(cx, host) else {
@@ -893,54 +852,32 @@ impl Tty7App {
         workspace
             .tab_ids
             .iter()
-            .enumerate()
-            .map(|(index, id)| {
+            .map(|id| {
                 let tab = state
                     .tabs
                     .iter()
                     .find(|tab| tab.id.as_ref() == Some(id))
                     .unwrap();
-                let ids = tab.layout.as_ref().unwrap().pane_ids();
+                // The snapshot holds the layout but no window focus history.
+                let first = tab.layout.as_ref().unwrap().pane_ids()[0];
                 let pane = state
                     .panes
                     .iter()
-                    .find(|pane| pane.id.as_deref() == Some(ids[0]));
-                let agent = pane.and_then(|pane| pane.agent.as_ref());
-                let kind = agent
-                    .and_then(|agent| agent.kind)
-                    .map(|kind| kind.try_into().unwrap());
-                TabRow {
-                    id: id.parse().unwrap(),
-                    index,
-                    label: tab
-                        .name
-                        .as_ref()
-                        .or_else(|| pane.and_then(|pane| pane.terminal_title.as_ref()))
-                        .cloned()
-                        .unwrap_or_default(),
-                    named: tab
-                        .name
-                        .as_deref()
-                        .is_some_and(|name| !name.trim().is_empty())
-                        || kind.is_some(),
-                    path: pane
-                        .and_then(|pane| pane.display_cwd.as_deref())
-                        .map(crate::ui::home::display_path)
-                        .unwrap_or_default(),
-                    agent: kind,
-                    status: agent.map(|agent| agent.status.unwrap().try_into().unwrap()),
-                    unread: 0,
-                    waited: None,
-                    active: false,
-                }
+                    .find(|pane| pane.id.as_deref() == Some(first));
+                TabRow::new(
+                    tab,
+                    pane.and_then(|pane| pane.terminal_title.clone()),
+                    pane.and_then(|pane| pane.display_cwd.clone()),
+                    pane.and_then(|pane| pane.status.clone()),
+                )
             })
             .collect()
     }
 
     /// Builds one frame's worth of panel: the groups, and the flat left
     /// column the arrow keys walk.
-    fn switcher_layout(&self, cx: &mut Context<Self>) -> Layout {
-        let groups = self.switcher_groups(cx);
+    fn switcher_layout(&self, window: &Window, cx: &mut Context<Self>) -> Layout {
+        let groups = self.switcher_groups(window, cx);
         let query = self
             .switcher
             .as_ref()
@@ -1290,7 +1227,7 @@ impl Tty7App {
             return;
         }
         let column = sw.column;
-        let layout = self.switcher_layout(cx);
+        let layout = self.switcher_layout(window, cx);
         match key_intent(key, mods) {
             // Escape already returned above; closing again is harmless and
             // beats a panic in the render path if that ever stops being true.
@@ -1582,11 +1519,11 @@ impl Tty7App {
                 .bg(scrim)
                 .key_context("Switcher")
                 .on_action(cx.listener(|this, _: &SwitcherAcross, window, cx| {
-                    let layout = this.switcher_layout(cx);
+                    let layout = this.switcher_layout(window, cx);
                     this.switcher_step_right(&layout, true, window, cx);
                 }))
                 .on_action(cx.listener(|this, _: &SwitcherAcrossBack, window, cx| {
-                    let layout = this.switcher_layout(cx);
+                    let layout = this.switcher_layout(window, cx);
                     this.switcher_step_right(&layout, false, window, cx);
                 }))
                 .on_key_down(cx.listener(Self::on_switcher_key))
@@ -1623,7 +1560,7 @@ impl Tty7App {
         let sw = self.switcher.as_ref().expect("only rendered while up");
         let (sel, column) = (sw.left_sel, sw.column);
         let (left_scroll, right_scroll) = (sw.left_scroll.clone(), sw.right_scroll.clone());
-        let layout = self.switcher_layout(cx);
+        let layout = self.switcher_layout(window, cx);
 
         let theme = cx.theme();
         let border = theme.border;
@@ -2861,7 +2798,6 @@ impl Tty7App {
         let holding = self.switcher.as_ref().is_some_and(|sw| sw.hold.is_some());
         let ws = row.id;
 
-        let live: gpui::Hsla = gpui::rgb(crate::ui::tab_sidebar::LIVE_DOT).into();
         let mut list = v_flex().gap(px(1.)).child(
             h_flex()
                 .items_center()
@@ -2882,14 +2818,11 @@ impl Tty7App {
                 .child(div().flex_shrink_0().child(tab_count(row.tabs.len()))),
         );
 
-        for (nth, i) in hits.iter().enumerate() {
-            let tab = &row.tabs[*i];
+        for (nth, &index) in hits.iter().enumerate() {
+            let tab = &row.tabs[index];
             let picked = nth == right_sel && column == Column::Right;
-            let (id, index) = (tab.id, tab.index);
-            let meta = (tab.named && !tab.path.is_empty()).then(|| tab.path.clone());
-            let running = tab.status == Some(crate::ui::agent_display::AgentStatus::Working);
-            let dot_on = self.working_dot_on;
-
+            let active = row.current && index == self.active;
+            let id = tab.id;
             list = list.child(
                 h_flex()
                     .id(("switcher-tab", index))
@@ -2904,43 +2837,13 @@ impl Tty7App {
                     .when(picked, |r| r.bg(picked_bg))
                     .anchor_scroll(self.switcher_anchor(Column::Right, picked))
                     .hover(move |r| r.bg(if picked { picked_bg } else { hover }))
-                    .child(self.tab_avatar(
-                        ("switcher-avatar", index),
-                        tab.agent,
-                        tab.status,
-                        Some(tab.unread),
-                        TAB_AVATAR,
-                        cx,
-                    ))
+                    .child(tab.render_icon(("switcher-avatar", index), TAB_AVATAR, cx))
                     .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(1.))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(gpui::rems(13. / 16.))
-                                    .when(tab.active, |d| d.font_weight(gpui::FontWeight::MEDIUM))
-                                    .text_color(fg)
-                                    .child(tab.label.clone()),
-                            )
-                            .children(meta.map(|meta| {
-                                div()
-                                    .truncate()
-                                    .text_size(gpui::rems(11.5 / 16.))
-                                    .text_color(muted)
-                                    .child(meta)
-                            })),
+                        tab.render_label(("switcher-label", index), active)
+                            .text_size(gpui::rems(13. / 16.))
+                            .text_color(fg),
                     )
-                    .children(tab.waited.clone().map(|waited| {
-                        div()
-                            .flex_shrink_0()
-                            .text_size(gpui::rems(11. / 16.))
-                            .text_color(muted)
-                            .child(waited)
-                    }))
-                    .when(tab.active, |r| {
+                    .when(active, |r| {
                         r.child(
                             div()
                                 .flex_shrink_0()
@@ -2949,18 +2852,7 @@ impl Tty7App {
                                 .child(t(L10nKey::SwitcherActiveTab)),
                         )
                     })
-                    // A working agent's dot blinks in step with the sidebar's,
-                    // so a column of tabs says which ones are still going.
-                    .when(running, |r| {
-                        r.child(
-                            div()
-                                .flex_shrink_0()
-                                .size(px(RUN_DOT))
-                                .rounded_full()
-                                .bg(live)
-                                .when(!dot_on, |d| d.opacity(0.25)),
-                        )
-                    })
+                    .children(tab.render_ring(cx))
                     .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                         this.switcher_open_tab(ws, id, ev.modifiers().secondary(cx), window, cx)
                     }))
@@ -3030,12 +2922,6 @@ impl Row {
         self.name.to_lowercase().contains(query)
             || self.path.to_lowercase().contains(query)
             || self.tabs.iter().any(|t| t.matches(query))
-    }
-}
-
-impl TabRow {
-    fn matches(&self, query: &str) -> bool {
-        self.label.to_lowercase().contains(query) || self.path.to_lowercase().contains(query)
     }
 }
 
@@ -3306,7 +3192,6 @@ mod tests {
     #[gpui::test]
     fn disconnecting_the_machine_this_window_is_on_does_not_crash(cx: &mut gpui::TestAppContext) {
         use crate::core::session::{RemoteRef, WindowView, WindowViews};
-        use crate::ui::windows::WindowRegistry;
 
         let (app, mut vcx) = crate::ui::app::test_window::harness(cx);
         let target = RemoteTarget::Profile {
@@ -3398,7 +3283,7 @@ mod tests {
     ) {
         use crate::core::session::RemoteTarget;
 
-        let (app, _vcx) = crate::ui::app::test_window::harness(cx);
+        let (app, mut vcx) = crate::ui::app::test_window::harness(cx);
 
         // A profile id that is in no config: the state left behind when the
         // profile a machine was reached through is deleted.
@@ -3415,8 +3300,8 @@ mod tests {
             );
         });
 
-        app.update(cx, |app, cx| {
-            let groups = app.switcher_groups(cx);
+        app.update_in(&mut vcx, |app, window, cx| {
+            let groups = app.switcher_groups(window, cx);
             let group = groups
                 .iter()
                 .find(|g| g.target.as_ref() == Some(&target))
@@ -3461,19 +3346,16 @@ mod tests {
         );
     }
 
-    fn tab(label: &str, path: &str) -> TabRow {
-        TabRow {
-            id: TabId::new_v4(),
-            index: 0,
-            label: label.to_string(),
-            path: path.to_string(),
-            named: false,
-            agent: None,
-            status: None,
-            unread: 0,
-            waited: None,
-            active: false,
-        }
+    fn tab(title: &str) -> TabRow {
+        TabRow::new(
+            &tty7_client::v1::Tab {
+                id: Some(TabId::new_v4().to_string()),
+                ..Default::default()
+            },
+            Some(title.to_string()),
+            None,
+            None,
+        )
     }
 
     fn row(name: &str, tabs: Vec<TabRow>) -> Row {
@@ -3526,23 +3408,20 @@ mod tests {
 
     #[test]
     fn a_workspace_stays_in_the_list_when_only_one_of_its_tabs_matches() {
-        let ws = row(
-            "notes",
-            vec![tab("zsh", "~/notes"), tab("claude", "~/notes")],
-        );
+        let ws = row("notes", vec![tab("zsh"), tab("claude")]);
         assert!(ws.matches("claude"));
         assert!(!ws.matches("codex"));
     }
 
     #[test]
     fn searching_a_tab_name_narrows_the_tab_column_to_the_hits() {
-        let ws = row("notes", vec![tab("zsh", "~/a"), tab("claude", "~/b")]);
+        let ws = row("notes", vec![tab("zsh"), tab("claude")]);
         assert_eq!(visible_tabs(&ws, "claude"), vec![1]);
     }
 
     #[test]
     fn searching_the_workspace_name_keeps_all_of_its_tabs() {
-        let ws = row("notes", vec![tab("zsh", "~/a"), tab("claude", "~/b")]);
+        let ws = row("notes", vec![tab("zsh"), tab("claude")]);
         assert_eq!(visible_tabs(&ws, "notes"), vec![0, 1]);
     }
 
@@ -3550,7 +3429,7 @@ mod tests {
     fn a_workspace_shown_only_because_its_host_matched_keeps_all_its_tabs() {
         // Nothing about the workspace or its tabs matched — the group header
         // did. An empty column here would read as "this workspace is empty".
-        let ws = row("notes", vec![tab("zsh", "~/a")]);
+        let ws = row("notes", vec![tab("zsh")]);
         assert_eq!(visible_tabs(&ws, "dev-box"), vec![0]);
     }
 
@@ -3583,10 +3462,7 @@ mod tests {
 
     #[test]
     fn a_workspace_named_by_the_query_outranks_one_matched_by_its_tabs() {
-        // This window's workspace has its tabs under `/tmp/t7qa`, so "qa"
-        // lists it — but the workspace called qa is what was asked for, and
-        // Enter takes the top row.
-        let mut here = aged(row("keen-crane", vec![tab("zsh", "/tmp/t7qa/fixture")]), 50);
+        let mut here = aged(row("keen-crane", vec![tab("qa fixtures")]), 50);
         here.current = true;
         let groups = vec![group(vec![here, aged(row("qa", vec![]), 10)])];
         let first = flatten(&groups, "qa")[0];
@@ -3688,7 +3564,7 @@ mod gpui_tests {
 
         use crate::core::session::{RemoteRef, RemoteTarget, WindowView, WorkspaceId};
 
-        let (app, vcx) = crate::ui::app::test_window::harness(cx);
+        let (app, mut vcx) = crate::ui::app::test_window::harness(cx);
         let handle = vcx.window_handle();
         let weak = app.downgrade();
 
@@ -3735,9 +3611,9 @@ mod gpui_tests {
             crate::ui::windows::delete_workspace(cx, doomed);
         });
 
-        app.update(cx, |app, cx| {
+        app.update_in(&mut vcx, |app, window, cx| {
             let listed: Vec<WorkspaceId> = app
-                .switcher_groups(cx)
+                .switcher_groups(window, cx)
                 .iter()
                 .flat_map(|g| g.rows.iter().filter_map(|r| r.remote_id))
                 .collect();

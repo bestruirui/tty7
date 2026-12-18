@@ -2,7 +2,6 @@
 // round caps and joins. Agent marks share their index and SVGs with the desktop.
 
 import iconIndex from "../../../assets/icons/agents/index.json";
-import type { AgentKind } from "./proto/model";
 
 const stroke = (body: string, width = 1.8) =>
   `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
@@ -50,19 +49,16 @@ export const icon = {
   ),
   history: stroke(`<path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3L4.5 9"/><path d="M4.5 4.5V9H9"/><path d="M12 8v4.2l2.8 1.8"/>`),
   alert: stroke(`<path d="M12 4 2.8 19.5h18.4Z"/><path d="M12 10v4M12 17h.01"/>`),
-  bot: stroke(
-    `<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2M20 14h2M15 13v2M9 13v2"/>`,
-  ),
 };
 
-const iconFiles: Partial<Record<AgentKind, string>> = iconIndex;
+const iconFiles: Record<string, string> = iconIndex;
 const marks = import.meta.glob<string>("../../../assets/icons/agents/*.svg", {
   query: "?raw",
   import: "default",
   eager: true,
 });
 
-export function agentSvg(kind: AgentKind | undefined): string {
-  const file = kind && iconFiles[kind];
-  return (file && marks[`../../../assets/icons/agents/${file}`]) ?? icon.bot;
+export function programSvg(app: string | undefined): string {
+  const file = app ? iconFiles[app] : undefined;
+  return (file && marks[`../../../assets/icons/agents/${file}`]) ?? icon.terminal;
 }

@@ -99,8 +99,8 @@ fn leaf_item(item: &SpecItem) -> Box<dyn IsMenuItem> {
     let SpecItem::Item { id, label, avatar } = item else {
         return Box::new(PredefinedMenuItem::separator());
     };
-    if let Some((agent, status)) = avatar {
-        let rendered = icon::agent_avatar(*agent, *status).map(|pm| {
+    if let Some(app) = avatar {
+        let rendered = icon::program_avatar(app).map(|pm| {
             let img = icon::to_rgba(&pm);
             tray_icon::menu::Icon::from_rgba(img.data, img.width, img.height)
         });

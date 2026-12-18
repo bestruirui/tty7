@@ -1,6 +1,6 @@
-pub mod agent_launch;
 pub mod app;
 pub mod assets;
+pub mod command;
 pub mod dialog;
 pub mod forwards;
 pub mod hints;
@@ -140,5 +140,4 @@ mod tests {
 
 pub mod tab_view;
 
-pub mod agent_display;
 pub mod groups;

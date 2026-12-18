@@ -319,7 +319,6 @@ impl Tty7App {
         if self.shells_host != host_id {
             self.server_config = None;
             self.shells.clear();
-            self.installed_agents.clear();
         }
         self.shells_host = host_id;
         let Some(host) = crate::ui::host_registry::HostRegistry::lookup(cx, host_id) else {
@@ -340,11 +339,7 @@ impl Tty7App {
                     return;
                 }
                 match out {
-                    Ok(Ok((agents, shells))) => {
-                        app.installed_agents = agents
-                            .into_iter()
-                            .map(|agent| agent.try_into().unwrap())
-                            .collect();
+                    Ok(Ok(shells)) => {
                         app.shells = shells;
                         if app.settings.is_some() {
                             app.refresh_settings_controls(L10nKey::SettingsProgram, window, cx);

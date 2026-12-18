@@ -208,7 +208,7 @@ pub fn server_executable() -> anyhow::Result<PathBuf> {
 
 #[cfg(target_os = "linux")]
 // An AppImage mount can disappear with its GUI. Keep the server and its
-// relative library paths available for surviving sessions and their hooks.
+// relative library paths available for surviving terminal sessions.
 fn appimage_server(server: &Path) -> anyhow::Result<PathBuf> {
     if !server.is_file() {
         anyhow::bail!(

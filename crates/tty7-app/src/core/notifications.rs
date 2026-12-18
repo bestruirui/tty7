@@ -1,6 +1,6 @@
 use crate::core::server::HostId;
 use tty7_client::notifications::Templates;
-use tty7_client::v1::{AgentKind, PaneNotification};
+use tty7_client::v1::PaneNotification;
 use uuid::Uuid;
 
 #[cfg(target_os = "windows")]
@@ -77,16 +77,19 @@ fn write_string(subkey: &str, name: Option<&str>, value: &std::ffi::OsStr) -> st
     }
 }
 
-fn icon_path(agent: Option<AgentKind>) -> Option<std::path::PathBuf> {
-    use crate::ui::agent_display::{AgentDisplay, rasterize_agent_svg};
-    let agent = agent.filter(|kind| kind.icon_path() != "icons/bot.svg");
+fn icon_path(app: Option<&str>) -> Option<std::path::PathBuf> {
+    use crate::ui::assets::{program_icon_path, rasterize_program_svg};
     let dir = tty7_common::paths::config_path("notification-icons")?;
-    let name = agent.map_or("tty7", |kind| kind.slug());
+    let icon = app.map(program_icon_path);
+    let name = match icon.as_ref() {
+        Some(path) => std::path::Path::new(path.as_ref()).file_stem()?.to_str()?,
+        None => "tty7",
+    };
     let path = dir.join(format!("{name}.png"));
     if !path.is_file() {
         std::fs::create_dir_all(&dir).ok()?;
-        if let Some(kind) = agent {
-            let icon = rasterize_agent_svg(kind, 128, 0x787880)?;
+        if let Some(icon_path) = icon {
+            let icon = rasterize_program_svg(&icon_path, 128, 0x787880)?;
             std::fs::write(&path, icon.encode_png().ok()?).ok()?;
         } else {
             std::fs::write(&path, include_bytes!("../../../../assets/logo@256.png")).ok()?;
@@ -102,14 +105,10 @@ pub(crate) fn deliver(host: HostId, event: PaneNotification, cx: &mut gpui::App)
     use tty7_client::v1::pane_notification::Content;
 
     let cfg = cx.global::<Config>();
-    let mode = if event.agent.is_some()
-        || matches!(
-            &event.content,
-            Some(Content::AgentWaiting(_) | Content::AgentFinished(_))
-        ) {
-        cfg.notify_on_agent
-    } else {
-        cfg.notify_on_command_finish
+    let mode = match &event.content {
+        Some(Content::Command(_)) => cfg.notify_on_command_finish,
+        Some(Content::Program(_) | Content::Terminal(_)) => cfg.notify_on_program,
+        None => return,
     };
     let Ok(pane_id) = event.pane_id.parse::<Uuid>() else {
         return;
@@ -122,16 +121,16 @@ pub(crate) fn deliver(host: HostId, event: PaneNotification, cx: &mut gpui::App)
     }
 
     let templates = Templates {
-        waiting: t(L10nKey::NotifyAgentWaiting),
-        turn_finished: t(L10nKey::NotifyTurnFinished),
-        agent_finished: t(L10nKey::NotifyAgentFinished),
+        waiting: t(L10nKey::NotifyProgramWaiting),
+        task_finished: t(L10nKey::NotifyTaskFinished),
+        program_finished: t(L10nKey::NotifyProgramFinished),
         command_finished: t(L10nKey::NotifyCommandFinished),
         named_command_finished: t(L10nKey::NotifyCommandFinishedWithCommand),
     };
     let Some(note) = templates.render(event) else {
         return;
     };
-    let icon = icon_path(note.agent).or_else(|| icon_path(None));
+    let icon = icon_path(note.app.as_deref());
     let summary = note.title;
     let body = note.body;
 

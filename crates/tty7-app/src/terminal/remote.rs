@@ -134,7 +134,6 @@ pub struct RemoteTerminal {
     closed: Arc<AtomicBool>,
     child_exited: Arc<AtomicBool>,
     notifier: smol::channel::Sender<Event>,
-    initial_agent: Mutex<bool>,
     pub(super) reattached: bool,
     pub(super) generation: Arc<std::sync::atomic::AtomicU64>,
     history_pending: Arc<AtomicBool>,
@@ -173,7 +172,6 @@ impl RemoteTerminal {
                 closed: Default::default(),
                 child_exited: Default::default(),
                 notifier,
-                initial_agent: Mutex::new(false),
                 reattached: false,
                 generation: Default::default(),
                 history_pending: Default::default(),
@@ -390,7 +388,6 @@ impl RemoteTerminal {
             closed,
             child_exited,
             notifier,
-            initial_agent: Mutex::new(true),
             reattached,
             generation,
             history_pending,
@@ -476,33 +473,11 @@ impl RemoteTerminal {
     pub fn display_cwd(&self) -> Option<String> {
         self.pane.lock().unwrap().display_cwd.clone()
     }
-    pub fn foreground_agent(&self) -> Option<rpc::AgentKind> {
-        self.pane
-            .lock()
-            .unwrap()
-            .agent
-            .as_ref()
-            .and_then(|agent| agent.kind)
-            .map(|kind| kind.try_into().unwrap())
-    }
-    pub fn agent_session(&self) -> Option<rpc::AgentState> {
-        self.pane.lock().unwrap().agent.clone()
-    }
-    pub fn take_replayed_agent_status(&self) -> Option<Option<rpc::AgentStatus>> {
-        if std::mem::replace(&mut *self.initial_agent.lock().unwrap(), false) {
-            Some(
-                self.agent_session()
-                    .map(|agent| agent.status.unwrap().try_into().unwrap()),
-            )
-        } else {
-            None
-        }
+    pub fn status(&self) -> Option<rpc::PaneStatus> {
+        self.pane.lock().unwrap().status.clone()
     }
     pub fn at_prompt(&self) -> bool {
         self.prompt.lock().unwrap().at_prompt
-    }
-    pub fn busy(&self) -> Option<bool> {
-        self.pane.lock().unwrap().busy
     }
     pub fn pop_clipboard_write(&self) -> Option<rpc::ClipboardWrite> {
         self.clipboard.lock().unwrap().pop_front()

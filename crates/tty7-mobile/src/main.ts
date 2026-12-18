@@ -11,10 +11,10 @@ import { impactFeedback, selectionFeedback } from "@tauri-apps/plugin-haptics";
 
 import * as api from "./api";
 import { TerminalMode } from "./proto/service";
-import { AgentKind, AgentStatus, CursorShape, LinkPath, type TerminalSettings } from "./proto/model";
+import { CursorShape, LinkPath, ProgramState, type PaneRing, type TerminalSettings } from "./proto/model";
 import { onAction } from "@tauri-apps/plugin-notification";
 import type {
-  AgentState as AgentView,
+  ProgramStatus,
   Host,
   LinkInfo,
   Pane as PaneView,
@@ -22,7 +22,7 @@ import type {
   State as Tree,
   Workspace as WorkspaceView,
 } from "./api";
-import { agentSvg, icon } from "./icons";
+import { programSvg, icon } from "./icons";
 import logoUrl from "./assets/logo.svg?url";
 
 const app = document.getElementById("app")!;
@@ -1489,12 +1489,9 @@ function skeleton() {
   return h("div", { class: "group" }, h("div", { class: "card" }, row(), row(), row()));
 }
 
-const STATUS_WORD: Partial<Record<AgentStatus, string>> = {
-  [AgentStatus.AGENT_STATUS_WORKING]: "Working",
-  [AgentStatus.AGENT_STATUS_WAITING]: "Needs input",
-  [AgentStatus.AGENT_STATUS_DONE]: "Done",
-  [AgentStatus.AGENT_STATUS_IDLE]: "Idle",
-};
+function rootProgram(pane: PaneView) {
+  return pane.status?.programs?.find((program) => program.id === "");
+}
 
 function tabPanes(tree: Tree, tab: TabView): PaneView[] {
   const ids = layoutPanes(tab.layout!);
@@ -1519,16 +1516,11 @@ function paneTitle(tree: Tree, tab: TabView, pane: PaneView) {
   return { title, namedByPath, name: namedByPath ? baseName(title) : title };
 }
 
-function statusClass(status: AgentStatus | undefined): string {
-  return status?.replace("AGENT_STATUS_", "").toLowerCase() ?? "";
-}
-
 /** A cell of a terminal: its row in the whole buffer, scrollback included, and its column. */
 type Cell = { row: number; col: number };
 
-/** Agents on a machine that are waiting for a reply. */
 function waitingCount(tree: Tree) {
-  return tree.panes.filter((pane) => pane.agent?.status === AgentStatus.AGENT_STATUS_WAITING).length;
+  return tree.panes.filter((pane) => rootProgram(pane)?.state === ProgramState.PROGRAM_STATE_WAITING).length;
 }
 
 function renderTree(
@@ -1580,8 +1572,7 @@ function renderTree(
           "button",
           { class: sp === on ? "ws-chip on" : "ws-chip", onclick: () => pick(sp.key) },
           h("span", { class: "ws-chip-name" }, sp.label),
-          // An agent waiting or at work in a workspace not on screen.
-          sp !== on && urgentDot(tree, workspaceTabs(tree, sp.ws)),
+          sp !== on && statusRing(workspaceTabs(tree, sp.ws).flatMap((tab) => tabPanes(tree, tab))),
           h("span", { class: "ws-chip-count" }, String(sp.count)),
         ),
       ),
@@ -1625,17 +1616,20 @@ function workspaceGroup(host: Host, tree: Tree, ws: WorkspaceView, headed = true
   );
 }
 
-/** The most pressing state among some tabs' agents: what a folded group's
- * header shows, so one waiting on you is not hidden by the fold. */
-function mostUrgent(tree: Tree, tabs: TabView[]): AgentStatus | null {
-  const order = [AgentStatus.AGENT_STATUS_WAITING, AgentStatus.AGENT_STATUS_WORKING];
-  const states = new Set(tabs.flatMap((tab) => tabPanes(tree, tab).map((pane) => pane.agent?.status)));
-  return order.find((s) => states.has(s)) ?? null;
-}
-
-function urgentDot(tree: Tree, tabs: TabView[]) {
-  const urgent = mostUrgent(tree, tabs);
-  return urgent && h("span", { class: `status-dot ${statusClass(urgent)}` });
+function statusRing(panes: PaneView[]) {
+  let ring: PaneRing | undefined;
+  let unread = 0;
+  for (const { status } of panes) {
+    unread += status?.unreadCount ?? 0;
+    if (ring?.percent === undefined && status?.ring) ring = status.ring;
+  }
+  if (!ring && !unread) return null;
+  const el = h("span", { class: "status-ring" }, unread > 99 ? "99+" : unread ? String(unread) : "");
+  if (ring) {
+    if (ring.percent === undefined) el.classList.add("spinning");
+    else el.style.setProperty("--progress", `${ring.percent}%`);
+  }
+  return el;
 }
 
 /** One sidebar group: a header that folds it, over its rows. It starts folded
@@ -1657,7 +1651,7 @@ function tabGroup(
     { class: "tgroup-head" },
     ico("chevron", "icon tgroup-chevron"),
     h("span", { class: "tgroup-name" }, group.name),
-    urgentDot(trees.get(host.id)!, tabs),
+    statusRing(tabs.flatMap((tab) => tabPanes(trees.get(host.id)!, tab))),
     h("span", { class: "tgroup-count" }, String(tabs.length)),
   );
   const section = h("div", { class: "tgroup" }, head, card);
@@ -1679,11 +1673,7 @@ function tabGroup(
 }
 
 /** The agents a new tab can start in, and the command that starts each. */
-const STARTERS = [
-  { kind: AgentKind.AGENT_KIND_CLAUDE, command: "claude" },
-  { kind: AgentKind.AGENT_KIND_CODEX, command: "codex" },
-  { kind: null, command: null },
-] as const;
+const STARTERS = ["claude", "codex", null] as const;
 
 function remembered(key: string) {
   try {
@@ -1726,7 +1716,7 @@ async function openNewTab(host: Host, workspace: string, cwd: string | null, tit
  * live. */
 function newTabSheet(host: Host, tree: Tree, failed: (message: string) => void, picked: string | null) {
   const targets = tree.workspaces;
-  let starter = Math.max(0, STARTERS.findIndex((s) => (s.command ?? "shell") === remembered("newtab.agent")));
+  let starter = Math.max(0, STARTERS.findIndex((command) => (command ?? "shell") === remembered("newtab.agent")));
   // The workspace on screen, unless it cannot take a new tab.
   let target = Math.max(0, targets.findIndex((ws) => ws.id === picked));
 
@@ -1759,11 +1749,11 @@ function newTabSheet(host: Host, tree: Tree, failed: (message: string) => void, 
 
   const draw = () => {
     agents.replaceChildren(
-      ...STARTERS.map((s, i) =>
+      ...STARTERS.map((command, i) =>
         h(
           "button",
           { class: i === starter ? "agent-choice on" : "agent-choice", onclick: () => ((starter = i), draw()) },
-          avatar(s.kind ? { kind: s.kind } : null),
+          avatar(command ?? undefined),
         ),
       ),
     );
@@ -1809,14 +1799,14 @@ function newTabSheet(host: Host, tree: Tree, failed: (message: string) => void, 
   );
   open.onclick = async () => {
     const ws = targets[target];
-    const s = STARTERS[starter];
-    remember("newtab.agent", s.command ?? "shell");
+    const command = STARTERS[starter];
+    remember("newtab.agent", command ?? "shell");
     open.disabled = true;
     error.textContent = "";
     const cwd = foldersOf(ws)[folder]?.[0] ?? "~";
     try {
       const source = workspaceTabs(tree, ws).find((tab) => tabPanes(tree, tab).some((pane) => pane.cwd === cwd));
-      await openNewTab(host, ws.id!, cwd, baseName(cwd), source, s.command ?? undefined);
+      await openNewTab(host, ws.id!, cwd, baseName(cwd), source, command ?? undefined);
       remove();
     } catch (e) {
       error.textContent = sentence(errorText(e));
@@ -1950,10 +1940,6 @@ function workspaceName(name: string | undefined) {
   return name && name !== "-" ? name : "Untitled workspace";
 }
 
-/** A pane's row: its tab's name first, as on the desktop, then what the pane
- * is doing — its agent's state, or where its shell is. */
-/** A tab to close: where it is, what it is called, and whether an agent in
- * it is at work, which closing would stop. */
 interface TabRef {
   workspace: string;
   id: string;
@@ -1964,8 +1950,9 @@ interface TabRef {
 }
 
 function tabRef(tree: Tree, ws: WorkspaceView, tab: TabView, name: string): TabRef {
-  const busy = tabPanes(tree, tab).some((p) => p.agent && (p.agent.status === AgentStatus.AGENT_STATUS_WORKING || p.agent.status === AgentStatus.AGENT_STATUS_WAITING));
-  return { workspace: ws.id!, id: tab.id!, name, busy, split: tabPanes(tree, tab).length > 1 };
+  const panes = tabPanes(tree, tab);
+  const busy = panes.some((pane) => pane.status?.running);
+  return { workspace: ws.id!, id: tab.id!, name, busy, split: panes.length > 1 };
 }
 
 /** Closes one pane of a split tab on the machine, asking first: whatever runs
@@ -1987,14 +1974,14 @@ async function closePane(host: Host, pane: PaneView, title: string, failed: (mes
   }
 }
 
-/** Closes a tab, asking first when an agent in it is at work. False when it
+/** Closes a tab, asking first when a program is running. False when it
  * was not closed: declined, or refused, which `failed` is told. */
 async function closeTab(host: Host, tab: TabRef, failed: (message: string) => void) {
   if (
     tab.busy &&
     !(await confirmSheet(
       `Close ${tab.name}?`,
-      "Its agent is still at work and stops with it.",
+      "Closing this tab will stop the running program.",
       "Close tab",
     ))
   )
@@ -2110,32 +2097,26 @@ function swipeable(row: HTMLElement, tabId: string, label: string, run: () => Pr
 function paneRow(host: Host, ws: WorkspaceView, tab: TabView, pane: PaneView) {
   const tree = trees.get(host.id)!;
   const { title, namedByPath, name } = paneTitle(tree, tab, pane);
-  const agent = pane.agent;
-  const sub: Child[] = [];
-  // A pane that is not running has no agent at work, whatever it last said.
-  if (agent && agent.status !== AgentStatus.AGENT_STATUS_IDLE && true)
-    sub.push(h("span", { class: `status-word ${statusClass(agent.status)}` }, STATUS_WORD[agent.status!]));
   // What tells a split's panes apart is what runs in them.
   const pathTitle = (t: string) => t === title || t === pane.cwd || /^[~/]/.test(t);
   const split = tabPanes(tree, tab).length > 1 && !pathTitle(pane.terminalTitle ?? "") ? pane.terminalTitle : null;
   // Where it is, said the same way on every row, however the tab is named.
   const dir = shortPath(pane.displayCwd ?? (namedByPath ? title : null));
-  const detail = [split, agent?.message ?? dir].filter(Boolean).join(" · ");
-  if (detail) sub.push(sub.length ? ` · ${detail}` : detail);
+  const detail = [split, dir].filter(Boolean).join(" · ");
   const row = h(
     "button",
     {
       class: "row",
       onclick: () => terminalScreen(host, pane, name, tabRef(trees.get(host.id)!, ws, tab, name)),
     },
-    avatar(agent),
+    avatar(rootProgram(pane)?.app),
     h(
       "span",
       { class: "row-text" },
       h("span", { class: "row-title" }, name),
-      sub.length > 0 && h("span", { class: "row-sub" }, ...sub),
+      detail && h("span", { class: "row-sub" }, detail),
     ),
-    agent && agent.status !== AgentStatus.AGENT_STATUS_IDLE && agent.status !== AgentStatus.AGENT_STATUS_DONE && h("span", { class: `status-dot ${statusClass(agent.status)}` }),
+    statusRing([pane]),
     ico("chevron", "icon row-chevron"),
   );
   rowActions(row, () => {
@@ -2272,23 +2253,11 @@ function closeFailed(name: string, message: string) {
   openSheet(`Couldn't close ${name}`, h("div", { class: "sheet-body" }, h("p", { class: "sheet-text" }, message)));
 }
 
-function avatar(agent: AgentView | null | undefined) {
-  const el = h("span", { class: "avatar" });
-  if (agent) {
-    const svg = agentSvg(agent.kind);
-    if (svg.includes("currentColor")) {
-      el.innerHTML = svg;
-    } else {
-      el.append(
-        h("img", {
-          src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`,
-        }),
-      );
-    }
-  } else {
-    el.classList.add("terminal");
-    el.innerHTML = icon.terminal;
-  }
+function avatar(app: string | undefined) {
+  const svg = programSvg(app);
+  const el = h("span", { class: svg === icon.terminal ? "avatar terminal" : "avatar" });
+  if (svg.includes("currentColor")) el.innerHTML = svg;
+  else el.append(h("img", { src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}` }));
   return el;
 }
 
@@ -2586,13 +2555,12 @@ function terminalScreen(
                 run: async () => {
                   // Asked here whatever runs in it: this is the screen it is
                   // closed from, not a list it can be seen to leave.
-                  const busy = tab.busy || agentWaiting || paneAgentWorking;
                   if (
-                    !busy &&
+                    !tab.busy &&
                     !(await confirmSheet(`Close ${tab.name}?`, "You can reopen it from tty7 on your computer.", "Close tab"))
                   )
                     return;
-                  if (await closeTab(host, { ...tab, busy }, (message) => showBanner(message)))
+                  if (await closeTab(host, tab, (message) => showBanner(message)))
                     hostScreen(host);
                 },
               },
@@ -2677,16 +2645,13 @@ function terminalScreen(
       value: drafts.get(draftKey) ?? "",
       enterKeyHint: "send",
     });
-    // Prose for an agent, so the keyboard helps as it does in a chat:
-    // capitals, corrections. A command for a shell, where it only gets in
-    // the way: `ls` must not become `Ls`.
-    const writeFor = (agent: AgentView | null | undefined) => {
-      field.placeholder = agent ? "Send a message…" : "Type a command…";
-      field.autocapitalize = agent ? "sentences" : "off";
-      field.spellcheck = !!agent;
-      field.setAttribute("autocorrect", agent ? "on" : "off");
+    const writeFor = (program: ProgramStatus | undefined) => {
+      field.placeholder = program ? "Send a message…" : "Type a command…";
+      field.autocapitalize = program ? "sentences" : "off";
+      field.spellcheck = !!program;
+      field.setAttribute("autocorrect", program ? "on" : "off");
     };
-    writeFor(pane.agent);
+    writeFor(rootProgram(pane));
     const sendKey = h("button", { class: "round send" }, ico("send"));
     // Typing straight into the terminal, key by key, for what a message box
     // cannot do: a full-screen program, a password prompt.
@@ -2734,8 +2699,7 @@ function terminalScreen(
     // An agent's numbered choices — a permission to grant, a question — as
     // buttons over the key row while it waits for an answer.
     const answers = h("div", { class: "answers", hidden: true });
-    let agentWaiting = pane.agent?.status === AgentStatus.AGENT_STATUS_WAITING;
-    let paneAgentWorking = pane.agent?.status === AgentStatus.AGENT_STATUS_WORKING;
+    let waitingForInput = rootProgram(pane)?.state === ProgramState.PROGRAM_STATE_WAITING;
     // The plain textarea receives committed text from the phone input method.
     // Nothing is sent mid-composition.
     const typing = h("textarea", {
@@ -2793,6 +2757,12 @@ function terminalScreen(
     let ended = false;
     let ownsSize = false;
     let ctrlKey: HTMLButtonElement | null = null;
+    const reportPaneFocus = () => {
+      if (handle !== null) void api.paneInput(handle, {
+        focus: alive && document.visibilityState === "visible",
+      });
+    };
+    document.addEventListener("visibilitychange", reportPaneFocus);
 
     // Typing that does not get through is said, never dropped quietly: the
     // pane goes offline with a way back, rather than looking live.
@@ -3131,11 +3101,9 @@ function terminalScreen(
     };
     typing.addEventListener("focus", () => {
       keyboard.classList.add("on");
-      if (handle !== null) void api.paneInput(handle, { focus: true });
     });
     typing.addEventListener("blur", () => {
       keyboard.classList.remove("on");
-      if (handle !== null) void api.paneInput(handle, { focus: false });
       typing.value = "";
       typed = "";
     });
@@ -3720,7 +3688,7 @@ function terminalScreen(
           }
         }
       }
-      if (agentWaiting && !found.length) {
+      if (waitingForInput && !found.length) {
         // The whole screen: the terminal here can be taller than the pane,
         // with the agent's menu well above its bottom rows.
         const buf = term.scrollbar();
@@ -3865,6 +3833,7 @@ function terminalScreen(
             } else if (event.error) offline(event.error.message ?? "Terminal error", false);
           },
         );
+        reportPaneFocus();
         runSoon();
       } catch (e) {
         if (current()) offline(errorText(e));
@@ -3896,13 +3865,10 @@ function terminalScreen(
     };
     window.addEventListener("online", online);
 
-    // The machine's other agents, heard while this pane is open: one that
-    // stops for an answer or finishes its turn says so over the pane, with
-    // a way there. Only changes count; what was already so when the pane
-    // opened is old news.
+    // Show new requests and completions in other panes after the initial snapshot.
     const peek = h("div", { class: "peek-slot" });
     view.querySelector(".term-wrap")?.append(peek);
-    let others = new Map<string, AgentStatus>();
+    let others = new Map<string, ProgramState>();
     let heard = false;
     let peekTimer: number | undefined;
     // The pane the card on screen is about, so it goes once that is settled.
@@ -3913,8 +3879,7 @@ function terminalScreen(
       peekKey = null;
       peek.replaceChildren();
     };
-    const showPeek = (key: string, ws: WorkspaceView, tab: TabView, other: PaneView) => {
-      const agent = other.agent!;
+    const showPeek = (key: string, ws: WorkspaceView, tab: TabView, other: PaneView, program: ProgramStatus) => {
       const name = tabName(trees.get(host.id)!, tab);
       const close = h("button", { class: "peek-close" }, ico("close"));
       close.onpointerdown = (e) => e.preventDefault();
@@ -3930,15 +3895,15 @@ function terminalScreen(
       const card = h(
         "div",
         {
-          class: `peek ${statusClass(agent.status)}`,
+          class: "peek",
           onclick: () => terminalScreen(host, other, name, tabRef(trees.get(host.id)!, ws, tab, name)),
         },
-        avatar(agent),
+        avatar(program.app),
         h(
           "span",
           { class: "peek-text" },
-          h("span", { class: "peek-title" }, `${name || "Terminal"} ${agent.status === AgentStatus.AGENT_STATUS_WAITING ? "needs input" : "is done"}`),
-          agent.message && h("span", { class: "peek-sub" }, agent.message),
+          h("span", { class: "peek-title" }, `${name || "Terminal"} ${program.state === ProgramState.PROGRAM_STATE_WAITING ? "needs input" : "is done"}`),
+          program.message && h("span", { class: "peek-sub" }, program.message),
         ),
         close,
       );
@@ -3948,9 +3913,8 @@ function terminalScreen(
       clearTimeout(peekTimer);
       // One waiting stays until it is answered or put away; one that is
       // done is news for a moment.
-      if (agent.status !== AgentStatus.AGENT_STATUS_WAITING) peekTimer = window.setTimeout(dropPeek, 15_000);
+      if (program.state !== ProgramState.PROGRAM_STATE_WAITING) peekTimer = window.setTimeout(dropPeek, 15_000);
     };
-    // While another agent waits, the way back carries a dot, card or no card.
     const backButton = view.querySelector<HTMLElement>(".term-back");
     let peeking: Promise<number> | null = null;
     let peerGeneration = 0;
@@ -3973,30 +3937,32 @@ function terminalScreen(
         if (own) {
           const currentTab = tree.tabs.find((item) => item.id === tab?.id);
           if (tab && currentTab) {
+            tab.busy = tabPanes(tree, currentTab).some((pane) => pane.status?.running);
             const { name } = paneTitle(tree, currentTab, own);
             if (name !== tab.name) {
               tab.name = name;
               navTitle.textContent = name;
             }
           }
-          agentWaiting = own.agent?.status === AgentStatus.AGENT_STATUS_WAITING;
-          paneAgentWorking = own.agent?.status === AgentStatus.AGENT_STATUS_WORKING;
-          writeFor(own.agent); readChoices();
+          const program = rootProgram(own);
+          waitingForInput = program?.state === ProgramState.PROGRAM_STATE_WAITING;
+          writeFor(program);
+          readChoices();
           paneCwd = own.cwd ?? null; cwd.textContent = shortPath(own.displayCwd);
         }
-        const now = new Map<string, AgentStatus>();
+        const now = new Map<string, ProgramState>();
         for (const ws of tree.workspaces)
           for (const tab of workspaceTabs(tree, ws))
             for (const other of tabPanes(tree, tab)) {
-              if (!other.agent?.status) continue;
+              const program = rootProgram(other);
+              if (!program?.state) continue;
               const key = other.id!;
-              now.set(key, other.agent.status);
-              const was = others.get(key);
-              const news = other.agent.status === AgentStatus.AGENT_STATUS_WAITING || other.agent.status === AgentStatus.AGENT_STATUS_DONE;
-              if (heard && key !== ownKey && news && was !== other.agent.status) showPeek(key, ws, tab, other);
+              now.set(key, program.state);
+              const news = program.state === ProgramState.PROGRAM_STATE_WAITING || program.state === ProgramState.PROGRAM_STATE_DONE;
+              if (heard && key !== ownKey && news && others.get(key) !== program.state) showPeek(key, ws, tab, other, program);
             }
-        if (peekKey && now.get(peekKey) === AgentStatus.AGENT_STATUS_WORKING) dropPeek();
-        backButton?.classList.toggle("attention", [...now].some(([key, status]) => key !== ownKey && status === AgentStatus.AGENT_STATUS_WAITING));
+        if (peekKey && now.get(peekKey) === ProgramState.PROGRAM_STATE_WORKING) dropPeek();
+        backButton?.classList.toggle("attention", [...now].some(([key, status]) => key !== ownKey && status === ProgramState.PROGRAM_STATE_WAITING));
         others = now;
         heard = true;
       });
@@ -4023,6 +3989,7 @@ function terminalScreen(
       if (peeking) void peeking.then(api.unwatch).catch(() => {});
       peeking = null;
       window.removeEventListener("online", online);
+      document.removeEventListener("visibilitychange", reportPaneFocus);
       window.removeEventListener("resize", fit);
       window.removeEventListener("resize", regridSoon);
       window.removeEventListener("viewport", viewport);

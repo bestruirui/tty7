@@ -106,7 +106,7 @@ impl Server {
         std::fs::write(
             config.join("server.json"),
             serde_json::to_vec(&serde_json::json!({
-                "restoreSession": true, "restoreAgentSessions": false,
+                "restoreSession": true,
                 "workingDirectory": {"strategy": "WORKING_DIRECTORY_STRATEGY_INHERIT"},
                 "shell": {"program": if cfg!(windows) { "powershell.exe" } else { "/bin/bash" }}
             }))

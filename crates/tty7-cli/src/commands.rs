@@ -330,19 +330,8 @@ pub async fn execute(cli: Cli, context: &Context) -> Result<Outcome> {
         Command::Wait(args) => {
             let id = address::pane(args.target.as_deref(), context)?;
             let mut subscription = tty7_client::events::Subscription::open(&mut client).await?;
-            let baseline = subscription
-                .state
-                .panes
-                .iter()
-                .find(|pane| pane.id.as_ref() == Some(&id))
-                .and_then(|pane| pane.agent.as_ref())
-                .and_then(|agent| agent.status);
-            let mut saw_busy = subscription
-                .state
-                .panes
-                .iter()
-                .find(|pane| pane.id.as_ref() == Some(&id))
-                .is_some_and(|pane| pane.busy == Some(true));
+            let mut baseline = None;
+            let mut saw_busy = false;
             let mut changed = !args.changed;
             let started = std::time::Instant::now();
             loop {
@@ -351,19 +340,21 @@ pub async fn execute(cli: Cli, context: &Context) -> Result<Outcome> {
                     .panes
                     .iter()
                     .find(|pane| pane.id.as_ref() == Some(&id));
-                let status = pane
-                    .and_then(|pane| pane.agent.as_ref())
-                    .and_then(|agent| agent.status);
-                changed |= status != baseline;
-                saw_busy |= pane.is_some_and(|pane| pane.busy == Some(true));
+                let status = pane.and_then(|pane| pane.status.as_ref());
+                let running = status.and_then(|status| status.running);
+                let program = status
+                    .and_then(|status| status.programs.iter().find(|program| program.id.is_empty()))
+                    .map(ProgramStatus::state);
+                changed |= program != *baseline.get_or_insert(program);
+                saw_busy |= running == Some(true);
                 let state = if pane.is_none() {
                     WaitState::Exit
                 } else {
-                    match status.and_then(|status| AgentStatus::try_from(status).ok()) {
-                        Some(AgentStatus::Idle) => WaitState::Idle,
-                        Some(AgentStatus::Working) => WaitState::Working,
-                        Some(AgentStatus::Waiting) => WaitState::Waiting,
-                        Some(AgentStatus::Done) => WaitState::Done,
+                    match program {
+                        Some(ProgramState::Idle) => WaitState::Idle,
+                        Some(ProgramState::Working) => WaitState::Working,
+                        Some(ProgramState::Waiting) => WaitState::Waiting,
+                        Some(ProgramState::Done | ProgramState::Error) => WaitState::Done,
                         _ => WaitState::NoAgent,
                     }
                 };
@@ -371,7 +362,7 @@ pub async fn execute(cli: Cli, context: &Context) -> Result<Outcome> {
                     if args.until.contains(&state) && (state == WaitState::Exit || changed) {
                         Some(state)
                     } else if args.until.contains(&WaitState::Free)
-                        && pane.is_some_and(|pane| pane.busy == Some(false))
+                        && running == Some(false)
                         && (!args.changed || saw_busy)
                     {
                         Some(WaitState::Free)
@@ -405,44 +396,14 @@ pub async fn execute(cli: Cli, context: &Context) -> Result<Outcome> {
                 }
             }
         }
-        Command::Doctor => {
-            let hooks = client
-                .rpc
-                .list_hooks(ListHooksRequest {})
-                .await?
-                .into_inner();
-            let installed = client
-                .rpc
-                .list_installed_agents(ListInstalledAgentsRequest {})
-                .await?
-                .into_inner();
-            let rows = hooks
-                .hooks
-                .iter()
-                .map(|hook| {
-                    vec![
-                        AgentKind::try_from(hook.agent.unwrap())
-                            .unwrap()
-                            .as_str_name()
-                            .into(),
-                        HookStatus::try_from(hook.status.unwrap())
-                            .unwrap()
-                            .as_str_name()
-                            .into(),
-                        hook.target.clone().unwrap(),
-                    ]
-                })
-                .collect::<Vec<_>>();
-            Ok(Outcome::Report(Report {
-                human: format!(
-                    "server: {}\nAPI: {}\n{}",
-                    info.version.as_deref().unwrap(),
-                    info.api_version.unwrap(),
-                    crate::output::table(&["AGENT", "HOOK", "CONFIG"], &rows)
-                ),
-                json: json!({"server": info, "hooks": hooks, "installed": installed, "pane": context.pane, "workspace": context.ws}),
-            }))
-        }
+        Command::Doctor => Ok(Outcome::Report(Report {
+            human: format!(
+                "server: {}\nAPI: {}",
+                info.version.as_deref().unwrap(),
+                info.api_version.unwrap(),
+            ),
+            json: json!({"server": info, "pane": context.pane, "workspace": context.ws}),
+        })),
         command => {
             let value = match command {
                 Command::Ls | Command::Ws(WsCmd::Ls) => json!(
@@ -710,7 +671,11 @@ pub async fn execute(cli: Cli, context: &Context) -> Result<Outcome> {
                         .into_inner()
                         .panes
                         .iter()
-                        .filter(|pane| pane.agent.is_some())
+                        .filter(|pane| {
+                            pane.status
+                                .as_ref()
+                                .is_some_and(|status| !status.programs.is_empty())
+                        })
                         .collect::<Vec<_>>()
                 ),
                 _ => unreachable!(),

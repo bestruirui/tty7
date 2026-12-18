@@ -38,11 +38,6 @@ service Tty7Service {
   rpc GetServerSettings(GetServerSettingsRequest) returns (ServerSettings);
   rpc SetServerSettings(SetServerSettingsRequest) returns (ServerSettings);
   rpc ListShells(ListShellsRequest) returns (stream ShellInfo);
-  rpc ListInstalledAgents(ListInstalledAgentsRequest) returns (ListInstalledAgentsResponse);
-  rpc ListHooks(ListHooksRequest) returns (ListHooksResponse);
-  rpc SetHook(SetHookRequest) returns (SetHookResponse);
-  rpc RefreshHooks(RefreshHooksRequest) returns (google.protobuf.Empty);
-  rpc ReportAgentEvent(ReportAgentEventRequest) returns (google.protobuf.Empty);
   rpc SetRemoteAccessEnabled(SetRemoteAccessEnabledRequest) returns (RemoteAccessState);
   rpc CreatePairing(CreatePairingRequest) returns (PairingInfo);
   rpc CancelPairing(CancelPairingRequest) returns (google.protobuf.Empty);
@@ -250,47 +245,6 @@ message SetServerSettingsRequest {
 
 message ListShellsRequest {}
 
-message ListInstalledAgentsRequest {}
-
-message ListInstalledAgentsResponse {
-  repeated AgentKind agents = 1;
-}
-
-message ListHooksRequest {}
-
-message ListHooksResponse {
-  repeated AgentHook hooks = 1;
-}
-
-message SetHookRequest {
-  optional AgentKind agent = 1;
-  optional bool installed = 2;
-}
-
-message SetHookResponse {
-  AgentHook hook = 6;
-  oneof result {
-    google.protobuf.Empty installed = 1;
-    string enable_failed = 2;
-    google.protobuf.Empty removed = 3;
-    google.protobuf.Empty no_config = 4;
-    google.protobuf.Empty no_hooks = 5;
-  }
-}
-
-message RefreshHooksRequest {}
-
-message ReportAgentEventRequest {
-  optional string pane_id = 1;
-  optional uint32 pid = 2;
-  optional AgentKind agent = 3;
-  optional AgentEventKind event = 4;
-  optional string session_id = 5;
-  optional string message = 6;
-  optional string cwd = 7;
-  optional string source = 8;
-}
-
 message SetRemoteAccessEnabledRequest {
   optional bool enabled = 1;
 }
@@ -314,25 +268,22 @@ message WatchEventsRequest {}
 
 message PaneNotification {
   string pane_id = 1;
-  optional AgentKind agent = 2;
+  optional string app = 2;
   optional string workspace_name = 3;
   oneof content {
-    TerminalNotification raw = 4;
-    AgentWaiting agent_waiting = 5;
-    AgentFinished agent_finished = 6;
-    CommandFinished command_finished = 7;
+    TerminalNotification terminal = 4;
+    ProgramNotification program = 5;
+    CommandNotification command = 6;
   }
 }
 
-message AgentWaiting {
-  optional string message = 1;
+message ProgramNotification {
+  ProgramState state = 1;
+  optional string message = 2;
+  optional uint64 elapsed_seconds = 3;
 }
 
-message AgentFinished {
-  optional uint64 elapsed_seconds = 1;
-}
-
-message CommandFinished {
+message CommandNotification {
   string command = 1;
   uint64 elapsed_seconds = 2;
 }

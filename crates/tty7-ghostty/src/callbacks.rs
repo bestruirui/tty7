@@ -7,7 +7,8 @@ pub trait Callbacks: Send + 'static {
     fn pwd_changed(&mut self) {}
     fn semantic_prompt(&mut self, _event: &GhosttyTerminalSemanticPrompt) {}
     fn notification(&mut self, _event: &GhosttyTerminalDesktopNotification) {}
-    fn unknown_sequence(&mut self, _event: &GhosttyTerminalUnknownSequence) {}
+    fn progress_report(&mut self, _event: &GhosttyTerminalProgressReport) {}
+    fn program_status(&mut self, _event: &GhosttyTerminalProgramStatus) {}
     fn clipboard_write(&mut self, _request: &GhosttyClipboardWrite) {}
     fn color_scheme(&mut self) -> Option<GhosttyColorScheme> {
         None
@@ -50,8 +51,12 @@ impl Terminal {
                     notification as *const c_void,
                 ),
                 (
-                    GHOSTTY_TERMINAL_OPT_UNKNOWN_SEQUENCE,
-                    unknown_sequence as *const c_void,
+                    GHOSTTY_TERMINAL_OPT_PROGRESS_REPORT,
+                    progress_report as *const c_void,
+                ),
+                (
+                    GHOSTTY_TERMINAL_OPT_PROGRAM_STATUS,
+                    program_status as *const c_void,
                 ),
                 (
                     GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE,
@@ -116,12 +121,20 @@ unsafe extern "C" fn notification(
     unsafe { &mut *userdata.cast::<Box<dyn Callbacks>>() }.notification(unsafe { &*event });
 }
 
-unsafe extern "C" fn unknown_sequence(
+unsafe extern "C" fn progress_report(
     _: GhosttyTerminal,
     userdata: *mut c_void,
-    event: *const GhosttyTerminalUnknownSequence,
+    event: *const GhosttyTerminalProgressReport,
 ) {
-    unsafe { &mut *userdata.cast::<Box<dyn Callbacks>>() }.unknown_sequence(unsafe { &*event });
+    unsafe { &mut *userdata.cast::<Box<dyn Callbacks>>() }.progress_report(unsafe { &*event });
+}
+
+unsafe extern "C" fn program_status(
+    _: GhosttyTerminal,
+    userdata: *mut c_void,
+    event: *const GhosttyTerminalProgramStatus,
+) {
+    unsafe { &mut *userdata.cast::<Box<dyn Callbacks>>() }.program_status(unsafe { &*event });
 }
 
 unsafe extern "C" fn clipboard_write(

@@ -34,13 +34,7 @@ pub struct Host {
     pub info: ServerInfo,
     pub state: Arc<RwLock<Arc<State>>>,
     pub updates: smol::channel::Receiver<Result<Update, String>>,
-    inventory: tokio::sync::Mutex<
-        Option<(
-            std::time::Instant,
-            Vec<i32>,
-            Vec<tty7_client::v1::ShellInfo>,
-        )>,
-    >,
+    inventory: tokio::sync::Mutex<Option<(std::time::Instant, Vec<tty7_client::v1::ShellInfo>)>>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -81,31 +75,26 @@ impl Host {
         !self.task.is_finished()
     }
 
-    pub async fn shell_inventory(
-        &self,
-    ) -> Result<(Vec<i32>, Vec<tty7_client::v1::ShellInfo>), tonic::Status> {
+    pub async fn shell_inventory(&self) -> Result<Vec<tty7_client::v1::ShellInfo>, tonic::Status> {
         let requested = std::time::Instant::now();
         let mut cached = self.inventory.lock().await;
-        if let Some((at, agents, shells)) = cached.as_ref()
+        if let Some((at, shells)) = cached.as_ref()
             && *at >= requested
         {
-            return Ok((agents.clone(), shells.clone()));
+            return Ok(shells.clone());
         }
         let started = std::time::Instant::now();
-        let mut agents_rpc = self.client.rpc.clone();
         let mut shells_rpc = self.client.rpc.clone();
-        let (agents, shells) = tokio::try_join!(
-            agents_rpc.list_installed_agents(tty7_client::v1::ListInstalledAgentsRequest {}),
-            shells_rpc.list_shells(tty7_client::v1::ListShellsRequest {}),
-        )?;
+        let shells = shells_rpc
+            .list_shells(tty7_client::v1::ListShellsRequest {})
+            .await?;
         let mut stream = shells.into_inner();
         let mut entries = Vec::new();
         while let Some(shell) = stream.message().await? {
             entries.push(shell);
         }
-        let result = (agents.into_inner().agents, entries);
-        *cached = Some((started, result.0.clone(), result.1.clone()));
-        Ok(result)
+        *cached = Some((started, entries.clone()));
+        Ok(entries)
     }
 }
 

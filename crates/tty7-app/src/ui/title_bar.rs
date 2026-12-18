@@ -367,7 +367,7 @@ impl Tty7App {
                         .text_color(cx.theme().muted_foreground)
                         .truncate()
                         .when_some(self.tabs.get(self.active), |title, tab| {
-                            title.child(tab.label(cx))
+                            title.child(tab.row(window, cx).label)
                         })
                 },
             ))

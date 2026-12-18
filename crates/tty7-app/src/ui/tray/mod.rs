@@ -12,10 +12,10 @@ use sni::Backend;
 use std::sync::Mutex;
 
 use crate::core::config::Config;
-use crate::ui::agent_display::AgentStatus;
 use crate::ui::host_registry::{HostId, HostRegistry};
 use crate::ui::i18n::{L10nKey, t};
 use gpui::App;
+use tty7_client::v1::ProgramState;
 
 const POLL: std::time::Duration = std::time::Duration::from_millis(1000);
 
@@ -79,53 +79,43 @@ pub(crate) enum TrayAction {
     Quit,
 }
 
-pub(crate) fn urgency(status: AgentStatus) -> u8 {
+fn urgency(status: ProgramState) -> u8 {
     match status {
-        AgentStatus::Waiting => 3,
-        AgentStatus::Working => 2,
-        AgentStatus::Done => 1,
-        AgentStatus::Idle | AgentStatus::Unspecified => 0,
+        ProgramState::Waiting => 3,
+        ProgramState::Working => 2,
+        ProgramState::Done | ProgramState::Error => 1,
+        ProgramState::Idle | ProgramState::Unspecified => 0,
     }
 }
 
 #[derive(Clone, PartialEq, Eq)]
-pub(crate) struct AgentRow {
+pub(crate) struct PaneRow {
     pub target: (HostId, uuid::Uuid),
-    pub agent: crate::ui::agent_display::CLIAgent,
-    pub status: AgentStatus,
+    pub app: String,
+    pub status: ProgramState,
     pub detail: String,
-    /// When the agent entered `status`, by its daemon's clock.
-    pub since_ms: u64,
-    /// A finished turn whose result nobody has looked at yet.
+    /// Whether this pane has unread notifications.
     pub unread: bool,
-    /// "waiting 3m" on a waiting row, already rendered: in whole minutes, so
-    /// the snapshot (and with it the menu) changes once a minute at most.
-    pub waited: Option<String>,
 }
 
-/// The terminal to reveal next when the user asks for the agent that needs them.
+/// The terminal to reveal next when the user asks for a pane that needs attention.
 ///
-/// Waiting agents come first, the one that has waited longest at the head;
-/// then turns that finished with nobody looking. Pressing again from one of
-/// them moves to the one after it, wrapping, so every row in the queue is
-/// reached in turn. From anywhere else (a pane outside the queue, or one that
-/// just left it because looking at it marked its turn read) it starts over at
-/// the head, which is the most overdue row still left.
+/// Waiting panes come first, followed by panes with unread reports.
+/// Pressing again from one of them moves to the next row, wrapping so every
+/// row in the queue is reachable. From anywhere else, or from a pane that left
+/// the queue because looking at it cleared its unread count, it starts at the
+/// head.
 ///
 /// Host and pane order break ties.
 pub(crate) fn next_needing_attention(
-    rows: &[AgentRow],
+    rows: &[PaneRow],
     current: Option<(HostId, uuid::Uuid)>,
 ) -> Option<(HostId, uuid::Uuid)> {
-    let mut queue: Vec<&AgentRow> = rows
+    let mut queue: Vec<&PaneRow> = rows
         .iter()
-        .filter(|r| match r.status {
-            AgentStatus::Waiting => true,
-            AgentStatus::Done => r.unread,
-            AgentStatus::Working | AgentStatus::Idle | AgentStatus::Unspecified => false,
-        })
+        .filter(|r| r.status == ProgramState::Waiting || r.unread)
         .collect();
-    queue.sort_by_key(|r| (r.status != AgentStatus::Waiting, r.since_ms));
+    queue.sort_by_key(|r| r.status != ProgramState::Waiting);
     let at = current.and_then(|id| queue.iter().position(|r| r.target == id));
     let next = match at {
         Some(i) => queue.get(i + 1).or(queue.first()),
@@ -136,30 +126,30 @@ pub(crate) fn next_needing_attention(
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct TraySnapshot {
-    pub agents: Vec<AgentRow>,
+    pub panes: Vec<PaneRow>,
 }
 
 impl TraySnapshot {
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub(crate) fn attention(&self) -> bool {
-        self.agents.iter().any(|a| a.status == AgentStatus::Waiting)
+        self.panes.iter().any(|a| a.status == ProgramState::Waiting)
     }
 
     pub(crate) fn tooltip(&self) -> String {
-        let count = |s: AgentStatus| self.agents.iter().filter(|a| a.status == s).count();
+        let count = |s: ProgramState| self.panes.iter().filter(|a| a.status == s).count();
         let mut parts = Vec::new();
         for (n, word) in [
             (
-                count(AgentStatus::Waiting),
-                t(crate::ui::i18n::L10nKey::PanelAgentWaiting),
+                count(ProgramState::Waiting),
+                t(crate::ui::i18n::L10nKey::PanelProgramWaiting),
             ),
             (
-                count(AgentStatus::Working),
-                t(crate::ui::i18n::L10nKey::PanelAgentWorking),
+                count(ProgramState::Working),
+                t(crate::ui::i18n::L10nKey::PanelProgramWorking),
             ),
             (
-                count(AgentStatus::Done),
-                t(crate::ui::i18n::L10nKey::PanelAgentDone),
+                count(ProgramState::Done) + count(ProgramState::Error),
+                t(crate::ui::i18n::L10nKey::PanelProgramDone),
             ),
         ] {
             if n > 0 {
@@ -170,8 +160,8 @@ impl TraySnapshot {
             "tty7".to_string()
         } else {
             crate::ui::i18n::t_fmt(
-                L10nKey::TrayTooltipAgents,
-                &[("parts", &parts.join(t(L10nKey::TrayAgentSep)))],
+                L10nKey::TrayTooltipPanes,
+                &[("parts", &parts.join(t(L10nKey::TrayProgramSep)))],
             )
         }
     }
@@ -181,7 +171,7 @@ pub(crate) enum SpecItem {
     Item {
         id: String,
         label: String,
-        avatar: Option<(crate::ui::agent_display::CLIAgent, AgentStatus)>,
+        avatar: Option<String>,
     },
     Separator,
 }
@@ -193,29 +183,30 @@ pub(crate) fn menu_spec(snap: &TraySnapshot) -> Vec<SpecItem> {
         avatar: None,
     };
     let mut items = vec![item("show", t(L10nKey::TrayShowTty7)), SpecItem::Separator];
-    for a in &snap.agents {
+    for a in &snap.panes {
         let state = match a.status {
-            AgentStatus::Waiting => {
-                let needs = t(crate::ui::i18n::L10nKey::TrayAgentNeedsInput);
-                match &a.waited {
-                    Some(waited) => format!(" — {needs} · {waited}"),
-                    None => format!(" — {needs}"),
-                }
+            ProgramState::Waiting => t(crate::ui::i18n::L10nKey::TrayProgramNeedsInput),
+            ProgramState::Working => t(crate::ui::i18n::L10nKey::PanelProgramWorking),
+            ProgramState::Done | ProgramState::Error => {
+                t(crate::ui::i18n::L10nKey::PanelProgramDone)
             }
-            AgentStatus::Working => {
-                format!(" — {}", t(crate::ui::i18n::L10nKey::PanelAgentWorking))
-            }
-            AgentStatus::Done => format!(" — {}", t(crate::ui::i18n::L10nKey::PanelAgentDone)),
-            AgentStatus::Idle | AgentStatus::Unspecified => String::new(),
+            ProgramState::Idle | ProgramState::Unspecified => "",
         };
+        let mut label = a.detail.clone();
+        if !state.is_empty() {
+            if !label.is_empty() {
+                label.push_str(" — ");
+            }
+            label.push_str(state);
+        }
         let (host, pane) = a.target;
         items.push(SpecItem::Item {
-            id: format!("agent:{}:{pane}", host.0),
-            label: format!("{} · {}{state}", a.agent.display_name(), a.detail),
-            avatar: Some((a.agent, a.status)),
+            id: format!("pane:{}:{pane}", host.0),
+            label,
+            avatar: Some(a.app.clone()),
         });
     }
-    if !snap.agents.is_empty() {
+    if !snap.panes.is_empty() {
         items.push(SpecItem::Separator);
     }
     items.push(item("settings", t(L10nKey::AppMenuSettings)));
@@ -234,7 +225,7 @@ pub(crate) fn action_from_id(id: &str) -> Option<TrayAction> {
         "updates" => Some(TrayAction::CheckForUpdates),
         "quit" => Some(TrayAction::Quit),
         _ => {
-            let (host, pane) = id.strip_prefix("agent:")?.split_once(':')?;
+            let (host, pane) = id.strip_prefix("pane:")?.split_once(':')?;
             Some(TrayAction::RevealSession {
                 host: HostId(host.parse().ok()?),
                 pane_id: pane.parse().ok()?,
@@ -247,70 +238,70 @@ pub(crate) fn action_from_id(id: &str) -> Option<TrayAction> {
 mod tests {
     use super::*;
 
-    fn snapshot_with_agent(status: AgentStatus) -> TraySnapshot {
+    fn snapshot_with_pane(status: ProgramState) -> TraySnapshot {
         TraySnapshot {
-            agents: vec![AgentRow {
+            panes: vec![PaneRow {
                 target: (HostId::LOCAL, uuid::Uuid::from_u128(42)),
-                agent: crate::ui::agent_display::CLIAgent::Claude,
+                app: "claude".into(),
                 status,
                 detail: "tty7 @ main".into(),
-                since_ms: 0,
                 unread: false,
-                waited: None,
             }],
         }
     }
 
-    fn row(id: u128, status: AgentStatus, since_ms: u64, unread: bool) -> AgentRow {
-        AgentRow {
+    fn row(id: u128, status: ProgramState, unread: bool) -> PaneRow {
+        PaneRow {
             target: (HostId::LOCAL, uuid::Uuid::from_u128(id)),
-            agent: crate::ui::agent_display::CLIAgent::Claude,
+            app: "claude".into(),
             status,
             detail: String::new(),
-            since_ms,
             unread,
-            waited: None,
         }
     }
 
     #[test]
-    fn the_longest_wait_comes_first_then_unread_results() {
+    fn waiting_panes_come_before_unread_results() {
         let rows = [
-            row(1, AgentStatus::Done, 10, true),
-            row(2, AgentStatus::Waiting, 500, false),
-            row(3, AgentStatus::Working, 1, false),
-            row(4, AgentStatus::Waiting, 100, false),
-            row(5, AgentStatus::Done, 5, false),
-            row(6, AgentStatus::Idle, 0, false),
+            row(1, ProgramState::Done, true),
+            row(2, ProgramState::Waiting, false),
+            row(3, ProgramState::Working, true),
+            row(4, ProgramState::Waiting, false),
+            row(5, ProgramState::Done, false),
+            row(6, ProgramState::Idle, false),
         ];
-        // From a pane outside the queue, or from nowhere: the oldest wait.
+        // From a pane outside the queue, or from nowhere: the first waiting pane.
         assert_eq!(
-            next_needing_attention(&rows, Some(rows[2].target)),
-            Some(rows[3].target)
-        );
-        assert_eq!(next_needing_attention(&rows, None), Some(rows[3].target));
-        // Then the newer wait, then the unread result, then around again.
-        assert_eq!(
-            next_needing_attention(&rows, Some(rows[3].target)),
+            next_needing_attention(&rows, Some(rows[5].target)),
             Some(rows[1].target)
         );
+        assert_eq!(next_needing_attention(&rows, None), Some(rows[1].target));
+        // Then the next waiting pane, followed by the unread result.
         assert_eq!(
             next_needing_attention(&rows, Some(rows[1].target)),
+            Some(rows[3].target)
+        );
+        assert_eq!(
+            next_needing_attention(&rows, Some(rows[3].target)),
             Some(rows[0].target)
         );
         assert_eq!(
             next_needing_attention(&rows, Some(rows[0].target)),
-            Some(rows[3].target)
+            Some(rows[2].target)
+        );
+        assert_eq!(
+            next_needing_attention(&rows, Some(rows[2].target)),
+            Some(rows[1].target)
         );
     }
 
     #[test]
     fn a_result_read_on_arrival_hands_back_to_the_head() {
-        // Revealing pane 1 marked its turn read, so it left the queue. The
-        // next press starts again from the oldest wait rather than stalling.
+        // Revealing pane 1 cleared its unread count, so it left the queue. The
+        // next press starts again from the first waiting pane rather than stalling.
         let rows = [
-            row(1, AgentStatus::Done, 10, false),
-            row(2, AgentStatus::Waiting, 500, false),
+            row(1, ProgramState::Done, false),
+            row(2, ProgramState::Waiting, false),
         ];
         assert_eq!(
             next_needing_attention(&rows, Some(rows[0].target)),
@@ -326,30 +317,11 @@ mod tests {
     #[test]
     fn nothing_to_attend_to_reveals_nothing() {
         let rows = [
-            row(1, AgentStatus::Working, 1, false),
-            row(2, AgentStatus::Done, 2, false),
+            row(1, ProgramState::Working, false),
+            row(2, ProgramState::Done, false),
         ];
         assert_eq!(next_needing_attention(&rows, None), None);
         assert_eq!(next_needing_attention(&[], Some(rows[0].target)), None);
-    }
-
-    #[test]
-    fn a_waiting_row_says_how_long() {
-        crate::ui::i18n::set_locale("en");
-        let mut snap = snapshot_with_agent(AgentStatus::Waiting);
-        snap.agents[0].waited = Some("waiting 3m".into());
-        let label = menu_spec(&snap)
-            .into_iter()
-            .find_map(|i| match i {
-                SpecItem::Item { id, label, .. }
-                    if id == format!("agent:0:{}", uuid::Uuid::from_u128(42)) =>
-                {
-                    Some(label)
-                }
-                _ => None,
-            })
-            .unwrap();
-        assert!(label.ends_with("needs input · waiting 3m"), "{label}");
     }
 
     #[test]
@@ -365,34 +337,34 @@ mod tests {
                 }
             }
         }
-        check(&menu_spec(&snapshot_with_agent(AgentStatus::Waiting)));
+        check(&menu_spec(&snapshot_with_pane(ProgramState::Waiting)));
         check(&menu_spec(&TraySnapshot::default()));
     }
 
     #[test]
-    fn agent_rows_keep_the_host_and_pane() {
+    fn pane_rows_keep_the_host_and_pane() {
         assert_eq!(
-            action_from_id(&format!("agent:7:{}", uuid::Uuid::from_u128(42))),
+            action_from_id(&format!("pane:7:{}", uuid::Uuid::from_u128(42))),
             Some(TrayAction::RevealSession {
                 host: HostId(7),
                 pane_id: uuid::Uuid::from_u128(42)
             })
         );
-        assert_eq!(action_from_id("agent:nope"), None);
+        assert_eq!(action_from_id("pane:nope"), None);
         assert_eq!(action_from_id("bogus"), None);
     }
 
     #[test]
     fn attention_follows_waiting_and_tooltip_counts() {
         crate::ui::i18n::set_locale("en");
-        assert!(snapshot_with_agent(AgentStatus::Waiting).attention());
-        assert!(!snapshot_with_agent(AgentStatus::Working).attention());
-        assert!(!snapshot_with_agent(AgentStatus::Done).attention());
+        assert!(snapshot_with_pane(ProgramState::Waiting).attention());
+        assert!(!snapshot_with_pane(ProgramState::Working).attention());
+        assert!(!snapshot_with_pane(ProgramState::Done).attention());
         assert_eq!(
-            snapshot_with_agent(AgentStatus::Waiting).tooltip(),
+            snapshot_with_pane(ProgramState::Waiting).tooltip(),
             format!(
                 "tty7 — 1 {}",
-                t(crate::ui::i18n::L10nKey::PanelAgentWaiting)
+                t(crate::ui::i18n::L10nKey::PanelProgramWaiting)
             )
         );
         assert_eq!(TraySnapshot::default().tooltip(), "tty7");
@@ -424,50 +396,50 @@ mod tests {
                 .any(|w| matches!(w, [SpecItem::Separator, SpecItem::Separator]))
         );
 
-        let with_agent = menu_spec(&snapshot_with_agent(AgentStatus::Waiting));
-        assert!(with_agent.iter().any(|i| matches!(
+        let with_pane = menu_spec(&snapshot_with_pane(ProgramState::Waiting));
+        assert!(with_pane.iter().any(|i| matches!(
             i,
-            SpecItem::Item { id, avatar: Some(_), .. } if *id == format!("agent:0:{}", uuid::Uuid::from_u128(42))
+            SpecItem::Item { id, avatar: Some(_), .. } if *id == format!("pane:0:{}", uuid::Uuid::from_u128(42))
         )));
+        assert!(with_pane.iter().all(|item| match item {
+            SpecItem::Item { label, .. } => !label.contains("Claude Code"),
+            SpecItem::Separator => true,
+        }));
     }
 }
 
 pub(super) fn app_snapshot(cx: &mut App) -> TraySnapshot {
-    let now = crate::core::config::unix_now().saturating_mul(1000);
-    let mut agents = Vec::new();
+    let mut panes = Vec::new();
     for host in HostRegistry::ids(cx) {
         let Some(state) = crate::ui::machine_mirror::MachineMirrors::machine(cx, host) else {
             continue;
         };
         for pane in &state.panes {
-            let Some(session) = &pane.agent else { continue };
-            let Some(time) = &session.status_since else {
-                continue;
-            };
             let Some(pane_id) = pane.id.as_deref().and_then(|id| id.parse().ok()) else {
                 continue;
             };
-            let status = session.status();
-            let since_ms = time.seconds as u64 * 1000 + time.nanos as u64 / 1_000_000;
-            agents.push(AgentRow {
+            let Some(status) = &pane.status else { continue };
+            let program = status.programs.iter().max_by_key(|p| urgency(p.state()));
+            let unread = status.unread_count > 0;
+            if program.is_none() && status.ring.is_none() && !unread {
+                continue;
+            }
+            let state = match program {
+                Some(program) => program.state(),
+                None if status.ring.is_some() => ProgramState::Working,
+                None => ProgramState::Done,
+            };
+            panes.push(PaneRow {
                 target: (host, pane_id),
-                agent: session.kind(),
-                status,
-                detail: pane
-                    .cwd
-                    .as_deref()
-                    .and_then(tty7_common::path::file_name)
-                    .unwrap_or_default()
-                    .to_owned(),
-                since_ms,
-                unread: crate::terminal::view::agent_result_unread(cx, host, pane_id, session),
-                waited: (status == AgentStatus::Waiting)
-                    .then(|| crate::ui::home::waiting_for(now.saturating_sub(since_ms) / 1000)),
+                app: program.and_then(|p| p.app.clone()).unwrap_or_default(),
+                status: state,
+                detail: pane.terminal_title.clone().unwrap_or_default(),
+                unread,
             });
         }
     }
-    agents.sort_by_key(|a| std::cmp::Reverse(urgency(a.status)));
-    TraySnapshot { agents }
+    panes.sort_by_key(|a| std::cmp::Reverse(urgency(a.status)));
+    TraySnapshot { panes }
 }
 
 fn dispatch(action: TrayAction, cx: &mut App) {

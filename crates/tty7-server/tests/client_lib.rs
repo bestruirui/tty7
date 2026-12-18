@@ -522,50 +522,6 @@ async fn grpc_creation_input_observation_and_group_changes_stay_consistent() {
         .unwrap();
     output_until(&mut replacement, b"replacement-marker").await;
 
-    let hook = env!("CARGO_BIN_EXE_tty7-server");
-    let command = if cfg!(windows) {
-        format!(
-            "set \"USERPROFILE={}\"&echo {{\"session_id\":\"s-1\"}}|\"{hook}\" agent-hook claude prompt-submit\r",
-            server.home.path().display()
-        )
-    } else {
-        format!(
-            "printf '%s' '{{\"session_id\":\"s-1\"}}' | {} agent-hook claude prompt-submit\r",
-            tty7_common::shell_quote::quote_for_shell(hook, Some("sh"))
-        )
-    };
-    replacement
-        .input
-        .send(TerminalInput {
-            payload: Some(terminal_input::Payload::Input(command.into_bytes())),
-        })
-        .await
-        .unwrap();
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let state = client
-                .rpc
-                .get_state(GetStateRequest {})
-                .await
-                .unwrap()
-                .into_inner();
-            if state
-                .panes
-                .iter()
-                .find(|pane| pane.id.as_ref() == Some(&id))
-                .and_then(|pane| pane.agent.as_ref())
-                .is_some_and(|agent| {
-                    agent.hook_reported && agent.status == Some(AgentStatus::Working as i32)
-                })
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .expect("hook report reaches its owning pane");
-
     client
         .rpc
         .close_tab(CloseTabRequest { tab_id: tab.id })

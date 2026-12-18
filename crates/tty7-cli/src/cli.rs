@@ -122,7 +122,7 @@ pub enum Command {
     Events,
 
     #[command(
-        about = "Check this install: socket, dialect, config, versions, agent hooks, links, \
+        about = "Check this install: socket, dialect, config, versions, links, \
                  context"
     )]
     Doctor,
@@ -309,7 +309,7 @@ pub struct SendArgs {
 
 /// One resting place a `wait` can end on. Three ontologies meet here, which is
 /// why the list is longer than the agent ladder: `Idle`/`Working`/`Waiting`/
-/// `Done` are the agent status the server keeps from hook events, `NoAgent`
+/// `Done` are the agent status the server keeps from OSC 7501, `NoAgent`
 /// and `Free` describe the pane itself, and `Exit` is the pane being gone.
 ///
 /// `NoAgent` exists because the alternative was worse: a pane with nothing
@@ -323,8 +323,7 @@ pub enum WaitState {
     Working,
     Waiting,
     Done,
-    /// Nothing is reporting agent status in this pane — a plain shell, or an
-    /// agent whose hooks are not installed. Watch `Free` for those.
+    /// No OSC 7501 agent status is present in this pane. Watch `Free` for a shell.
     #[value(name = "no-agent")]
     NoAgent,
     /// The pane reports that its shell is ready for input.

@@ -281,20 +281,7 @@ const fn per_platform(mac: &'static str, other: &'static str) -> &'static str {
 }
 
 pub(crate) fn default_bindings() -> Vec<(&'static str, &'static str)> {
-    let mut bindings = shipped_bindings();
-    // One slot per agent, unbound: each takes a key the same way any other
-    // action does. Right after the other agent actions, so the Keybindings page
-    // keeps them together.
-    let at = bindings
-        .iter()
-        .position(|(action, _)| *action == "NewAgentTab")
-        .map_or(bindings.len(), |i| i + 1);
-    bindings.splice(
-        at..at,
-        crate::ui::agent_launch::launch_action_names()
-            .iter()
-            .map(|(_, name)| (name.as_str(), "")),
-    );
+    let bindings = shipped_bindings();
     bindings
 }
 
@@ -307,12 +294,6 @@ macro_rules! keymap_actions {
         }
 
         fn authored_entry(action: &str) -> Option<(CommandGroup, String)> {
-            if let Some(agent) = crate::ui::agent_launch::agent_for_launch_action(action) {
-                return Some((
-                    CommandGroup::Agents,
-                    t_fmt(L10nKey::AppCmdAgentLaunchTitle, &[("name", agent.display_name())]),
-                ));
-            }
             Some(match action {
                 $(stringify!($action) => (
                     CommandGroup::$group,
@@ -344,15 +325,10 @@ macro_rules! keymap_actions {
         }
 
         fn make_binding(action: &str, keystroke: &str, cx: &App) -> Option<KeyBinding> {
-            let handler: Box<dyn gpui::Action> =
-                if let Some(agent) = crate::ui::agent_launch::agent_for_launch_action(action) {
-                    Box::new(LaunchAgent { agent })
-                } else {
-                    match action {
-                        $(stringify!($action) => Box::new($action),)+
-                        _ => return None,
-                    }
-                };
+            let handler: Box<dyn gpui::Action> = match action {
+                $(stringify!($action) => Box::new($action),)+
+                _ => return None,
+            };
             let context = action_context(action).map(|context| {
                 gpui::KeyBindingContextPredicate::parse(context)
                     .expect("valid action context")
@@ -408,20 +384,7 @@ keymap_actions! {
     CopyWorkingDirectory => TabsPanes, CmdCopyWorkingDirectory {
         "",
     }
-    MarkTabUnread => TabsPanes, CmdMarkTabAsUnread {
-        "",
-    }
-    CopyAgentSessionId => Agents, CmdCopySessionId {
-        "",
-    }
-    // ⌘⇧A for "agent" on macOS, where nothing else in the table or the
-    // terminal holds it. Off macOS Ctrl+Shift+A is select-all in every
-    // Linux terminal, so it ships
-    // unbound there rather than on a chord nobody would guess.
-    NewAgentTab => Agents, CmdNewAgentTab {
-        per_platform("secondary-shift-a", ""),
-    }
-    // U for "up next": the agent that has waited on you longest. Free in
+    // U for "up next": an agent that needs attention. Free in
     // the table on both sides, and a letter under Ctrl+Shift off macOS,
     // where window actions live. GNOME's IBus claims Ctrl+Shift+U for
     // Unicode entry while it is the active input method, and wins there:
@@ -1135,21 +1098,6 @@ mod tests {
     }
 
     #[test]
-    fn every_agent_launch_action_has_an_authored_name() {
-        crate::ui::i18n::set_locale("en");
-        let missing: Vec<&str> = crate::ui::agent_launch::launch_action_names()
-            .iter()
-            .map(|(_, name)| name.as_str())
-            .filter(|a| authored_entry(a).is_none())
-            .collect();
-        assert!(
-            missing.is_empty(),
-            "these actions would render on the Keybindings page as a CamelCase \
-             split of their internal name, in English, in a three-locale app: {missing:?}"
-        );
-    }
-
-    #[test]
     fn the_page_speaks_the_same_words_as_the_rest_of_the_app() {
         crate::ui::i18n::set_locale("en");
         assert_eq!(action_entry("ToggleMaximizePane").1, "Zoom Pane");
@@ -1274,19 +1222,6 @@ mod tests {
                         "could not build the default binding for {action}"
                     );
                 }
-            }
-        })
-    }
-
-    #[test]
-    fn every_agent_launch_action_builds_a_binding() {
-        let cx = gpui::TestAppContext::single();
-        cx.read(|cx| {
-            for (_, action) in crate::ui::agent_launch::launch_action_names() {
-                assert!(
-                    make_binding(action, "ctrl-f12", cx).is_some(),
-                    "could not build a binding for {action}"
-                );
             }
         })
     }
@@ -1746,50 +1681,6 @@ mod tests {
     fn spec_from_keystroke_ignores_a_lone_modifier() {
         let ks = parse_keystroke("secondary").unwrap();
         assert_eq!(spec_from_keystroke(&ks), None);
-    }
-
-    #[test]
-    fn new_agent_tab_ships_a_chord_only_where_one_is_free() {
-        let cx = gpui::TestAppContext::single();
-        cx.read(|cx| {
-            let mut effective: Vec<(String, String)> = default_bindings()
-                .into_iter()
-                .map(|(a, k)| (a.to_string(), k.to_string()))
-                .collect();
-            let default = effective
-                .iter()
-                .find(|(action, _)| action == "NewAgentTab")
-                .map(|(_, key)| key.clone())
-                .expect("NewAgentTab has to be listed or it cannot be bound");
-            if cfg!(target_os = "macos") {
-                assert_eq!(default, "secondary-shift-a");
-                assert_eq!(
-                    dispatched(&effective, &default, "Terminal"),
-                    vec![NewAgentTab::name_for_type()],
-                    "{default} must reach NewAgentTab, and nothing else may answer it"
-                );
-            } else {
-                assert_eq!(default, "", "Ctrl+Shift+A is select-all off macOS");
-            }
-
-            // Each agent's own launch is a slot of its own, and a key bound to it
-            // dispatches that agent.
-            effective
-                .iter_mut()
-                .find(|(action, _)| action == "LaunchAgent:codex")
-                .expect("every agent has a keymap slot")
-                .1 = "ctrl-alt-shift-c".to_string();
-            let mut keymap = gpui::Keymap::default();
-            keymap.add_bindings(action_bindings(&effective, cx));
-            let typed = [parse_keystroke("ctrl-alt-shift-c").unwrap()];
-            let context = [gpui::KeyContext::parse("Terminal").unwrap()];
-            let hits = keymap.bindings_for_input(&typed, &context).0;
-            assert_eq!(hits.len(), 1);
-            assert!(hits[0].action().partial_eq(&LaunchAgent {
-                agent: crate::ui::agent_display::CLIAgent::Codex,
-            }));
-            assert_eq!(action_entry("LaunchAgent:codex").0, CommandGroup::Agents);
-        })
     }
 }
 

@@ -1,4 +1,3 @@
-use crate::agent::{AgentExt, AgentStateExt};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -57,14 +56,8 @@ impl Service {
         saved: crate::saved::SavedPane,
         size: TerminalSize,
         snapshot: Vec<u8>,
-    ) -> Result<(Arc<Terminal>, mpsc::Receiver<TerminalEvent>, Option<String>), Status> {
+    ) -> Result<(Arc<Terminal>, mpsc::Receiver<TerminalEvent>), Status> {
         let state = self.store.snapshot().await;
-        let restore_agent = state
-            .settings
-            .as_ref()
-            .unwrap()
-            .restore_agent_sessions
-            .unwrap();
         let tab = state.tabs.iter().find(|tab| {
             tab.layout
                 .as_ref()
@@ -92,20 +85,7 @@ impl Service {
             )
             .await?;
         terminal.live.lock().unwrap().restore(snapshot)?;
-        let resume = if restore_agent {
-            saved.agent.and_then(|agent| {
-                let kind = AgentKind::from_str_name(&agent.kind)?;
-                let shell = terminal.live.lock().unwrap().pane.shell.clone().unwrap();
-                kind.restore_command(
-                    agent.session_id.as_deref()?,
-                    Some(&agent.launch_argv),
-                    shell.program.as_deref(),
-                )
-            })
-        } else {
-            None
-        };
-        Ok((terminal, output, resume))
+        Ok((terminal, output))
     }
 
     async fn restore_tab(&self, id: &str) -> Result<(), Status> {
@@ -156,9 +136,9 @@ impl Service {
         }
         let panes: Vec<_> = started
             .iter()
-            .map(|(terminal, _, _)| terminal.live.lock().unwrap().pane.clone())
+            .map(|(terminal, _)| terminal.live.lock().unwrap().pane.clone())
             .collect();
-        for (terminal, _, _) in &started {
+        for (terminal, _) in &started {
             self.terminals
                 .lock()
                 .unwrap()
@@ -176,13 +156,13 @@ impl Service {
             })
             .await;
         if result.is_err() {
-            for (terminal, _, _) in &started {
+            for (terminal, _) in &started {
                 self.terminals.lock().unwrap().remove(&terminal.id);
             }
             return result;
         }
-        for (terminal, output, resume) in started {
-            self.follow(terminal, output, resume);
+        for (terminal, output) in started {
+            self.follow(terminal, output);
         }
         for id in removed {
             remove_scrollback(&id).await?;
@@ -476,6 +456,7 @@ impl Service {
                     return;
                 }
             };
+            let _update = terminal.pane_update.lock().await;
             let pane = {
                 let mut live = terminal.live.lock().unwrap();
                 if live.closed || live.pane.cwd.as_ref() != Some(&cwd) {
@@ -497,34 +478,7 @@ impl Service {
         });
     }
 
-    fn follow(
-        &self,
-        terminal: Arc<Terminal>,
-        mut output: mpsc::Receiver<TerminalEvent>,
-        resume: Option<String>,
-    ) {
-        if let Some(command) = resume {
-            let mut ready = terminal.events.subscribe();
-            let terminal = terminal.clone();
-            tokio::spawn(async move {
-                while let Ok(event) = ready.recv().await {
-                    match event.event {
-                        Some(terminal_event::Event::ShellMark(mark))
-                            if mark == ShellMark::PromptEnd as i32 =>
-                        {
-                            if let Err(error) =
-                                terminal.write(format!("{command}\r").into_bytes()).await
-                            {
-                                log::error!("agent restore failed: {error}");
-                            }
-                            break;
-                        }
-                        Some(terminal_event::Event::Exited(_)) => break,
-                        _ => {}
-                    }
-                }
-            });
-        }
+    fn follow(&self, terminal: Arc<Terminal>, mut output: mpsc::Receiver<TerminalEvent>) {
         self.terminals
             .lock()
             .unwrap()
@@ -532,203 +486,175 @@ impl Service {
         self.refresh_git(terminal.clone());
         let service = self.clone();
         tokio::spawn(async move {
-            while let Some(event) = output.recv().await {
-                {
-                    match event.event.unwrap() {
-                        terminal_event::Event::Output(bytes) => {
-                            let state = service.store.snapshot().await;
-                            let config = state.settings.as_ref().unwrap();
-                            let publisher = Publisher {
-                                channel: &service.store.events,
-                                state: &state,
-                                pane_id: &terminal.id,
-                            };
-                            let mut aliases = crate::agent::launch_aliases(&config.agent_launch);
-                            aliases.extend(config.agent_commands.clone());
-                            let parsed = (|| -> Result<_, Status> {
-                                use tty7_ghostty::*;
-                                let mut live = terminal.live.lock().unwrap();
-                                let before = live.pane.clone();
-                                for option in [
-                                    GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_FILE,
-                                    GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_SHARED_MEM,
-                                ] {
-                                    unsafe {
-                                        live.screen
-                                            .terminal
-                                            .set_option(option, (&true as *const bool).cast())
-                                    }
-                                    .map_err(|error| Status::internal(error.to_string()))?;
-                                }
-                                let directory = std::env::temp_dir().to_string_lossy().into_owned();
-                                let directory = GhosttyString {
-                                    ptr: directory.as_ptr(),
-                                    len: directory.len(),
-                                };
+            let mut deadline = None;
+            loop {
+                let event = tokio::select! {
+                    event = output.recv() => {
+                        let Some(event) = event else { break };
+                        event.event.unwrap()
+                    }
+                    _ = async { tokio::time::sleep_until(deadline.unwrap()).await }, if deadline.is_some() => {
+                        let _update = terminal.pane_update.lock().await;
+                        let pane = {
+                            let mut live = terminal.live.lock().unwrap();
+                            deadline = live.sync_status();
+                            live.pane.clone()
+                        };
+                        if let Err(error) = service.store.edit(false, move |data| {
+                            data.update_pane(pane, false);
+                            Ok(())
+                        }).await {
+                            log::error!("command ring update failed: {error}");
+                        }
+                        continue;
+                    }
+                };
+                match event {
+                    terminal_event::Event::Output(bytes) => {
+                        let _update = terminal.pane_update.lock().await;
+                        let state = service.store.snapshot().await;
+                        let publisher = Publisher {
+                            channel: &service.store.events,
+                            state: &state,
+                            pane_id: &terminal.id,
+                        };
+                        let parsed = (|| -> Result<_, Status> {
+                            use tty7_ghostty::*;
+                            let mut live = terminal.live.lock().unwrap();
+                            let before = live.pane.clone();
+                            for option in [
+                                GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_FILE,
+                                GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_SHARED_MEM,
+                            ] {
                                 unsafe {
-                                    live.screen.terminal.set_option(
-                                        GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_TEMP_FILE,
-                                        (&directory as *const GhosttyString).cast(),
-                                    )
+                                    live.screen
+                                        .terminal
+                                        .set_option(option, (&true as *const bool).cast())
                                 }
                                 .map_err(|error| Status::internal(error.to_string()))?;
-                                let images = live
+                            }
+                            let directory = std::env::temp_dir().to_string_lossy().into_owned();
+                            let directory = GhosttyString {
+                                ptr: directory.as_ptr(),
+                                len: directory.len(),
+                            };
+                            unsafe {
+                                live.screen.terminal.set_option(
+                                    GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_TEMP_FILE,
+                                    (&directory as *const GhosttyString).cast(),
+                                )
+                            }
+                            .map_err(|error| Status::internal(error.to_string()))?;
+                            let images = live
+                                .screen
+                                .image_generation()
+                                .map_err(|error| Status::internal(error.to_string()))?;
+                            let mut at = 0;
+                            let mut refresh_git = false;
+                            while at < bytes.len() {
+                                let stop = live
+                                    .screen
+                                    .terminal
+                                    .write_until(
+                                        &bytes[at..],
+                                        GHOSTTY_TERMINAL_BOUNDARY_OSC_END as u32,
+                                    )
+                                    .map_err(|error| Status::internal(error.to_string()))?;
+                                let next = at + stop.consumed;
+                                let _ = terminal.events.send(TerminalEvent {
+                                    event: Some(terminal_event::Event::Output(
+                                        bytes[at..next].to_vec(),
+                                    )),
+                                });
+                                at = next;
+                                refresh_git |= live.apply_status(&publisher, &terminal.events);
+                            }
+                            deadline = live.sync_status();
+                            let title = live
+                                .screen
+                                .string(GHOSTTY_TERMINAL_DATA_TITLE)
+                                .map_err(|error| Status::internal(error.to_string()))?;
+                            live.pane.terminal_title = (!title.is_empty()).then_some(title);
+                            if let Some(cwd) = live
+                                .screen
+                                .cwd(cfg!(windows))
+                                .map_err(|error| Status::internal(error.to_string()))?
+                            {
+                                set_cwd(&mut live.pane, &cwd);
+                            }
+                            refresh_git |= before.cwd != live.pane.cwd;
+                            if images
+                                != live
                                     .screen
                                     .image_generation()
-                                    .map_err(|error| Status::internal(error.to_string()))?;
-                                let mut at = 0;
-                                let mut refresh_git = false;
-                                while at < bytes.len() {
-                                    let stop = live
-                                        .screen
-                                        .terminal
-                                        .write_until(
-                                            &bytes[at..],
-                                            GHOSTTY_TERMINAL_BOUNDARY_OSC_END as u32,
-                                        )
-                                        .map_err(|error| Status::internal(error.to_string()))?;
-                                    let next = at + stop.consumed;
-                                    let _ = terminal.events.send(TerminalEvent {
-                                        event: Some(terminal_event::Event::Output(
-                                            bytes[at..next].to_vec(),
-                                        )),
-                                    });
-                                    at = next;
-                                    let prompts = std::mem::take(
-                                        &mut live.screen.effects.lock().unwrap().prompts,
-                                    );
-                                    for (kind, command, exit) in prompts {
-                                        let crate::terminal::pane::Live {
-                                            pane, osc, notices, ..
-                                        } = &mut *live;
-                                        let hook_reported =
-                                            pane.agent.as_ref().is_some_and(|a| a.hook_reported);
-                                        if kind == GHOSTTY_SEMANTIC_PROMPT_OUTPUT_START {
-                                            notices.command_started();
-                                        }
-                                        refresh_git |= kind == GHOSTTY_SEMANTIC_PROMPT_COMMAND_END;
-                                        for event in
-                                            osc.semantic(pane, kind, command, exit, &aliases)
-                                        {
-                                            if let Some(terminal_event::Event::CommandFinished(
-                                                result,
-                                            )) = &event.event
-                                            {
-                                                notices.command_finished(
-                                                    &publisher,
-                                                    result,
-                                                    hook_reported,
-                                                );
-                                            }
-                                            let _ = terminal.events.send(event);
-                                        }
-                                    }
-                                    let unknown = std::mem::take(
-                                        &mut live.screen.effects.lock().unwrap().unknown,
-                                    );
-                                    let mut notes = std::mem::take(
-                                        &mut live.screen.effects.lock().unwrap().notifications,
-                                    );
-                                    for unknown in unknown {
-                                        live.osc.unknown(&unknown, &mut notes);
-                                    }
-                                    let agent = live.pane.agent.as_ref().and_then(|a| a.kind);
-                                    for note in notes {
-                                        live.notices.program(&publisher, agent, note);
-                                    }
-                                    for event in std::mem::take(
-                                        &mut live.screen.effects.lock().unwrap().events,
-                                    ) {
-                                        let _ = terminal.events.send(event);
-                                    }
-                                }
-                                let title = live
-                                    .screen
-                                    .string(GHOSTTY_TERMINAL_DATA_TITLE)
-                                    .map_err(|error| Status::internal(error.to_string()))?;
-                                live.pane.terminal_title = (!title.is_empty()).then_some(title);
-                                if let Some(cwd) = live
-                                    .screen
-                                    .cwd(cfg!(windows))
                                     .map_err(|error| Status::internal(error.to_string()))?
-                                {
-                                    set_cwd(&mut live.pane, &cwd);
-                                }
-                                refresh_git |= before.cwd != live.pane.cwd;
-                                if images
-                                    != live
-                                        .screen
-                                        .image_generation()
-                                        .map_err(|error| Status::internal(error.to_string()))?
-                                {
-                                    let snapshot = live.snapshot()?;
-                                    let _ = terminal.events.send(TerminalEvent {
-                                        event: Some(terminal_event::Event::Snapshot(snapshot)),
-                                    });
-                                }
-                                let replies = std::mem::take(
-                                    &mut live.screen.effects.lock().unwrap().replies,
-                                );
-                                Ok((live.pane.clone(), before != live.pane, refresh_git, replies))
-                            })();
-                            let (pane, changed, refresh_git, replies) = match parsed {
-                                Ok(result) => result,
-                                Err(error) => {
-                                    log::error!("terminal parsing failed: {error}");
-                                    continue;
-                                }
-                            };
-                            if !replies.is_empty() {
-                                let _ = terminal.write(replies).await;
-                            }
-                            let cwd = pane.cwd.clone();
-                            if changed {
-                                if let Err(error) = service
-                                    .store
-                                    .edit(true, move |data| {
-                                        data.update_pane(pane, false);
-                                        Ok(())
-                                    })
-                                    .await
-                                {
-                                    log::error!("terminal state update failed: {error}");
-                                }
-                            }
-                            if refresh_git && cwd.is_some() {
-                                service.refresh_git(terminal.clone());
-                            }
-                        }
-                        terminal_event::Event::Exited(exit) => {
-                            let managed_exit = {
-                                let mut live = terminal.live.lock().unwrap();
-                                live.closed = true;
+                            {
+                                let snapshot = live.snapshot()?;
                                 let _ = terminal.events.send(TerminalEvent {
-                                    event: Some(terminal_event::Event::Exited(exit)),
+                                    event: Some(terminal_event::Event::Snapshot(snapshot)),
                                 });
-                                live.managed_exit
-                            };
-                            service.terminals.lock().unwrap().remove(&terminal.id);
-                            let id = terminal.id.clone();
-                            if !managed_exit {
-                                if let Err(error) = service
-                                    .store
-                                    .edit(true, move |data| {
-                                        data.close_pane(&id);
-                                        Ok(())
-                                    })
-                                    .await
-                                {
-                                    log::error!("terminal close failed: {error}");
-                                }
-                                if let Err(error) = remove_scrollback(&terminal.id).await {
-                                    log::error!("terminal cache cleanup failed: {error}");
-                                }
                             }
-                            terminal.ended.send_replace(true);
-                            return;
+                            let replies =
+                                std::mem::take(&mut live.screen.effects.lock().unwrap().replies);
+                            Ok((live.pane.clone(), before != live.pane, refresh_git, replies))
+                        })();
+                        let (pane, changed, refresh_git, replies) = match parsed {
+                            Ok(result) => result,
+                            Err(error) => {
+                                log::error!("terminal parsing failed: {error}");
+                                continue;
+                            }
+                        };
+                        if !replies.is_empty() {
+                            let _ = terminal.write(replies).await;
                         }
-                        _ => unreachable!(),
+                        let cwd = pane.cwd.clone();
+                        if changed {
+                            if let Err(error) = service
+                                .store
+                                .edit(true, move |data| {
+                                    data.update_pane(pane, false);
+                                    Ok(())
+                                })
+                                .await
+                            {
+                                log::error!("terminal state update failed: {error}");
+                            }
+                        }
+                        if refresh_git && cwd.is_some() {
+                            service.refresh_git(terminal.clone());
+                        }
                     }
+                    terminal_event::Event::Exited(exit) => {
+                        let managed_exit = {
+                            let mut live = terminal.live.lock().unwrap();
+                            live.closed = true;
+                            let _ = terminal.events.send(TerminalEvent {
+                                event: Some(terminal_event::Event::Exited(exit)),
+                            });
+                            live.managed_exit
+                        };
+                        service.terminals.lock().unwrap().remove(&terminal.id);
+                        let id = terminal.id.clone();
+                        if !managed_exit {
+                            if let Err(error) = service
+                                .store
+                                .edit(true, move |data| {
+                                    data.close_pane(&id);
+                                    Ok(())
+                                })
+                                .await
+                            {
+                                log::error!("terminal close failed: {error}");
+                            }
+                            if let Err(error) = remove_scrollback(&terminal.id).await {
+                                log::error!("terminal cache cleanup failed: {error}");
+                            }
+                        }
+                        terminal.ended.send_replace(true);
+                        return;
+                    }
+                    _ => unreachable!(),
                 }
             }
         });
@@ -961,7 +887,7 @@ impl Tty7Service for Service {
     ) -> Result<Response<Tab>, Status> {
         let (created, running) = self.create_tab(request.into_inner()).await?;
         if let Some((terminal, output)) = running {
-            self.follow(terminal, output, None);
+            self.follow(terminal, output);
         }
         Ok(Response::new(created.tab.unwrap()))
     }
@@ -1178,7 +1104,7 @@ impl Tty7Service for Service {
             .await;
         match result {
             Ok(pane) => {
-                self.follow(terminal, output, None);
+                self.follow(terminal, output);
                 Ok(Response::new(pane))
             }
             Err(error) => {
@@ -1341,14 +1267,14 @@ impl Tty7Service for Service {
                 let initial_events = [
                     terminal_event::Event::Snapshot(initial),
                     terminal_event::Event::Size(live.size),
-                    terminal_event::Event::Prompt(live.osc.prompt.clone()),
+                    terminal_event::Event::Prompt(live.status.prompt.clone()),
                     terminal_event::Event::Control(live.control(viewer.id)),
                 ];
                 Ok::<_, Status>((terminal.events.subscribe(), transfer, initial_events))
             }
             .await;
             if let Some(output) = output {
-                service.follow(terminal.clone(), output, None);
+                service.follow(terminal.clone(), output);
             }
             let (mut events, mut transfer, initial_events) = match start {
                 Ok(initial) => initial,
@@ -1406,14 +1332,42 @@ impl Tty7Service for Service {
                                 Some(terminal_input::Payload::ReleaseSize(_)) if writable => {
                                     terminal.update_size(&viewer, SizeAction::Release).await
                                 }
-                                Some(terminal_input::Payload::Focus(focused)) if writable => {
+                                Some(terminal_input::Payload::Focus(focused)) => {
                                     async {
+                                        let _update = terminal.pane_update.lock().await;
                                         use tty7_ghostty::*;
-                                        let report = {
-                                            let live = terminal.live.lock().unwrap();
-                                            live.size_owner() == Some(viewer.id) && live.screen.terminal.mode(GHOSTTY_MODE_FOCUS_EVENT)
-                                                .map_err(|error| Status::internal(error.to_string()))?
+                                        let (report, cleared) = {
+                                            let mut live = terminal.live.lock().unwrap();
+                                            let report = writable
+                                                && live.size_owner() == Some(viewer.id)
+                                                && live.screen.terminal.mode(GHOSTTY_MODE_FOCUS_EVENT)
+                                                    .map_err(|error| Status::internal(error.to_string()))?;
+                                            if focused {
+                                                live.focused_viewers.insert(viewer.id);
+                                            } else {
+                                                live.focused_viewers.remove(&viewer.id);
+                                            }
+                                            let cleared = if focused
+                                                && let Some(status) = &mut live.pane.status
+                                                && status.unread_count > 0
+                                            {
+                                                status.unread_count = 0;
+                                                Some(live.pane.clone())
+                                            } else {
+                                                None
+                                            };
+                                            log::info!(
+                                                "pane focus pane={} focused={} active_viewers={} cleared_unread={}",
+                                                terminal.id, focused, live.focused_viewers.len(), cleared.is_some(),
+                                            );
+                                            (report, cleared)
                                         };
+                                        if let Some(pane) = cleared {
+                                            service.store.edit(false, move |data| {
+                                                data.update_pane(pane, false);
+                                                Ok(())
+                                            }).await?;
+                                        }
                                         if report {
                                             let bytes = focus_encode(if focused { GHOSTTY_FOCUS_GAINED } else { GHOSTTY_FOCUS_LOST })
                                                 .map_err(|error| Status::internal(error.to_string()))?;
@@ -1478,6 +1432,26 @@ impl Tty7Service for Service {
                     }
                 }
             }
+            let (was_focused, focus_count, unread_count) = {
+                let mut live = terminal.live.lock().unwrap();
+                let was_focused = live.focused_viewers.remove(&viewer.id);
+                (
+                    was_focused,
+                    live.focused_viewers.len(),
+                    live.pane
+                        .status
+                        .as_ref()
+                        .map_or(0, |status| status.unread_count),
+                )
+            };
+            if was_focused {
+                log::info!(
+                    "pane focus pane={} viewer_disconnected active_viewers={} unread={}",
+                    terminal.id,
+                    focus_count,
+                    unread_count,
+                );
+            }
             if writable {
                 let _ = terminal.update_size(&viewer, SizeAction::Close).await;
             }
@@ -1494,14 +1468,18 @@ impl Tty7Service for Service {
         let command = request
             .command
             .ok_or_else(|| Status::invalid_argument("command is required"))?;
+        let update = terminal.pane_update.lock().await;
         let (mut events, pane) = {
             let mut live = terminal.live.lock().unwrap();
-            if !live.osc.prompt.active || live.pane.busy != Some(false) {
+            if !live.status.prompt.active
+                || live.pane.status.as_ref().and_then(|status| status.running) != Some(false)
+            {
                 return Err(Status::failed_precondition(
                     "shell must be idle and report command boundaries",
                 ));
             }
-            live.pane.busy = Some(true);
+            live.status.prompt.at_prompt = false;
+            live.pane.status.as_mut().unwrap().running = Some(true);
             (terminal.events.subscribe(), live.pane.clone())
         };
         self.store
@@ -1510,6 +1488,7 @@ impl Tty7Service for Service {
                 Ok(())
             })
             .await?;
+        drop(update);
         terminal.write(format!("{command}\r").into_bytes()).await?;
         let (sender, receiver) = mpsc::channel(32);
         let size = terminal.live.lock().unwrap().size.clone();
@@ -1734,7 +1713,7 @@ impl Tty7Service for Service {
     ) -> Result<Response<Tab>, Status> {
         let (created, running) = self.split_pane(request.into_inner()).await?;
         if let Some((terminal, output)) = running {
-            self.follow(terminal, output, None);
+            self.follow(terminal, output);
         }
         Ok(Response::new(created.tab.unwrap()))
     }
@@ -2044,7 +2023,7 @@ impl Tty7Service for Service {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(error) => return Err(Status::internal(error.to_string())),
         };
-        let (terminal, output, resume) = self.prepare_restore(saved, size, snapshot).await?;
+        let (terminal, output) = self.prepare_restore(saved, size, snapshot).await?;
         let pane = terminal.live.lock().unwrap().pane.clone();
         let result = self
             .store
@@ -2053,7 +2032,7 @@ impl Tty7Service for Service {
                 Ok(pane)
             })
             .await?;
-        self.follow(terminal, output, resume);
+        self.follow(terminal, output);
         Ok(Response::new(result))
     }
 
@@ -2258,161 +2237,6 @@ impl Tty7Service for Service {
         ))))
     }
 
-    async fn list_installed_agents(
-        &self,
-        _: Request<ListInstalledAgentsRequest>,
-    ) -> Result<Response<ListInstalledAgentsResponse>, Status> {
-        let overrides = self.store.snapshot().await.settings.unwrap().agent_launch;
-        let agents = tokio::task::spawn_blocking(move || {
-            crate::agent::installed_on(&std::env::var_os("PATH").unwrap_or_default(), &overrides)
-        })
-        .await
-        .map_err(|error| Status::internal(error.to_string()))?;
-        Ok(Response::new(ListInstalledAgentsResponse {
-            agents: agents.into_iter().map(|agent| agent as i32).collect(),
-        }))
-    }
-
-    async fn list_hooks(
-        &self,
-        _: Request<ListHooksRequest>,
-    ) -> Result<Response<ListHooksResponse>, Status> {
-        let hooks = tokio::task::spawn_blocking(|| {
-            use crate::agent::hooks::{HOOK_AGENTS, HookTarget};
-            let target = HookTarget::local()
-                .ok_or_else(|| Status::failed_precondition("hook directory is unavailable"))?;
-            let hooks = HOOK_AGENTS
-                .into_iter()
-                .map(|agent| AgentHook {
-                    agent: Some(agent as i32),
-                    status: Some(crate::agent::hooks::hooks_state(&target, agent) as i32),
-                    target: Some(crate::agent::hooks::target_display(agent, &target)),
-                })
-                .collect();
-            Ok::<_, Status>(hooks)
-        })
-        .await
-        .map_err(|error| Status::internal(error.to_string()))??;
-        Ok(Response::new(ListHooksResponse { hooks }))
-    }
-
-    async fn set_hook(
-        &self,
-        request: Request<SetHookRequest>,
-    ) -> Result<Response<SetHookResponse>, Status> {
-        let request = request.into_inner();
-        let agent = request
-            .agent
-            .and_then(|agent| AgentKind::try_from(agent).ok())
-            .filter(|agent| *agent != AgentKind::Unspecified)
-            .ok_or_else(|| Status::invalid_argument("agent is required"))?;
-        let installed = request
-            .installed
-            .ok_or_else(|| Status::invalid_argument("installed is required"))?;
-        let (result, hook) = tokio::task::spawn_blocking(move || {
-            use crate::agent::hooks::{HOOK_AGENTS, HookTarget};
-            let target = HookTarget::local()
-                .ok_or_else(|| Status::failed_precondition("hook directory is unavailable"))?;
-            if !HOOK_AGENTS.contains(&agent) {
-                return Err(Status::unimplemented("agent does not support hooks"));
-            }
-            let result = if installed {
-                crate::agent::hooks::install_hooks(&target, agent)
-            } else {
-                crate::agent::hooks::uninstall_hooks(&target, agent)
-            }
-            .map_err(|error| Status::internal(error.to_string()))?;
-            Ok::<_, Status>((
-                result,
-                AgentHook {
-                    agent: Some(agent as i32),
-                    status: Some(crate::agent::hooks::hooks_state(&target, agent) as i32),
-                    target: Some(crate::agent::hooks::target_display(agent, &target)),
-                },
-            ))
-        })
-        .await
-        .map_err(|error| Status::internal(error.to_string()))??;
-        Ok(Response::new(SetHookResponse {
-            result: Some(result),
-            hook: Some(hook),
-        }))
-    }
-
-    async fn refresh_hooks(
-        &self,
-        _: Request<RefreshHooksRequest>,
-    ) -> Result<Response<pbjson_types::Empty>, Status> {
-        tokio::task::spawn_blocking(|| {
-            let target = crate::agent::hooks::HookTarget::local()
-                .ok_or_else(|| Status::failed_precondition("hook directory is unavailable"))?;
-            crate::agent::hooks::refresh_hooks(&target);
-            Ok::<_, Status>(())
-        })
-        .await
-        .map_err(|error| Status::internal(error.to_string()))??;
-        Ok(Response::new(pbjson_types::Empty {}))
-    }
-
-    async fn report_agent_event(
-        &self,
-        request: Request<ReportAgentEventRequest>,
-    ) -> Result<Response<pbjson_types::Empty>, Status> {
-        let request = request.into_inner();
-        let id = required_id(request.pane_id.clone())?;
-        request
-            .event
-            .and_then(|event| AgentEventKind::try_from(event).ok())
-            .filter(|event| *event != AgentEventKind::Unspecified)
-            .ok_or_else(|| Status::invalid_argument("agent event is required"))?;
-        if let Some(agent) = request.agent {
-            AgentKind::try_from(agent)
-                .ok()
-                .filter(|agent| *agent != AgentKind::Unspecified)
-                .ok_or_else(|| Status::invalid_argument("invalid agent kind"))?;
-        }
-        let terminal = self.terminal(&id)?;
-        let state = self.store.snapshot().await;
-        let pane = {
-            let mut live = terminal.live.lock().unwrap();
-            if live.closed {
-                return Err(Status::failed_precondition("terminal exited"));
-            }
-            if let (Some(current), Some(reported)) = (
-                live.pane.agent.as_ref().and_then(|agent| agent.kind),
-                request.agent,
-            ) {
-                if current != reported {
-                    return Err(Status::failed_precondition(
-                        "hook agent does not match the running agent",
-                    ));
-                }
-            }
-            let crate::terminal::pane::Live { pane, notices, .. } = &mut *live;
-            let agent = pane.agent.get_or_insert_with(AgentState::default);
-            let previous = agent.status();
-            agent.apply_event(&request);
-            let publisher = Publisher {
-                channel: &self.store.events,
-                state: &state,
-                pane_id: &id,
-            };
-            notices.agent_changed(&publisher, previous, agent);
-            if let Some(cwd) = request.cwd {
-                set_cwd(&mut live.pane, &cwd);
-            }
-            live.pane.clone()
-        };
-        self.store
-            .edit(true, move |data| {
-                data.update_pane(pane, false);
-                Ok(())
-            })
-            .await?;
-        self.refresh_git(terminal);
-        Ok(Response::new(pbjson_types::Empty {}))
-    }
-
     async fn get_pane_processes(
         &self,
         request: Request<GetPaneProcessesRequest>,
@@ -2483,7 +2307,6 @@ pub async fn serve() -> anyhow::Result<()> {
                     path: String::new(),
                 }),
                 restore_session: Some(true),
-                restore_agent_sessions: Some(true),
                 ..Default::default()
             },
         });
