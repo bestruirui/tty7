@@ -72,22 +72,15 @@ impl Osc {
         &mut self,
         payload: &[u8],
         notifications: &mut Vec<TerminalNotification>,
-    ) -> Vec<TerminalEvent> {
+    ) {
         let params: Vec<_> = payload.split(|byte| *byte == b';').collect();
         let Some((&kind, values)) = params.split_first() else {
-            return Vec::new();
+            return;
         };
-        let mut events = Vec::new();
         match kind {
-            b"133" if values.first() == Some(&b"V".as_slice()) => {
-                self.prompt.vi_mode = values.get(1).copied() == Some(b"1");
-                events.push(TerminalEvent {
-                    event: Some(terminal_event::Event::Prompt(self.prompt.clone())),
-                });
-            }
             b"99" => {
                 let Some(meta) = values.first() else {
-                    return events;
+                    return;
                 };
                 let meta = String::from_utf8_lossy(meta);
                 let (mut id, mut done, mut part, mut encoded) = ("", true, "title", false);
@@ -101,12 +94,12 @@ impl Osc {
                     }
                 }
                 if !matches!(part, "title" | "body") {
-                    return events;
+                    return;
                 }
                 let data = values[1..].join(&b';');
                 let data = if encoded {
                     let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(data) else {
-                        return events;
+                        return;
                     };
                     decoded
                 } else {
@@ -126,6 +119,5 @@ impl Osc {
             }
             _ => {}
         }
-        events
     }
 }

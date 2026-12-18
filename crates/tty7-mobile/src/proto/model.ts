@@ -380,7 +380,6 @@ export interface PromptState {
   active?: boolean | undefined;
   atPrompt?: boolean | undefined;
   lastExit?: number | undefined;
-  viMode?: boolean | undefined;
 }
 
 export interface CommandResult {

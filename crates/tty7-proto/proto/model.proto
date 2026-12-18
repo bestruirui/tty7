@@ -350,7 +350,6 @@ message PromptState {
   bool active = 1;
   bool at_prompt = 2;
   optional int32 last_exit = 3;
-  bool vi_mode = 4;
 }
 
 message CommandResult {

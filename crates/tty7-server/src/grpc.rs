@@ -630,9 +630,7 @@ impl Service {
                                         &mut live.screen.effects.lock().unwrap().notifications,
                                     );
                                     for unknown in unknown {
-                                        for event in live.osc.unknown(&unknown, &mut notes) {
-                                            let _ = terminal.events.send(event);
-                                        }
+                                        live.osc.unknown(&unknown, &mut notes);
                                     }
                                     let agent = live.pane.agent.as_ref().and_then(|a| a.kind);
                                     for note in notes {
