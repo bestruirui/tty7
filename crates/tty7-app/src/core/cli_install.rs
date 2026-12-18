@@ -24,7 +24,7 @@
 //!
 //! Undoing it is asymmetric too. The Windows uninstaller strips the PATH entry
 //! back out (see the `[Code]` section of `windows-installer.iss`). Unix has no
-//! uninstall hook to hang that off — dragging the `.app` to the Trash or
+//! uninstall step to hang that off — dragging the `.app` to the Trash or
 //! deleting the tarball leaves the symlink behind, dangling. An upgrade heals
 //! it (a dangling link still names `tty7`, so the next launch repoints it); a
 //! real uninstall leaves one broken entry the user removes by hand.

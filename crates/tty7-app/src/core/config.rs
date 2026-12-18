@@ -107,12 +107,8 @@ pub struct Config {
     /// a check happens every six hours.
     #[serde(default = "default_true")]
     pub auto_download_updates: bool,
-    /// Whether the GUI puts the bundled `tty7` CLI on PATH at launch (see
-    /// `core::cli_install`). On by default: the CLI is the agent-facing half of
-    /// this product and is worth nothing sitting unreachable inside the bundle.
-    /// Off is for people who keep their own `tty7` — a `cargo install` build, a
-    /// package manager's copy — and do not want it shadowed.
-    #[serde(default = "default_true")]
+    /// Whether the GUI puts the bundled `tty7` CLI on PATH at launch.
+    #[serde(default)]
     pub install_cli_on_path: bool,
     /// GUI-only locale selection. See `SUPPORTED_GUI_LANGUAGES`.
     /// CLI output stays English so agent/script integrations are stable.
@@ -398,7 +394,7 @@ impl Default for Config {
             sidebar_auto_grouping: true,
             check_for_updates: true,
             auto_download_updates: true,
-            install_cli_on_path: true,
+            install_cli_on_path: false,
             gui_language: default_gui_language(),
             confirm_close: ConfirmClose::WhenBusy,
             show_tray_icon: true,
