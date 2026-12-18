@@ -31,7 +31,7 @@
 shell 和窗格由后台常驻的 server 持有，而不是窗口。下面这些特性几乎都源自这一设计。
 
 - **性能**：吞吐是 Alacritty、Ghostty、Kitty 的两倍左右（[基准测试](#基准测试)）
-- **会话常驻**：退出应用，shell 照常运行；重启机器后，布局、屏幕内容和已支持的 agent 对话都会回来。不需要 tmux
+- **会话常驻**：退出应用，shell 照常运行；重启机器后，布局和保存的屏幕内容都会回来。不需要 tmux
 - **Agent 感知**：Claude Code、Codex 等 agent 的状态、通知和 git 上下文，多个仓库一屏看完
 - **可被 agent 驱动**：一个 agent 能给另一个开 pane、派活、等它跑完、读走结果，GUI 开不开都行
 - **编辑器级输入**：建议、补全、高亮、历史搜索，不用装任何插件
@@ -51,7 +51,7 @@ macOS、Windows、Linux 的原生构建都在 [**Releases**](https://github.com/
 
 | | |
 |---|---|
-| **Agent 感知** | 逐 pane 识别 23 个 CLI agent · 状态点 · 通知 · 需要输入时托盘图标提醒 · 重启后续上会话 · 一键启动 · 侧边栏按仓库分组，可置顶 |
+| **Agent 感知** | OSC 7501 状态 · pane 状态点 · 通知 · 需要输入时托盘图标提醒 · 侧边栏按仓库分组，可置顶 |
 | **CLI + Skills** | 安装包自带 `tty7` CLI · [agent skill](skills/tty7/SKILL.md) · `run` 转发命令输出并原样返回退出码 · `split` · `send` · `wait --until free` · `capture` |
 | **编辑器级输入** | 基于历史的内联补全建议 · Tab 补全附带说明 · 语法高亮 · 多行编辑 · 点击定位光标 · <kbd>⌃ R</kbd> 模糊搜索历史 |
 | **窗口** | 标签页与分屏 · <kbd>⌘ P</kbd> 随处搜索 · <kbd>⌘ F</kbd> 回滚搜索 · 休眠标签页以释放内存 · 输入法 |
@@ -60,46 +60,9 @@ macOS、Windows、Linux 的原生构建都在 [**Releases**](https://github.com/
 | **远程工作区** | 远端的标签页和 pane · 从任意客户端重连，接着离开时的位置继续 |
 | **SSH** | 自带 russh 实现，不依赖外部 ssh：profile 凭据存入 keychain · SFTP 面板 · 端口转发 · 跳板机 · `tty7-server` 只需安装一次，无需 root |
 
-## 支持的 agent
+## Agent 状态
 
-**识别**无需配置：品牌头像和标签页标题。
-**状态**需要在设置 → 集成 中为该 agent 安装 hook，一次点击，之后才有状态点、通知、托盘提醒、`tty7 wait` 和重启后恢复会话。
-**Fork** 两个条件都要：agent 自己提供 fork 命令，且 hook 已装——tty7 得知道 fork 的是哪个会话。
-
-<details>
-<summary>23 个 agent 的完整支持矩阵</summary>
-
-| Agent | 识别 | 状态 · 重启恢复 | Fork |
-|---|:-:|:-:|:-:|
-| **Claude Code** | ✓ | ✓ | ✓ |
-| **Codex** | ✓ | ✓ | ✓ |
-| **TraeCode** | ✓ | ✓ | ✓ |
-| **Grok** | ✓ | ✓ | ✓ |
-| **OpenCode** | ✓ | ✓ | ✓ |
-| **Oh My Pi** | ✓ | ✓ | ✓ |
-| **Droid** | ✓ | ✓ | ✓ |
-| **Qwen Code** | ✓ | ✓ | ✓ |
-| **Goose** | ✓ | ✓ | ✓ |
-| **Qoder CLI** | ✓ | ✓ | ✓ |
-| **Qoder CN CLI** | ✓ | ✓ | ✓ |
-| **CodeBuddy** | ✓ | ✓ | ✓ |
-| **Copilot** | ✓ | ✓ | |
-| **Kimi Code** | ✓ | ✓ | |
-| **Pi** | ✓ | ✓ | |
-| **Crush** | ✓ | ✓ | |
-| **Antigravity** | ✓ | ✓ | |
-| **Cursor** | ✓ | ✓ | |
-| Aider | ✓ | | |
-| Amp | ✓ | | |
-| Auggie | ✓ | | |
-| Hermes | ✓ | | |
-| Vibe | ✓ | | |
-
-</details>
-
-tty7 不包装、不代理其中任何一个 —— 你启动的就是那个 agent 本身，运行在普通 PTY 中，界面仍然是它自己的。
-如果你通过 wrapper 脚本启动 agent，在 `server.json` 的 `agent_commands` 里把脚本名映射到对应 agent 即可。
-PATH 上的每个 agent 也都能在随处搜索里找到（**Agent：Claude Code** 等），会在新标签页中启动它；新建标签页菜单会列出真正用过的那几个。`agent_launch` 可以设置它的启动命令行。
+Agent 在普通 PTY 中运行并保留自己的界面。Agent 可通过 OSC 7501 上报应用身份和状态，tty7 据此显示状态点、通知、托盘状态，并支持 `tty7 wait`。
 
 ## 文档
 

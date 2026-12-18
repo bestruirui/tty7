@@ -9,8 +9,8 @@ mode: "wide"
 </Frame>
 
 tty7 is a terminal you can leave running. Close the window, reboot the machine,
-walk to a different laptop — the shells you started are still there, and so are
-the coding agents you left working in them.
+walk to a different laptop — the shells you started are still there, and the
+workspace returns with its saved screen.
 
 It is written in Rust, renders on the GPU through Zed's
 [gpui](https://github.com/zed-industries/zed), and parses VT with Alacritty's
@@ -30,8 +30,8 @@ something floods the screen.
     syntax highlighting, click-to-place-caret, real multi-line editing.
   </Card>
   <Card title="Agent-aware" icon="robot" href="/agents/overview">
-    23 coding CLIs are recognised on sight. Per-pane status dots, notifications
-    when one needs you, git context, and session resume after a reboot.
+    Agents that report through OSC 7501 show per-pane status dots and
+    notifications when they need you, alongside git context.
   </Card>
   <Card title="Remote work that feels local" icon="server" href="/remote/workspaces">
     A native Rust SSH stack with profiles and port forwarding — plus

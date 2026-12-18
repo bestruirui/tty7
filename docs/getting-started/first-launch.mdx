@@ -52,16 +52,10 @@ done. On, it sends the escape chord shells expect, so <kbd>⌥ B</kbd> moves bac
 a word and <kbd>⌥ ⌫</kbd> deletes one. Turn it on if you live in readline;
 leave it off if you type accented characters.
 
-## 4. If you use coding agents, install the hooks
+## 4. Agent status
 
-**Settings → Integrations.** tty7 detects 23 coding CLIs by command name on its own —
-you get brand avatars and tab labels for free. The *status dots*, the "needs
-your permission" notifications, and `tty7 wait` all need one more thing: a small
-hook the agent calls to report what it is doing.
-
-Click **Install** next to Claude Code, Codex, TraeCode, Copilot CLI, OpenCode,
-Pi, Grok Build, or Oh My Pi. It writes into that agent's own config directory and can be
-removed from the same row.
+Agents that report through OSC 7501 show their status and can notify tty7 when
+they need input or finish a task. No agent configuration step is needed.
 
 [More about agents →](/agents/status)
 

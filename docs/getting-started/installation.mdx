@@ -68,9 +68,9 @@ AppImage bundles its own X11/Wayland/font libraries.
 
 ## The `tty7` command
 
-Every installer ships the `tty7` CLI beside the app, and the app puts it on your
-PATH the first time it launches. That is what lets a script — or a coding agent
-in some other terminal — open panes and read them back.
+Every installer ships the `tty7` CLI beside the app. To make it available to
+scripts and terminals outside tty7, enable **Settings → General → Install the
+tty7 command on PATH**.
 
 - **On Unix** it is a symlink into whichever of `/opt/homebrew/bin`,
   `/usr/local/bin`, `~/.local/bin`, `~/bin`, or `~/.cargo/bin` your PATH already
@@ -79,11 +79,11 @@ in some other terminal — open panes and read them back.
   uninstaller removes it again.
 
 A `tty7` you installed yourself — a `cargo install` build, a package manager's
-copy — is never replaced. To turn the whole thing off, uncheck **Settings → Integrations → Install the tty7 command on PATH**.
+copy — is never replaced. PATH registration is off by default.
 
 <Tip>
-  Inside a tty7 pane the CLI works regardless of PATH, because panes inherit the
-  app's environment.
+  Panes inherit the server's environment. Enabling PATH registration makes the
+  bundled CLI available in shells started after the app launches.
 </Tip>
 
 ## Updating

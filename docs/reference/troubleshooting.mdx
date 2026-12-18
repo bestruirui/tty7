@@ -9,14 +9,14 @@ description: "The things that go wrong, and what they actually mean."
 tty7 doctor
 ```
 
-The report shows the server version and API version, then lists the status and
-configuration path of each agent hook.
+The report shows the server version and API version.
 
 ## `tty7: command not found`
 
-The CLI is put on PATH the first time the app launches. If it is missing:
+The CLI ships beside the app. To use it from shells outside tty7, enable PATH
+registration in General settings. If the command is still missing:
 
-- Check **Settings → Integrations → Install the tty7 command on PATH** is on.
+- Check **Settings → General → Install the tty7 command on PATH** is on.
 - On Unix it symlinks into whichever of `/opt/homebrew/bin`, `/usr/local/bin`,
   `~/.local/bin`, `~/bin`, `~/.cargo/bin` your PATH already covers — if none of
   those are on your PATH, add one.

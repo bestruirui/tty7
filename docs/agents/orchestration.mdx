@@ -59,8 +59,8 @@ about the pane, because not everything worth waiting on is an agent:
 
 | State | Means |
 |---|---|
-| `idle` `working` `waiting` `done` | What the agent's hooks last reported |
-| `no-agent` | Nothing reports status in this pane — a plain shell, or an agent whose hooks are missing |
+| `idle` `working` `waiting` `done` | Agent status reported through OSC 7501 |
+| `no-agent` | No OSC 7501 status is present in this pane |
 | `free` | The foreground command has exited; the pane is back to its bare shell |
 | `exit` | The pane is gone; include it to finish when the pane closes |
 
@@ -81,18 +81,18 @@ from prompt marks; without shell integration, it may remain unknown until the
 timeout. `tty7 run` already waits for its own command to finish.
 
 <Note>
-  A pane with no agent reports `no-agent`, **not** `idle`. That distinction is
-  why `--until idle` cannot be used to mean "the command finished" — `idle` is a
-  thing an agent says about itself, and a busy shell never says it.
+A pane with no agent status reports `no-agent`, **not** `idle`. That distinction
+is why `--until idle` cannot be used to mean "the command finished" — a busy
+shell does not report agent state.
 </Note>
 
 ### Why `--changed` matters
 
-The status the server keeps is a **level, not an event**. `done` stands until
-the next turn begins; `waiting` stands until the agent moves again.
+The status the server keeps is a **level, not an event**. `done` or `waiting`
+remains current until another status report arrives.
 
 So a `wait` issued immediately after a `send` can answer with the *previous*
-turn's state, before the worker has even read the input. `--changed` refuses the
+state, before the worker has even read the input. `--changed` refuses the
 state the pane was already in, which is what every round after the first needs.
 
 `free` has the same problem and a different fix: a shell that goes free → busy →
@@ -126,10 +126,8 @@ reference.
 ## When an agent never moves
 
 If `tty7 wait` times out and `tty7 agents` shows a status that never changes,
-the likely cause is that the agent's status hooks are not installed or are out
-of date — the agent is working fine, it just has no way to say so. `tty7 doctor`
-reports where every agent's hooks stand, and `tty7 agents` names the specific
-one when it can see the gap.
+the agent may not report OSC 7501 state transitions. `tty7 agents` shows the
+state tty7 has received.
 
 ## Watching everything at once
 
@@ -142,8 +140,8 @@ If you are an agent yourself, you are in that list too.
 
 ## Teaching an agent to do this
 
-tty7 installs nothing into `~/.claude` for it — no switch in **Settings → Integrations** writes a skill, and none ever will. What the agent needs to know ships
-in the repository instead, as a skill you install yourself:
+What the agent needs to know ships in the repository as a skill you install
+yourself:
 
 ```bash
 npx skills add bestruirui/tty7

@@ -37,8 +37,8 @@ shell — [shells you start yourself](#shells-you-start-yourself) have none.
 | Signal | Sequence | Used for |
 |---|---|---|
 | Prompt begins / input begins | `OSC 133;A`, `133;B` | The [prompt layer](/terminal/prompt): suggestions, completion, multi-line editing |
-| Command submitted | `OSC 133;C` | Knowing a command is running; agent detection on Windows, where ConPTY exposes no foreground process group |
-| Command finished, with exit code | `OSC 133;D` | The "finished after 42s" notification, failure marks in [history](/terminal/history) |
+| Command submitted | `OSC 133;C` | Capturing the command line for `tty7 exec` and command notifications |
+| Command finished, with exit code | `OSC 133;D` | Returning command output and exit code to `tty7 exec`, command notifications, failure marks in [history](/terminal/history) |
 | Working directory | `OSC 7` | New tabs and splits opening in the right place, the sidebar's repo grouping, the git branch readout |
 
 ## What turns off without it
@@ -50,7 +50,9 @@ it just falls back to less precise sources:
 - "Command finished" notifications and the failure marks in history search
 - Exact working-directory tracking
 
-Panes, splits, scrollback, search, SSH, and the CLI are unaffected.
+Panes, splits, scrollback, search and SSH continue to work. `tty7 exec` needs
+the shell's prompt and command-boundary marks so it can collect that command's
+output and exit code.
 
 The working-directory fallback is worth knowing in detail, because it is not
 available everywhere. Where tty7 can see the pane's processes it reads the

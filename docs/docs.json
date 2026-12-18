@@ -53,7 +53,6 @@
             "pages": [
               "agents/overview",
               "agents/status",
-              "agents/sessions",
               "agents/orchestration"
             ]
           },

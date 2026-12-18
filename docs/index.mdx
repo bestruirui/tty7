@@ -4,8 +4,7 @@ description: "A terminal workbench: persistent sessions, remote work, agents."
 mode: "custom"
 ---
 
-{/* Mirrors CLIAgent::accent_rgb / icon_path: a solid brand disc with the
-   agent's own mark masked in white on top, as tab_sidebar.rs avatar_disc draws it. */}
+{/* Agent marks use the same app-to-SVG index as the desktop and mobile clients. */}
 export const AGENTS = {
   claude: { name: "Claude Code", c: "#D97757" },
   codex: { name: "Codex", c: "#000000", edge: true },
@@ -288,13 +287,13 @@ export const Palette = ({ t }) => {
   );
 };
 
-export const TermResumed = ({ t, t0, extra }) => (
+export const TermPersist = ({ t }) => (
   <div className="t7w-term t7w-mono">
-    <P>{t >= t0 ? "claude --resume 3f9c2a" : ""}</P>
-    {t >= t0 + 0.5 ? <O c="o-claude">✻ Resuming “Handle empty daily summaries”</O> : null}
-    {t >= t0 + 1.2 ? <O c="o-dim">  Read report_service.py · 3 edits pending</O> : null}
-    {t >= t0 + 1.9 ? <O c="o-claude">✻ Running pytest tests/test_report_service.py</O> : null}
-    {extra}
+    <O c="o-claude">✻ Working on “Handle empty daily summaries”</O>
+    {t >= 1.2 ? <O c="o-dim">  Read report_service.py · 3 edits pending</O> : null}
+    {t >= 1.9 ? <O c="o-claude">✻ Running pytest tests/test_report_service.py</O> : null}
+    {t >= 4.6 ? <O c="o-done-ok">✓ 18 passed · empty summaries return EMPTY_SUMMARY</O> : null}
+    {t >= 5.2 ? <O c="o-claude">⏺ Done. 3 files changed, +41 −6</O> : null}
   </div>
 );
 
@@ -304,13 +303,6 @@ export const TermSearch = () => (
     <AgentsTable cursor="waiting" />
     <P caret />
   </div>
-);
-
-export const TermPersist = ({ t }) => (
-  <TermResumed t={9} t0={0} extra={<>
-    {t >= 4.6 ? <O c="o-done-ok">✓ 18 passed · empty summaries return EMPTY_SUMMARY</O> : null}
-    {t >= 5.2 ? <O c="o-claude">⏺ Done. 3 files changed, +41 −6</O> : null}
-  </>} />
 );
 
 export const PERSIST_PANES = [["claude", "Handle empty daily summaries"], ["claude", "Spin up a staging instance"], ["codex", "Inspect CLI error logs"], ["opencode", "Fix pricing fetch timeout"]];
@@ -430,7 +422,7 @@ export const FEATURES = [
     p: "Ghost suggestions from your history, tab completion that explains each flag, syntax highlighting, click-to-place caret, real multi-line editing." },
   { t: "Agent-aware", href: "/agents/overview",
     d: "M8 8h8a3 3 0 0 1 3 3v5a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3v-5a3 3 0 0 1 3-3zM12 4v4M9.5 13h.01M14.5 13h.01",
-    p: "23 coding CLIs recognised on sight. Per-pane status dots, a notification when one needs you, and session resume after a reboot." },
+    p: "Per-pane status from OSC 7501, a notification when an agent needs you, and Git context." },
   { t: "Remote work that feels local", href: "/remote/workspaces",
     d: "M5 4h14a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM5 13h14a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2zM7 7.5h.01M7 16.5h.01",
     p: "A native Rust SSH stack with profiles and port forwarding — plus remote workspaces where panes stay on the far machine." },
@@ -494,7 +486,7 @@ export const Home = () => (
       <div className="t7h-wrap">
         <span className="t7h-eyebrow"><i />Open source · written in Rust</span>
         <h1>A terminal you can leave running.</h1>
-        <p className="t7h-lede">Close the window, reboot, walk to a different laptop — the shells you started are still there, and so are the coding agents you left working in them.</p>
+        <p className="t7h-lede">Close the window, reboot, walk to a different laptop — the shells you started are still there, and your workspace returns with its saved screen.</p>
         <div className="t7h-ctas">
           <a className="t7h-btn t7h-btn-primary" href="https://github.com/bestruirui/tty7/releases">Download tty7</a>
           <a className="t7h-btn t7h-btn-ghost" href="/introduction">Read the docs →</a>
@@ -518,11 +510,10 @@ export const Home = () => (
         <div>
           <div className="t7h-kicker">Coding agents</div>
           <h2 className="t7h-h2">Run five agents. Watch none of them.</h2>
-          <p className="t7h-sub">tty7 never wraps your agents — it recognises them by the command in the pane and keeps track from the outside.</p>
+          <p className="t7h-sub">tty7 never wraps your agents — those that report through OSC 7501 provide their own identity and status.</p>
           <ul className="t7h-list">
             <li><Tick /><span><b>Status on every tab.</b> Working, waiting, done — a dot per pane, grouped by repository.</span></li>
             <li><Tick /><span><b>Told when you're needed.</b> A notification the moment an agent blocks on you, and another when a turn finishes.</span></li>
-            <li><Tick /><span><b>Back after a reboot.</b> Agent sessions resume where they were, in the pane they were in.</span></li>
           </ul>
           <div className="t7h-chips">
             {["claude", "codex", "cursor", "opencode", "copilot"].map((a) => (

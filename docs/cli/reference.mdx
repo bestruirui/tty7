@@ -170,9 +170,9 @@ shell runs `ssh`, the process list shows the SSH client on that server.
 
 ### `tty7 agents`
 
-Lists panes running a recognised coding agent. With `--json`, the result is an
-array of panes. Each pane's `agent` object includes its status and the timestamp
-`statusSince` for the most recent status change.
+Lists panes with an agent status report. With `--json`, the result is an array
+of panes. Each pane's `agent` object includes its reported status and a
+recognized application when one is available.
 
 ### `tty7 wait [%PANE] [--until STATE,…] [--changed] [--timeout SECS]`
 
@@ -184,13 +184,13 @@ Blocks until the pane reaches one of the named states.
 | `--changed` | off | Only wake on a state the pane moved into *after* the wait began |
 | `--timeout` | none | Give up after N seconds, exiting `124` |
 
-The states come from two places. Four are the agent's own status, as reported
-by its [hooks](/agents/status); the last three are facts about the pane:
+The states come from two places. Four are agent states received through
+[OSC 7501](/agents/status); the last three are facts about the pane:
 
 | State | Means |
 |---|---|
 | `idle` `working` `waiting` `done` | The agent's status |
-| `no-agent` | Nothing is reporting status here — a plain shell, or an agent whose hooks are not installed |
+| `no-agent` | No OSC 7501 agent state is present in this pane |
 | `free` | Nothing is running in front of the pane's shell — it will take input now |
 | `exit` | The pane itself is gone; include this state to end the wait when it closes |
 
@@ -213,15 +213,8 @@ forever; run it with a timeout or in the background.
 
 ### `tty7 doctor`
 
-Shows the server version and API version, followed by the status and configuration
-path of each [agent hook](/agents/status).
-
-The hooks row is the one that explains a mystery: without them an agent reports
-nothing, so `tty7 agents` shows it standing still and `tty7 wait` sits there
-until it times out. Outdated hooks fail the same quiet way. Hooks are a local
-install, so under `-m` the row reads `unknown`.
-
-With `--json`, the report also includes installed agents and the current pane and workspace IDs.
+Shows the server and API versions, and the current pane and workspace IDs.
+With `--json`, it returns those fields as JSON.
 
 ## `ws` — workspaces
 
